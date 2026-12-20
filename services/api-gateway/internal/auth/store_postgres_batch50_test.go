@@ -9,7 +9,7 @@ import (
 )
 
 func authBatch50Input() CreateManagedUserInput {
-	return CreateManagedUserInput{TeachingSubjects: []string{"mathematics"}, Username: "login", DisplayName: "name", Phone: "13800138000", EmployeeNo: "employee", RoleCodes: []string{"teacher", "grader"}, SchoolID: " school ", ActivationTokenHash: "activation-hash", ActivationExpiresAt: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)}
+	return CreateManagedUserInput{TeachingSubjects: []string{"mathematics"}, Username: "login", DisplayName: "name", Phone: "13800138000", EmployeeNo: "employee", RoleCodes: []string{"teacher", "grader"}, SchoolID: " " + authSQLSchoolID + " ", ActivationTokenHash: "activation-hash", ActivationExpiresAt: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)}
 }
 
 func authBatch50CreateSteps(input CreateManagedUserInput) []authBatch49Step {
@@ -17,8 +17,8 @@ func authBatch50CreateSteps(input CreateManagedUserInput) []authBatch49Step {
 	return []authBatch49Step{
 		{kind: "query", fragment: "scope_type FROM role", args: []any{"tenant", "grader"}, columns: 2, rows: [][]driver.Value{{"grader-id", "exam_task"}}},
 		{kind: "query", fragment: "scope_type FROM role", args: []any{"tenant", "teacher"}, columns: 2, rows: [][]driver.Value{{"teacher-id", "exam_task"}}},
-		{kind: "query", fragment: "FROM school WHERE", args: []any{"tenant", "school"}, columns: 1, rows: [][]driver.Value{{true}}},
-		{kind: "query", fragment: "$8, $9, $9, string_to_array($10", args: []any{"tenant", "school", "login", "name", "password-hash", "13800138000", "employee", "invited", nil, "mathematics", input.MustChangePassword}, columns: 8, rows: [][]driver.Value{{"user-id", "login", "name", "invited", "school", nil, created, input.MustChangePassword}}},
+		{kind: "query", fragment: "FROM school WHERE", args: []any{"tenant", authSQLSchoolID}, columns: 1, rows: [][]driver.Value{{true}}},
+		{kind: "query", fragment: "$8, $9, $9, string_to_array($10", args: []any{"tenant", authSQLSchoolID, "login", "name", "password-hash", "13800138000", "employee", "invited", nil, "mathematics", input.MustChangePassword}, columns: 8, rows: [][]driver.Value{{"user-id", "login", "name", "invited", authSQLSchoolID, nil, created, input.MustChangePassword}}},
 		{kind: "exec", fragment: "INSERT INTO user_role", args: []any{"tenant", "user-id", "grader-id", `{"scope":"exam_task"}`}},
 		{kind: "exec", fragment: "INSERT INTO user_role", args: []any{"tenant", "user-id", "teacher-id", `{"scope":"exam_task"}`}},
 		{kind: "exec", fragment: "INSERT INTO auth_activation", args: []any{"tenant", "user-id", "activation-hash", input.ActivationExpiresAt}},

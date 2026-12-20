@@ -11,6 +11,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
 	"edugrade-enterprise/services/api-gateway/internal/scorerelease"
 )
@@ -42,6 +43,9 @@ func (a *publicationAdapter) publish(ctx context.Context, tenantID, examID, acto
 	}
 	if tenantID == "" || examID == "" || actorID == "" || utf8.RuneCountInString(input.Reason) > 1000 || len(commandreceipt.ID(ctx)) > 128 {
 		return PublishResult{}, ErrInvalidInput
+	}
+	if a.db != nil && !db.IsCanonicalUUID(examID) {
+		return PublishResult{}, ErrNotFound
 	}
 	receipt := &publicationCommand{adapter: a, identity: commandreceipt.Identity{TenantID: tenantID, ActorID: actorID, Operation: "score.publish", TargetID: examID}, input: input}
 	// 先只读恢复已成功的命令，避免后来已有复评版本时重建草稿。锁在离开此读取事务前释放。
@@ -95,7 +99,7 @@ func (a *publicationAdapter) publish(ctx context.Context, tenantID, examID, acto
 func (a *publicationAdapter) examAppealEnabled(ctx context.Context, tenantID, examID string) (bool, error) {
 	if a.db != nil {
 		var enabled bool
-		err := a.db.QueryRowContext(ctx, `SELECT appeal_enabled FROM exam WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL`, tenantID, examID).Scan(&enabled)
+		err := a.db.QueryRowContext(ctx, `SELECT appeal_enabled FROM exam WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, examID).Scan(&enabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrNotFound
 		}

@@ -92,7 +92,8 @@ func (s *MemoryStore) CreateAppeal(_ context.Context, tenantID string, actorID s
 		return Appeal{}, ErrUnpublishedGrade
 	}
 	var final FinalGradeSeed
-	if input.TargetType != "exam" {
+	// 整卷申诉也可能附带单题成绩。只要有引用，就必须先确认它属于本次申诉的答卷。
+	if input.FinalGradeID != "" {
 		var finalOK bool
 		final, finalOK = s.finals[input.FinalGradeID]
 		if !finalOK || final.ExamID != input.ExamID || final.SubmissionID != submission.SubmissionID {
@@ -252,8 +253,7 @@ func (s *MemoryStore) Statistics(_ context.Context, tenantID string, filter Stat
 
 func (s *MemoryStore) withDetailsLocked(item Appeal) Appeal {
 	out := cloneAppeal(item)
-	if item.FinalGradeID != "" {
-		final := s.finals[item.FinalGradeID]
+	if final, ok := s.finals[item.FinalGradeID]; ok && item.FinalGradeID != "" && final.SubmissionID == item.SubmissionID && final.ExamID == item.ExamID {
 		out.Evidence = &AppealEvidence{
 			RawAnswer:   final.RawAnswer,
 			OCRText:     final.OCRText,

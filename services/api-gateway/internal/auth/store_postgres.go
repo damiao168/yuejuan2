@@ -44,6 +44,7 @@ func (s *PostgresStore) resolveLoginTenant(ctx context.Context, tenantCode strin
 // 学生使用学校代码和当前学号。绑定后的内部用户名不再作为公众登录别名。
 func (s *PostgresStore) findUserByIdentity(ctx context.Context, tenantCode, username, userID string) (UserWithPassword, error) {
 	tenantID := tenantCode
+	var accountID any
 	if userID == "" {
 		var err error
 		tenantID, err = s.resolveLoginTenant(ctx, tenantCode)
@@ -53,6 +54,9 @@ func (s *PostgresStore) findUserByIdentity(ctx context.Context, tenantCode, user
 			}
 			return UserWithPassword{}, err
 		}
+	} else {
+		// 按 ID 查询时，FindUserByID 已校验租户和账号。公开登录代码仍按文本匹配。
+		accountID = userID
 	}
 	// 登录前可以从学校代码确定租户，已有租户的请求不能用别校代码或账号 ID 切换范围。
 	if bound, ok := db.TenantFromContext(ctx); ok && bound != tenantID {
@@ -68,14 +72,14 @@ WITH candidates AS (
   LEFT JOIN school sc ON sc.tenant_id=u.tenant_id AND sc.id=u.school_id
   LEFT JOIN student st ON st.tenant_id=u.tenant_id AND st.school_id=u.school_id AND st.id=u.student_id
   WHERE (
-    ($4 = '' AND (
+    ($4::uuid IS NULL AND (
       (u.student_id IS NULL AND (t.code=$1 OR (sc.code=$1 AND $1<>'platform' AND sc.status='active' AND sc.deleted_at IS NULL)) AND (u.username=$2 OR u.employee_no=$2 OR ($3<>'' AND u.phone_normalized=$3)))
       OR (sc.code=$1 AND $1<>'platform' AND sc.status='active' AND sc.deleted_at IS NULL AND st.student_no=$2 AND st.status='active' AND st.deleted_at IS NULL)
     ))
-    OR ($4 <> '' AND t.id::text=$1 AND u.id::text=$4)
+    OR u.id=$4::uuid
   )
     AND u.status = 'active'
-    AND u.tenant_id::text = $5
+    AND u.tenant_id = $5::uuid
     AND u.deleted_at IS NULL
     AND t.status = 'active'
     AND t.deleted_at IS NULL
@@ -109,7 +113,7 @@ WHERE u.id = (SELECT id FROM candidates LIMIT 1)
   AND t.deleted_at IS NULL
   AND u.deleted_at IS NULL
 GROUP BY u.id, t.code
-`, tenantCode, username, phone, userID, tenantID)
+`, tenantCode, username, phone, accountID, tenantID)
 
 	var user UserWithPassword
 	var roles []string

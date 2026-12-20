@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) ListProviders(ctx context.Context, tenantID string) ([]Provider, error) {
@@ -68,10 +70,14 @@ RETURNING id::text, tenant_id::text, provider_key, display_name, provider_kind,
 }
 
 func (s *PostgresStore) UpdateProviderStatus(ctx context.Context, tenantID string, id string, input ProviderStatusInput) (Provider, error) {
+	// 库存写入沿用 UUID 文本匹配范围，不能把其他拼法解析成可修改的供应商。
+	if !db.IsCanonicalUUID(id) {
+		return Provider{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE model_provider
 SET status = $3, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
   AND (provider_kind = 'local' OR $3 IN ('unverified', 'disabled'))
 RETURNING id::text, tenant_id::text, provider_key, display_name, provider_kind,
           adapter_type, credential_ref <> '', split_part(credential_ref, '://', 1),
@@ -125,11 +131,14 @@ func (s *PostgresStore) CreateDeployment(ctx context.Context, tenantID string, a
 	if err != nil {
 		return Deployment{}, ErrInvalidDeployment
 	}
+	if !db.IsCanonicalUUID(input.ProviderID) {
+		return Deployment{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 WITH provider AS (
   SELECT id, provider_key, provider_kind
   FROM model_provider
-  WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+  WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 )
 INSERT INTO model_deployment (
   tenant_id, provider_id, deployment_key, model_name, model_version,
@@ -163,12 +172,15 @@ RETURNING id::text, tenant_id::text, provider_id::text,
 }
 
 func (s *PostgresStore) UpdateDeploymentState(ctx context.Context, tenantID string, id string, input DeploymentStateInput) (Deployment, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Deployment{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE model_deployment deployment
 SET status = $3, health_state = $4, updated_at = now()
 FROM model_provider provider
 WHERE deployment.tenant_id = $1
-  AND deployment.id::text = $2
+  AND deployment.id = $2::uuid
   AND deployment.deleted_at IS NULL
   AND provider.tenant_id = deployment.tenant_id
   AND provider.id = deployment.provider_id

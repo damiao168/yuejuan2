@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/score/autoprep"
 )
 
@@ -11,7 +12,7 @@ import (
 // 调用方持有考试锁并负责提交；已有正式发布后不再自动汇总，避免覆盖复评更正。
 // ready=false 表示现有业务门禁未通过，调用方必须回滚本次准备和快照。
 func (s *PostgresStore) PrepareForReleaseTx(ctx context.Context, tx *sql.Tx, tenantID, examID, actorID string) (ready bool, err error) {
-	if tx == nil || tenantID == "" || examID == "" || actorID == "" {
+	if tx == nil || tenantID == "" || !db.IsCanonicalUUID(examID) || actorID == "" {
 		return false, ErrInvalidInput
 	}
 	if err := lockExamTx(ctx, tx, tenantID, examID); err != nil {
@@ -58,11 +59,11 @@ func (s *PostgresStore) PrepareForReleaseTx(ctx context.Context, tx *sql.Tx, ten
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE submission_grade
 SET status='confirmed',confirmed_by=$3::uuid,confirmed_at=now(),revision=revision+1,updated_at=now()
-WHERE tenant_id=$1 AND exam_id::text=$2 AND deleted_at IS NULL AND locked=false AND status='pending_confirmation'`, tenantID, examID, actorID); err != nil {
+WHERE tenant_id=$1 AND exam_id=$2::uuid AND deleted_at IS NULL AND locked=false AND status='pending_confirmation'`, tenantID, examID, actorID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE final_grade SET status='confirmed',updated_at=now()
-WHERE tenant_id=$1 AND exam_id::text=$2 AND deleted_at IS NULL AND locked=false AND status='pending_confirmation'`, tenantID, examID); err != nil {
+WHERE tenant_id=$1 AND exam_id=$2::uuid AND deleted_at IS NULL AND locked=false AND status='pending_confirmation'`, tenantID, examID); err != nil {
 		return false, err
 	}
 	return true, nil

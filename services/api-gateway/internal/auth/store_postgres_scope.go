@@ -32,6 +32,11 @@ func (s *PostgresStore) resolveAccessScope(ctx context.Context, user User, revie
 	if IsReviewTeacherRoles(user.Roles) {
 		kinds = map[string]bool{"exam_task": true}
 	}
+	if kinds["school"] {
+		// 管理学校列表还会传给其他查询。只保留规范 ID，单个声明中的逗号不能拆成多项授权。
+		scope.schoolManagementIDs = database.CanonicalUUIDFilters(scope.schoolManagementIDs)
+		scope.SchoolIDs = database.CanonicalUUIDFilters(scope.SchoolIDs)
+	}
 	assigned := (kinds["assigned"] || kinds["exam_task"]) && !scope.RestrictsToManagedSchools()
 	// 未声明任务范围的旧阅卷账户仍按有效任务派生考试范围；列表的 class 模式依赖这些考试 ID。
 	if reviewTaskList && (!assigned || scope.AssignedOnly) {
@@ -56,20 +61,20 @@ SELECT COALESCE((
 		var schoolIDs, gradeIDs, classIDs, examIDs []string
 		err = s.db.QueryRowContext(ctx, `
 WITH scoped_school AS (
-  SELECT u.school_id::text AS id FROM app_user u
+  SELECT u.school_id AS id FROM app_user u
   WHERE u.tenant_id=$1::uuid AND u.id=$2::uuid AND u.school_id IS NOT NULL AND u.deleted_at IS NULL
-  UNION SELECT unnest(string_to_array(NULLIF($3,''), ','))
+  UNION SELECT unnest($3::uuid[])
 )
 SELECT
-  COALESCE((SELECT array_agg(DISTINCT id) FROM scoped_school WHERE id<>''), '{}'),
-  COALESCE((SELECT array_agg(DISTINCT g.id::text) FROM grade g JOIN scoped_school ss ON ss.id=g.school_id::text WHERE g.tenant_id=$1::uuid AND g.deleted_at IS NULL), '{}'),
-  COALESCE((SELECT array_agg(DISTINCT c.id::text) FROM school_class c JOIN scoped_school ss ON ss.id=c.school_id::text WHERE c.tenant_id=$1::uuid AND c.deleted_at IS NULL), '{}'),
-  COALESCE((SELECT array_agg(DISTINCT e.id::text) FROM exam e JOIN scoped_school ss ON ss.id=e.school_id::text WHERE e.tenant_id=$1::uuid AND e.deleted_at IS NULL), '{}')
-`, user.TenantID, user.ID, strings.Join(scope.schoolManagementIDs, ",")).Scan(pqArray(&schoolIDs), pqArray(&gradeIDs), pqArray(&classIDs), pqArray(&examIDs))
+  COALESCE((SELECT array_agg(id::text) FROM scoped_school), '{}'),
+  COALESCE((SELECT array_agg(DISTINCT g.id::text) FROM grade g JOIN scoped_school ss ON ss.id=g.school_id WHERE g.tenant_id=$1::uuid AND g.deleted_at IS NULL), '{}'),
+  COALESCE((SELECT array_agg(DISTINCT c.id::text) FROM school_class c JOIN scoped_school ss ON ss.id=c.school_id WHERE c.tenant_id=$1::uuid AND c.deleted_at IS NULL), '{}'),
+  COALESCE((SELECT array_agg(DISTINCT e.id::text) FROM exam e JOIN scoped_school ss ON ss.id=e.school_id WHERE e.tenant_id=$1::uuid AND e.deleted_at IS NULL), '{}')
+`, user.TenantID, user.ID, scope.schoolManagementIDs).Scan(pqArray(&schoolIDs), pqArray(&gradeIDs), pqArray(&classIDs), pqArray(&examIDs))
 		if err != nil {
 			return AccessScope{}, err
 		}
-		scope.schoolManagementIDs = append(scope.schoolManagementIDs, schoolIDs...)
+		scope.schoolManagementIDs = schoolIDs
 		scope.SchoolIDs = append(scope.SchoolIDs, schoolIDs...)
 		scope.GradeIDs = append(scope.GradeIDs, gradeIDs...)
 		scope.ClassIDs = append(scope.ClassIDs, classIDs...)

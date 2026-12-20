@@ -46,6 +46,9 @@ WHERE activation.token_hash=$1 AND activation.tenant_id=$3::uuid
 }
 
 func (s *PostgresStore) CreateActivation(ctx context.Context, actor User, actorScope AccessScope, userID, tokenHash string, expiresAt time.Time) (ActivationPreview, error) {
+	if !db.IsCanonicalUUID(userID) {
+		return ActivationPreview{}, ErrManagedUserNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ActivationPreview{}, err
@@ -56,7 +59,7 @@ func (s *PostgresStore) CreateActivation(ctx context.Context, actor User, actorS
 SELECT u.id::text, u.display_name, t.code, COALESCE(u.school_id::text, ''), COALESCE(u.phone_normalized, '')
 FROM app_user u
 JOIN tenant t ON t.id=u.tenant_id
-WHERE u.tenant_id=$1::uuid AND u.id::text=$2 AND u.status='invited' AND u.deleted_at IS NULL
+WHERE u.tenant_id=$1::uuid AND u.id=$2::uuid AND u.status='invited' AND u.deleted_at IS NULL
 FOR UPDATE OF u
 `, actor.TenantID, userID).Scan(&targetID, &displayName, &tenantCode, &schoolID, &phone)
 	if errors.Is(err, sql.ErrNoRows) {

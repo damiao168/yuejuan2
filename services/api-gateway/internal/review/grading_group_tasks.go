@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 )
 
@@ -110,6 +111,9 @@ func compareGradingGroupQuestionNo(first, second string) int {
 
 // ListGradingGroupTasks 只读取同配准整区、同评分运行及同轮次的本人任务，避免混入重新配准或重新评分的旧记录。
 func (s *PostgresStore) ListGradingGroupTasks(ctx context.Context, tenantID, taskID, reviewerID string) ([]ReviewTask, error) {
+	if !db.IsCanonicalUUID(taskID) {
+		return []ReviewTask{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT rt.id::text
 FROM review_task anchor
 JOIN answer_segment origin ON origin.tenant_id=anchor.tenant_id AND origin.id=anchor.answer_segment_id AND origin.deleted_at IS NULL
@@ -121,7 +125,7 @@ JOIN answer_segment member ON member.tenant_id=origin.tenant_id AND member.submi
 JOIN review_task rt ON rt.tenant_id=member.tenant_id AND rt.answer_segment_id=member.id
  AND rt.scoring_run_id IS NOT DISTINCT FROM anchor.scoring_run_id AND rt.grade_round=anchor.grade_round
  AND rt.submission_id=anchor.submission_id AND rt.exam_id=anchor.exam_id
-WHERE anchor.tenant_id=$1::uuid AND anchor.id::text=$2 AND anchor.assigned_to=$3::uuid AND anchor.deleted_at IS NULL
+WHERE anchor.tenant_id=$1::uuid AND anchor.id=$2::uuid AND anchor.assigned_to=$3::uuid AND anchor.deleted_at IS NULL
  AND rt.assigned_to=$3::uuid AND rt.deleted_at IS NULL AND rt.status NOT IN ('cancelled')
 ORDER BY rt.question_no,rt.id LIMIT 500`, tenantID, taskID, reviewerID)
 	if err != nil {

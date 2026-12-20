@@ -41,7 +41,7 @@ func TestPostgresLegacyArbitrationReadUsesSnapshotRubricAndSavedAnswer(t *testin
 	now := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	steps := []reviewBatch34Step{{name: "legacy arbitration", fragment: "FROM arbitration_task", columns: 26,
 		args: []any{"tenant", legacyID}, rows: [][]driver.Value{{
-			legacyID, "tenant", "session", "exam", "question", "Q1", "segment", "submission", "anonymous",
+			legacyID, "tenant", "session", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous",
 			"first", "second", float64(5), float64(2), float64(3), "difference", "assigned", "arbitrator",
 			nil, "", "", false, []byte(`{"raw_answer":"saved answer"}`), int64(1), "manager", now, now,
 		}},

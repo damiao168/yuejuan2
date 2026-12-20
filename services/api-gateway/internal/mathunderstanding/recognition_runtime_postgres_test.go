@@ -82,6 +82,20 @@ func TestPostgresRecognitionCompletionRollsBackArtifactsAndTriggeredTasks(t *tes
 	mustExec(`INSERT INTO answer_segment(id,tenant_id,submission_id,submission_page_id,question_id,question_no,bbox,source,status) VALUES($1,$2,$3,$3,$4,'1','{"x":0,"y":0,"width":1,"height":1}','manual','accepted')`, segment, tenant, uuid.NewString(), question)
 	mustExec(`INSERT INTO exam_question_snapshot(id,tenant_id,exam_id,question_id,subject_profile_id,subject_profile_version,archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,rubric_snapshot_json,scoring_policy_snapshot_json,content_hash) VALUES($1,$2,$3,$4,$5,1,'equation','[]','R2','{"subject_code":"mathematics"}','{}','{}','{}',$6)`, snapshot, tenant, exam, question, uuid.NewString(), strings.Repeat("a", 64))
 	artifacts := NewPostgresStore(db)
+	mustExec(`CREATE TEMP TABLE exam(id uuid,tenant_id uuid,deleted_at timestamptz)`)
+	mustExec(`INSERT INTO exam(id,tenant_id) VALUES($1,$2)`, exam, tenant)
+	if got, err := artifacts.LoadActiveMathCropHash(ctx, tenant, segment); err != nil || got != "" {
+		t.Fatalf("unprocessed crop: hash=%q err=%v", got, err)
+	}
+	if result, err := artifacts.LoadFrozenRubric(ctx, tenant, segment, snapshot); err != nil || result.SnapshotID != snapshot {
+		t.Fatalf("frozen rubric: %+v err=%v", result, err)
+	}
+	if _, err := artifacts.LoadActiveMathCropHash(ctx, tenant, strings.ReplaceAll(segment, "-", "")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("noncanonical segment: %v", err)
+	}
+	if _, err := artifacts.LoadFrozenRubric(ctx, tenant, segment, strings.ReplaceAll(snapshot, "-", "")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("noncanonical snapshot: %v", err)
+	}
 	runtime := workerruntime.NewPostgresStore(db)
 	task, err := runtime.CreateTask(ctx, tenant, actor, workerruntime.CreateTaskInput{
 		TaskType: "evidence_verify", QueueName: "math-understanding", SourceType: "answer_segment", SourceID: segment,

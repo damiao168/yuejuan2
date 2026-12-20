@@ -77,7 +77,22 @@ VALUES($1,$2,$1,$3,$4,$5,$6,1,4,3,'{}',1,'trait','{}',$7)`, id, tenantID, examID
 		t.Fatal(err)
 	}
 	ctx = auth.WithAccessScope(auth.WithUser(ctx, user), scope)
-	handler := NewHandler(NewService(NewPostgresStore(db), nil, nil), nil)
+	store := NewPostgresStore(db)
+	for _, tc := range []struct {
+		exam, question, grader string
+		count                  int
+	}{
+		{examA, question, grader, 3},
+		{"invalid", question, grader, 0},
+		{examA, strings.ReplaceAll(question, "-", ""), grader, 0},
+		{examA, question, strings.ReplaceAll(grader, "-", ""), 0},
+	} {
+		rows, err := store.ListObservations(ctx, tenantA, ObservationFilter{ExamID: tc.exam, QuestionID: tc.question, GraderID: tc.grader, Limit: 10})
+		if err != nil || len(rows) != tc.count {
+			t.Fatalf("observation filter %+v: got %d err=%v", tc, len(rows), err)
+		}
+	}
+	handler := NewHandler(NewService(store, nil, nil), nil)
 	first := readObservationPage(t, handler, ctx, "?limit=1")
 	if got := observationIDs(first.Observations); !slices.Equal(got, []string{observationFixtureID(4)}) ||
 		!first.HasMore || first.NextCursor != pagination.Encode(observedAt, observationFixtureID(4)) {

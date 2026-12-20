@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func validateManagedSessionTarget(actor User, scope AccessScope, target ManagedUser) error {
@@ -22,13 +24,16 @@ func validateManagedSessionTarget(actor User, scope AccessScope, target ManagedU
 // RevokeManagedUserSessions 按受管用户的角色层级和学校校验目标；自助退出走 LogoutAll。
 // 目标账户锁覆盖校验与凭据撤销，不能在角色变更后仍按旧角色撤销其会话。
 func (s *PostgresStore) RevokeManagedUserSessions(ctx context.Context, actor User, scope AccessScope, userID, reason string) (int, error) {
+	if !db.IsCanonicalUUID(userID) {
+		return 0, ErrManagedUserNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	var target ManagedUser
-	err = tx.QueryRowContext(ctx, `SELECT id::text,COALESCE(school_id::text,'') FROM app_user WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL FOR UPDATE`, actor.TenantID, userID).Scan(&target.ID, &target.SchoolID)
+	err = tx.QueryRowContext(ctx, `SELECT id::text,COALESCE(school_id::text,'') FROM app_user WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, actor.TenantID, userID).Scan(&target.ID, &target.SchoolID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrManagedUserNotFound
 	}

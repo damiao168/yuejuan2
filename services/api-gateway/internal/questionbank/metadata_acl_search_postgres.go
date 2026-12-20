@@ -283,9 +283,10 @@ func validateACLActiveUsers(ctx context.Context, q queryer, scope auth.AccessSco
 		return nil
 	}
 	var count int
-	if err := q.QueryRowContext(ctx, `SELECT count(DISTINCT id) FROM app_user WHERE tenant_id=$1 AND id::text=ANY($2::text[]) AND status='active' AND deleted_at IS NULL`, scope.TenantID, ids).Scan(&count); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(DISTINCT id) FROM app_user WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND status='active' AND deleted_at IS NULL`, scope.TenantID, db.CanonicalUUIDFilters(ids)).Scan(&count); err != nil {
 		return err
 	}
+	// 按原请求去重后核对数量。非规范编号不能被静默忽略，也不能让同一用户的多项授权被重复计数。
 	if count != len(uniqueStrings(ids)) {
 		return ErrInvalidInput
 	}
@@ -334,10 +335,10 @@ func replacePostgresACL(ctx context.Context, tx *sql.Tx, scope auth.AccessScope,
 		groups = append(groups, group.ID)
 	}
 	// 保留创建者、操作者及历史组合权限的原行；组的名称、动作、成员原样保留，不经新授权的活跃人员校验。
-	if _, err := tx.ExecContext(ctx, `DELETE FROM question_bank_acl WHERE tenant_id=$1 AND bank_id=$2 AND user_id<>$3 AND user_id<>$4 AND NOT(user_id::text=ANY($5::text[]))`, scope.TenantID, bankID, createdBy, scope.ActorID, users); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM question_bank_acl WHERE tenant_id=$1 AND bank_id=$2 AND user_id<>$3 AND user_id<>$4 AND NOT(user_id=ANY($5::uuid[]))`, scope.TenantID, bankID, createdBy, scope.ActorID, users); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM question_bank_group WHERE tenant_id=$1 AND bank_id=$2 AND NOT(id::text=ANY($3::text[]))`, scope.TenantID, bankID, groups); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM question_bank_group WHERE tenant_id=$1 AND bank_id=$2 AND NOT(id=ANY($3::uuid[]))`, scope.TenantID, bankID, groups); err != nil {
 		return err
 	}
 	if err := insertPostgresACLBindings(ctx, tx, scope, bankID, in.Bindings); err != nil {
@@ -507,7 +508,7 @@ const searchItemAndVersionFilters = ` AND ` + searchItemFilters + searchVersionF
 func searchBankFilters() string {
 	return bankSchoolScopeSQL("b.school_id", "$1", "$4", "$2", "$3") + `
  AND EXISTS (SELECT 1 FROM actor_bank_actions a WHERE a.bank_id=b.id AND a.action='read')
- AND b.status='active' AND ($7='' OR b.id::text=$7)
+ AND b.status='active' AND ($7::uuid IS NULL OR b.id=$7::uuid)
  AND ($21='' OR EXISTS (SELECT 1 FROM actor_bank_actions a WHERE a.bank_id=b.id AND a.action=$21))`
 }
 
@@ -533,7 +534,11 @@ func (s *PostgresStore) SearchItems(ctx context.Context, scope auth.AccessScope,
 			stats = 0
 		}
 	}
-	args := []any{scope.TenantID, scope.TenantWide, scope.SchoolIDs, scope.ActorID, f.Mode, db.EscapeLikePattern(f.Query), f.BankID, f.SubjectCode, f.KnowledgePoint, f.QuestionType, f.Archetype, f.WorkflowStatus, f.DifficultyBand, f.CognitiveLevel, f.Copyright, f.IntendedUse, f.UsePolicy, f.MetadataKey, f.MetadataValue, stats, f.PendingAction}
+	bank, valid := db.OptionalCanonicalUUIDFilter(f.BankID)
+	if !valid {
+		return page, nil
+	}
+	args := []any{scope.TenantID, scope.TenantWide, scope.SchoolIDs, scope.ActorID, f.Mode, db.EscapeLikePattern(f.Query), bank, f.SubjectCode, f.KnowledgePoint, f.QuestionType, f.Archetype, f.WorkflowStatus, f.DifficultyBand, f.CognitiveLevel, f.Copyright, f.IntendedUse, f.UsePolicy, f.MetadataKey, f.MetadataValue, stats, f.PendingAction}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return page, err

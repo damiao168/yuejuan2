@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
@@ -102,7 +104,7 @@ SET bbox = $3,
   reviewed_by = NULLIF($7, '')::uuid,
   reviewed_at = now(),
   updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   question_id::text, question_no, bbox, source, status, COALESCE(review_notes, ''),
   COALESCE(reviewed_by::text, ''), reviewed_at, created_at
@@ -115,12 +117,15 @@ RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::te
 }
 
 func (s *PostgresStore) get(ctx context.Context, tenantID string, id string) (Segment, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Segment{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   question_id::text, question_no, bbox, source, status, COALESCE(review_notes, ''),
   COALESCE(reviewed_by::text, ''), reviewed_at, created_at
 FROM answer_segment
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id)
 	var item Segment
 	if err := scanSegment(row, &item); err != nil {
@@ -144,9 +149,24 @@ func (s *PostgresStore) GetEvidenceForQuestion(ctx context.Context, tenantID str
 
 func (s *PostgresStore) getEvidence(ctx context.Context, tenantID string, id string, questionID string) (SegmentEvidence, error) {
 	// 查询核对租户及可选题目归属；操作者是否有权查看这张答卷，仍由业务入口检查。
+	question, ok := db.OptionalCanonicalUUIDFilter(questionID)
+	if !ok {
+		return SegmentEvidence{}, ErrNotFound
+	}
 	var out SegmentEvidence
 	var normalized, pixels []byte
-	err := s.db.QueryRowContext(ctx, `SELECT s.id::text,s.submission_id::text,s.submission_page_id::text,sub.exam_id::text,s.question_id::text,s.question_no,COALESCE(s.template_id::text,''),COALESCE(s.template_content_hash,''),COALESCE(s.registration_run_id::text,''),COALESCE(r.method,''),COALESCE(r.confidence,0),COALESCE(s.normalized_bbox,'{}'),COALESCE(s.pixel_bbox,'{}'),COALESCE(s.crop_file_asset_id::text,''),COALESCE(c.id::text,''),COALESCE(s.crop_sha256,''),COALESCE(s.question_version,1),s.processing_status,COALESCE(r.processing_status,''),COALESCE(s.confidence,0) FROM answer_segment s JOIN submission sub ON sub.tenant_id=s.tenant_id AND sub.id=s.submission_id LEFT JOIN page_registration_run r ON r.tenant_id=s.tenant_id AND r.id=s.registration_run_id AND r.deleted_at IS NULL LEFT JOIN page_registration_correction c ON c.tenant_id=s.tenant_id AND c.applied_registration_run_id=s.registration_run_id AND c.status='applied' AND c.deleted_at IS NULL WHERE s.tenant_id=$1 AND s.id=$2::uuid AND ($3='' OR s.question_id::text=$3) AND s.deleted_at IS NULL`, tenantID, id, questionID).Scan(&out.SegmentID, &out.SubmissionID, &out.SubmissionPageID, &out.ExamID, &out.QuestionID, &out.QuestionNo, &out.TemplateID, &out.TemplateContentHash, &out.RegistrationRunID, &out.RegistrationMethod, &out.RegistrationConfidence, &normalized, &pixels, &out.CropFileAssetID, &out.CorrectionID, &out.CropSHA256, &out.QuestionVersion, &out.ProcessingStatus, &out.RegistrationStatus, &out.Confidence)
+	err := s.db.QueryRowContext(ctx, `
+SELECT s.id::text,s.submission_id::text,s.submission_page_id::text,sub.exam_id::text,s.question_id::text,s.question_no,
+  COALESCE(s.template_id::text,''),COALESCE(s.template_content_hash,''),COALESCE(s.registration_run_id::text,''),
+  COALESCE(r.method,''),COALESCE(r.confidence,0),COALESCE(s.normalized_bbox,'{}'),COALESCE(s.pixel_bbox,'{}'),
+  COALESCE(s.crop_file_asset_id::text,''),COALESCE(c.id::text,''),COALESCE(s.crop_sha256,''),COALESCE(s.question_version,1),
+  s.processing_status,COALESCE(r.processing_status,''),COALESCE(s.confidence,0)
+FROM answer_segment s
+JOIN submission sub ON sub.tenant_id=s.tenant_id AND sub.id=s.submission_id
+LEFT JOIN page_registration_run r ON r.tenant_id=s.tenant_id AND r.id=s.registration_run_id AND r.deleted_at IS NULL
+LEFT JOIN page_registration_correction c ON c.tenant_id=s.tenant_id AND c.applied_registration_run_id=s.registration_run_id AND c.status='applied' AND c.deleted_at IS NULL
+WHERE s.tenant_id=$1 AND s.id=$2::uuid AND ($3::uuid IS NULL OR s.question_id=$3::uuid) AND s.deleted_at IS NULL
+`, tenantID, id, question).Scan(&out.SegmentID, &out.SubmissionID, &out.SubmissionPageID, &out.ExamID, &out.QuestionID, &out.QuestionNo, &out.TemplateID, &out.TemplateContentHash, &out.RegistrationRunID, &out.RegistrationMethod, &out.RegistrationConfidence, &normalized, &pixels, &out.CropFileAssetID, &out.CorrectionID, &out.CropSHA256, &out.QuestionVersion, &out.ProcessingStatus, &out.RegistrationStatus, &out.Confidence)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return SegmentEvidence{}, ErrNotFound

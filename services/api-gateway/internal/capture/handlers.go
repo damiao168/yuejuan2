@@ -6,6 +6,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, r, http.StatusConflict, "capture_collection_closed", "本场导入已结束，请使用补传答卷入口")
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, "capture_not_found", "capture resource not found")
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, ErrInvalidInput):
 		httpx.Error(w, r, http.StatusBadRequest, "capture_invalid_input", "capture input is invalid")
 	case errors.As(err, &printInput):

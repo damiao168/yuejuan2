@@ -10,6 +10,9 @@ import (
 )
 
 func (s *PostgresStore) CreateRecovery(ctx context.Context, actor User, actorScope AccessScope, userID, tokenHash string, expiresAt time.Time) (RecoveryPreview, error) {
+	if !db.IsCanonicalUUID(userID) {
+		return RecoveryPreview{}, ErrManagedUserNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return RecoveryPreview{}, err
@@ -21,7 +24,7 @@ func (s *PostgresStore) CreateRecovery(ctx context.Context, actor User, actorSco
 SELECT u.id::text, u.display_name, t.code, COALESCE(u.school_id::text, ''), COALESCE(u.phone_normalized, ''), u.security_epoch
 FROM app_user u
 JOIN tenant t ON t.id=u.tenant_id
-WHERE u.tenant_id=$1::uuid AND u.id::text=$2 AND u.status='active' AND u.deleted_at IS NULL
+WHERE u.tenant_id=$1::uuid AND u.id=$2::uuid AND u.status='active' AND u.deleted_at IS NULL
 FOR UPDATE OF u
 `, actor.TenantID, userID).Scan(&targetID, &displayName, &tenantCode, &schoolID, &phone, &securityEpoch)
 	if errors.Is(err, sql.ErrNoRows) {

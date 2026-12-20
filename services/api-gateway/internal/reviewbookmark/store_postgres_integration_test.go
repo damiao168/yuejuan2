@@ -3,6 +3,8 @@ package reviewbookmark
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -142,6 +144,40 @@ SELECT $2::uuid,tenant_id,exam_id,$4::uuid,$4::text,$3::uuid,submission_id,'ANON
 		}
 		if _, err := admin.Exec(`UPDATE review_bookmark SET marked_at='2026-10-18T08:00:00Z' WHERE tenant_id=$1::uuid AND owner_id=$2::uuid`, user.TenantID, user.ID); err != nil {
 			t.Fatal(err)
+		}
+		all, err := store.List(ctx, user, ListFilter{})
+		if err != nil || len(all.Items) != 3 || len(all.Exams) != 1 || len(all.Questions) != 3 {
+			t.Fatalf("bookmark filters missing visible choices: %+v err=%v", all, err)
+		}
+		exam, question := all.Items[0].ExamID, all.Items[0].QuestionID
+		scoped, err := store.List(ctx, user, ListFilter{ExamID: exam, QuestionID: question})
+		if err != nil || scoped.TotalCount != 1 || len(scoped.Items) != 1 || scoped.Items[0].QuestionID != question || len(scoped.Questions) != 3 {
+			t.Fatalf("exam and question selection: %+v err=%v", scoped, err)
+		}
+		for _, tc := range []struct {
+			filter    ListFilter
+			questions int
+		}{
+			{ListFilter{ExamID: strings.ReplaceAll(exam, "-", "")}, 0},
+			{ListFilter{ExamID: "bad"}, 0},
+			{ListFilter{ExamID: exam, QuestionID: strings.ReplaceAll(question, "-", "")}, 3},
+		} {
+			got, err := store.List(ctx, user, tc.filter)
+			if err != nil || got.TotalCount != 0 || len(got.Items) != 0 || len(got.Exams) != 1 || got.Exams[0].ID != exam || len(got.Questions) != tc.questions {
+				t.Fatalf("invalid selection changed accessible options: %+v err=%v", got, err)
+			}
+		}
+		filter, err := normalizeFilter(ListFilter{Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(listCursor{At: *all.Items[0].MarkedAt, ID: "invalid", Filter: filterDigest(user, filter)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter.Cursor = base64.RawURLEncoding.EncodeToString(raw)
+		if _, err := store.List(ctx, user, filter); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid bookmark cursor: %v", err)
 		}
 		seen := map[string]bool{}
 		cursor := ""

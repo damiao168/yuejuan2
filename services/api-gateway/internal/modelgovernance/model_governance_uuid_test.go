@@ -3,10 +3,118 @@ package modelgovernance
 import (
 	"database/sql/driver"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
+
+func TestPostgresLocalBaselineDistinguishesEmptyAndInvalidTenant(t *testing.T) {
+	baseline := testBaseline()
+	for _, tc := range []struct {
+		name, tenant string
+		boundTenant  any
+	}{
+		{name: "explicit maintenance scope"},
+		{name: "one canonical tenant", tenant: sqlTenant, boundTenant: sqlTenant},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, script := openGovernanceSQL(t, nil,
+				governanceSQLStep{kind: "begin"},
+				governanceSQLStep{kind: "exec", fragment: "($1::uuid IS NULL OR tenant.id = $1::uuid)",
+					args: []any{tc.boundTenant, baseline.ProviderKey, baseline.ProviderName, baseline.AdapterType, baseline.Region}},
+				governanceSQLStep{kind: "exec", fragment: "($1::uuid IS NULL OR provider.tenant_id = $1::uuid)",
+					args: []any{tc.boundTenant, baseline.DeploymentKey, baseline.ModelName, baseline.ModelVersion,
+						baseline.Region, baseline.CapabilityProfile, baseline.ProviderKey}},
+				governanceSQLStep{kind: "commit"},
+			)
+			if err := store.EnsureLocalBaseline(t.Context(), tc.tenant, baseline); err != nil {
+				t.Fatal(err)
+			}
+			script.requireDone(t)
+		})
+	}
+	store, script := openGovernanceSQL(t, nil)
+	for _, tenant := range []string{strings.ToUpper(sqlTenant), "{" + sqlTenant + "}", " ", "not-a-uuid"} {
+		if err := store.EnsureLocalBaseline(t.Context(), tenant, baseline); err != nil {
+			t.Fatalf("unmatched tenant %q returned %v", tenant, err)
+		}
+	}
+	script.requireDone(t)
+}
+
+func TestPostgresGovernedMutationsRejectNonCanonicalUUIDs(t *testing.T) {
+	ctx := t.Context()
+	store, script := openGovernanceSQL(t, nil)
+	for _, id := range []string{strings.ToUpper(sqlDefault), "{" + sqlDefault + "}", "not-a-uuid"} {
+		if _, err := store.UpdateProviderStatus(ctx, sqlTenant, id, ProviderStatusInput{Status: "disabled"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("update provider %q: %v", id, err)
+		}
+		if _, err := store.CreateDeployment(ctx, sqlTenant, sqlActor, DeploymentInput{ProviderID: id}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("create deployment for provider %q: %v", id, err)
+		}
+		if _, err := store.UpdateDeploymentState(ctx, sqlTenant, id, DeploymentStateInput{Status: "disabled"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("update deployment %q: %v", id, err)
+		}
+		for _, input := range []SandboxApprovalInput{
+			validSandboxApprovalInput(id, sqlOther, time.Now().UTC()),
+			validSandboxApprovalInput(sqlOther, id, time.Now().UTC()),
+		} {
+			if _, err := store.CreateSandboxApproval(ctx, sqlTenant, sqlActor, input); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("create approval for inventory %q: %v", id, err)
+			}
+		}
+		if _, err := store.RevokeSandboxApproval(ctx, sqlTenant, sqlActor, id, "close sandbox"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("revoke sandbox approval %q: %v", id, err)
+		}
+		if _, err := store.AddEvaluationCandidate(ctx, sqlTenant, sqlActor, id, EvaluationCandidateInput{}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("add candidate to run %q: %v", id, err)
+		}
+		if _, err := store.CompleteEvaluationRun(ctx, sqlTenant, sqlActor, id, "complete run"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("complete run %q: %v", id, err)
+		}
+		if _, err := store.InvalidateEvaluationRun(ctx, sqlTenant, sqlActor, id, "withdraw run"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("invalidate run %q: %v", id, err)
+		}
+		if _, err := store.ListEvaluationRuns(ctx, sqlTenant, EvaluationListFilter{CursorID: id}); !errors.Is(err, pagination.ErrInvalidCursor) {
+			t.Fatalf("use cursor %q: %v", id, err)
+		}
+	}
+	script.requireDone(t)
+}
+
+func TestPostgresManagedEvaluationCandidateRequiresCanonicalConfigID(t *testing.T) {
+	run := EvaluationRun{ID: sqlDefault, SampleCount: 10, RepeatCount: 2}
+	draft := governanceSQLStep{
+		kind: "query", fragment: "WHERE tenant_id = $1 AND id = $2::uuid",
+		args: []any{sqlTenant, run.ID}, columns: 18,
+		rows: [][]driver.Value{{
+			run.ID, sqlTenant, "fixture-run", "Synthetic run", "fixture", strings.Repeat("a", 64), "",
+			EvaluationEvidenceProtocolFixture, "math", "grade", "short_answer", "text",
+			int64(run.SampleCount), int64(run.RepeatCount), EvaluationStatusDraft, nil, nil, governanceSQLTime(),
+		}},
+	}
+	store, script := openGovernanceSQL(t, nil, draft)
+	input := validEvaluationCandidateInput("", run)
+	input.ModelConfigID = strings.ToUpper(sqlOther)
+	if _, err := store.AddEvaluationCandidate(t.Context(), sqlTenant, sqlActor, run.ID, input); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("managed model alias returned %v", err)
+	}
+	script.requireDone(t)
+}
+
+func TestEvaluationListHandlerRejectsNonCanonicalUUIDCursor(t *testing.T) {
+	handler := NewHandler(NewMemoryStore(), nil, nil)
+	user := auth.User{ID: sqlActor, TenantID: sqlTenant, Permissions: []string{"model:read"}}
+	cursor := pagination.Encode(governanceSQLTime(), strings.ToUpper(sqlDefault))
+	response := performHandlerRequest(t, user, http.MethodGet, "/api/v1/model-evaluation-runs?cursor="+cursor, "", handler.ListEvaluationRuns)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_pagination") {
+		t.Fatalf("non-canonical cursor returned %d: %s", response.Code, response.Body.String())
+	}
+}
 
 func TestPostgresModelApprovalRevokeUsesCanonicalTenantBoundLookup(t *testing.T) {
 	input := ModelApprovalRevokeInput{ExpectedRevision: 1, Reason: "withdraw approval"}

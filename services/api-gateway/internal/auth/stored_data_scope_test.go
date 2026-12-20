@@ -87,7 +87,7 @@ func storedDataScopeSteps(entry, raw string, valid bool) []authBatch49Step {
 	if entry == "login" {
 		return []authBatch49Step{
 			{kind: "query", fragment: "FROM public.auth_login_tenant($1)", args: []any{"S001"}, columns: 1, rows: [][]driver.Value{{"tenant"}}},
-			{kind: "query", fragment: "WITH candidates", args: []any{"S001", "teacher", "", "", "tenant"}, columns: 16,
+			{kind: "query", fragment: "WITH candidates", args: []any{"S001", "teacher", "", nil, "tenant"}, columns: 16,
 				rows: [][]driver.Value{{"actor", "tenant", "S001", "teacher", "王老师", "active", "stored-hash", false, "", "", int64(1), nil, nil, "{teacher}", "{review:work}", []byte(raw)}}},
 		}
 	}

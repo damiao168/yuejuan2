@@ -48,7 +48,7 @@ WHERE code = $1 AND deleted_at IS NULL
 	if err := tx.QueryRowContext(ctx, `
 SELECT id::text
 FROM role
-WHERE tenant_id::text = $1 AND code = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1::uuid AND code = $2 AND deleted_at IS NULL
 `, tenantID, input.RoleCode).Scan(&roleID); err != nil {
 		return BootstrapAdminResult{}, err
 	}

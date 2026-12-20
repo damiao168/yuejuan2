@@ -602,7 +602,19 @@ func gradingResourceBoundaryQuery(resourceType string) string {
 	case "score_release":
 		return examOwnedBoundaryQueryWithoutSoftDelete("score_release")
 	case "subjective_grading_batch":
-		return `SELECT MIN(b.tenant_id::text),MIN(e.school_id::text),''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),MIN(e.id::text),''::text,''::text,''::text FROM subjective_grading_batch b JOIN LATERAL jsonb_array_elements_text(b.segment_ids) ids(id) ON true JOIN answer_segment seg ON seg.tenant_id=b.tenant_id AND seg.id::text=ids.id AND seg.deleted_at IS NULL JOIN submission s ON s.tenant_id=seg.tenant_id AND s.id=seg.submission_id AND s.deleted_at IS NULL JOIN exam e ON e.tenant_id=s.tenant_id AND e.id=s.exam_id AND e.deleted_at IS NULL LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL WHERE b.tenant_id=$1::uuid AND b.id=$2::uuid AND b.deleted_at IS NULL GROUP BY b.id HAVING COUNT(DISTINCT e.id)=1`
+		// JSON 中只转换原本能匹配的规范 UUID。用 CASE 保护转换，避免异常历史值导致整批查询失败。
+		return `SELECT MIN(b.tenant_id::text),MIN(e.school_id::text),''::text,
+COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),
+MIN(e.id::text),''::text,''::text,''::text
+FROM subjective_grading_batch b
+JOIN LATERAL jsonb_array_elements_text(b.segment_ids) ids(id) ON true
+JOIN answer_segment seg ON seg.tenant_id=b.tenant_id AND seg.deleted_at IS NULL
+  AND seg.id=CASE WHEN ids.id COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ids.id::uuid END
+JOIN submission s ON s.tenant_id=seg.tenant_id AND s.id=seg.submission_id AND s.deleted_at IS NULL
+JOIN exam e ON e.tenant_id=s.tenant_id AND e.id=s.exam_id AND e.deleted_at IS NULL
+LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL
+WHERE b.tenant_id=$1::uuid AND b.id=$2::uuid AND b.deleted_at IS NULL
+GROUP BY b.id HAVING COUNT(DISTINCT e.id)=1`
 	case "review_annotation":
 		return `SELECT t.tenant_id::text,e.school_id::text,''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),t.exam_id::text,COALESCE(s.student_id::text,''),t.submission_id::text,COALESCE(t.assigned_to::text,'') FROM review_annotation a JOIN review_task t ON t.tenant_id=a.tenant_id AND t.id=a.review_task_id JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id LEFT JOIN submission s ON s.tenant_id=t.tenant_id AND s.id=t.submission_id LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL WHERE a.tenant_id=$1::uuid AND a.id=$2::uuid AND a.deleted_at IS NULL AND t.deleted_at IS NULL GROUP BY a.id,t.id,e.id,s.id`
 	case "answer_group":

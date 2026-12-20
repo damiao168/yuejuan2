@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func sameManagedAccess(roles, expectedRoles []string) bool {
@@ -17,6 +19,9 @@ func (s *PostgresStore) UpdateManagedUserAccess(ctx context.Context, actor User,
 	roles := uniqueSortedIDs(input.RoleCodes)
 	if err := validateManagedAccess(actor, roles); err != nil {
 		return ManagedUser{}, err
+	}
+	if !db.IsCanonicalUUID(userID) {
+		return ManagedUser{}, ErrManagedUserNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -56,7 +61,7 @@ func loadManagedAccessUser(ctx context.Context, tx *sql.Tx, tenantID, userID str
 	err := tx.QueryRowContext(ctx, `SELECT u.id::text,u.username,u.display_name,u.status,COALESCE(u.school_id::text,''),COALESCE(u.phone_normalized,''),COALESCE(u.employee_no,''),u.activated_at,u.last_login_at,u.created_at,
 ARRAY(SELECT r.code FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.deleted_at IS NULL WHERE ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL ORDER BY r.code),
 u.teaching_subjects, u.must_change_password
-FROM app_user u WHERE u.tenant_id=$1::uuid AND u.id::text=$2 AND u.deleted_at IS NULL FOR UPDATE OF u`, tenantID, userID).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Status, &user.SchoolID, &user.PhoneMasked, &user.EmployeeNo, &user.ActivatedAt, &user.LastLoginAt, &user.CreatedAt, pqArray(&user.Roles), pqArray(&user.TeachingSubjects), &user.MustChangePassword)
+FROM app_user u WHERE u.tenant_id=$1::uuid AND u.id=$2::uuid AND u.deleted_at IS NULL FOR UPDATE OF u`, tenantID, userID).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Status, &user.SchoolID, &user.PhoneMasked, &user.EmployeeNo, &user.ActivatedAt, &user.LastLoginAt, &user.CreatedAt, pqArray(&user.Roles), pqArray(&user.TeachingSubjects), &user.MustChangePassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManagedUser{}, ErrManagedUserNotFound
 	}
@@ -109,12 +114,28 @@ func protectLastManagedSchoolAdmin(ctx context.Context, tx *sql.Tx, tenantID str
 	if user.Status != "active" || !slices.Contains(user.Roles, "school_admin") || slices.Contains(roles, "school_admin") {
 		return nil
 	}
-	// 与停用共用学校级事务锁；锁后计数，不能同时移除最后两名启用管理员。
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, tenantID+"|"+user.SchoolID+"|school-admin-status"); err != nil {
+	return requireAnotherSchoolAdmin(ctx, tx, tenantID, user.SchoolID)
+}
+
+// 撤销职责和停用账号共用学校级事务锁，锁后计数，防止同时移除最后两名启用管理员。
+// 历史账号可能未绑定学校，此时只统计同租户内同样未绑定的管理员。
+func requireAnotherSchoolAdmin(ctx context.Context, tx *sql.Tx, tenantID, schoolID string) error {
+	school, ok := db.OptionalCanonicalUUIDFilter(schoolID)
+	if !ok {
+		return ErrInvalidRoleBinding
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, tenantID+"|"+schoolID+"|school-admin-status"); err != nil {
 		return err
 	}
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT u.id) FROM app_user u JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.deleted_at IS NULL WHERE u.tenant_id=$1::uuid AND COALESCE(u.school_id::text,'')=$2 AND u.status='active' AND u.deleted_at IS NULL AND r.code='school_admin'`, tenantID, user.SchoolID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `
+SELECT count(DISTINCT u.id)
+FROM app_user u
+JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL
+JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.deleted_at IS NULL
+WHERE u.tenant_id=$1::uuid AND (u.school_id=$2::uuid OR ($2::uuid IS NULL AND u.school_id IS NULL))
+  AND u.status='active' AND u.deleted_at IS NULL AND r.code='school_admin'
+`, tenantID, school).Scan(&count); err != nil {
 		return err
 	}
 	if count <= 1 {

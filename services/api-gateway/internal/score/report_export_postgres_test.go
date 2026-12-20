@@ -3,11 +3,13 @@ package score
 import (
 	"encoding/csv"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"github.com/google/uuid"
 )
 
@@ -114,4 +116,40 @@ func TestPostgresWholeExamReportUsesFrozenRosterAndRejectsPartialScope(t *testin
 	if rows["004"]["数学·成绩"] != "" || rows["004"]["总分"] != "" || rows["001"]["数学·年级统计人数"] != "3" {
 		t.Fatalf("stale totals entered ranking: %#v", rows)
 	}
+	t.Run("independent exams do not share a null session", func(t *testing.T) {
+		exec(`UPDATE exam SET exam_session_id=NULL WHERE id IN ($1,$2)`, exams[0], exams[1])
+		single := parse()["001"]
+		if _, mixed := single["英语·成绩"]; mixed || single["数学·成绩"] != "8.00" || single["总分"] != "8.00" {
+			t.Fatalf("single subject report included sibling: %#v", single)
+		}
+	})
+	t.Run("UUID search and cursor retain the filtered total", func(t *testing.T) {
+		// 排除匿名码恰好等于答卷号的干扰，并让同一匿名码跨页。
+		exec(`UPDATE submission_grade SET anonymous_code='shared' WHERE exam_id=$1`, exams[0])
+		filter := GradeListFilter{Query: "shared", Status: "pending_confirmation", Limit: 2}
+		first, err := store.ListExamGrades(ctx, tenant, exams[0], filter)
+		if err != nil || first.FilteredTotal != 4 || len(first.Grades) != 2 {
+			t.Fatalf("first page=%+v err=%v", first, err)
+		}
+		filter.CursorAnonymousCode, filter.CursorID = first.Grades[1].AnonymousCode, first.Grades[1].ID
+		second, err := store.ListExamGrades(ctx, tenant, exams[0], filter)
+		if err != nil || second.FilteredTotal != 4 || len(second.Grades) != 2 {
+			t.Fatalf("second page=%+v err=%v", second, err)
+		}
+		ids := []string{first.Grades[0].ID, first.Grades[1].ID, second.Grades[0].ID, second.Grades[1].ID}
+		if !slices.IsSorted(ids) || len(slices.Compact(ids)) != 4 {
+			t.Fatalf("unstable grade order: %v", ids)
+		}
+		grade := first.Grades[0]
+		for _, search := range []string{strings.ToUpper(grade.SubmissionID), grade.SubmissionID[1:]} {
+			page, err := store.ListExamGrades(ctx, tenant, exams[0], GradeListFilter{Query: search, Status: filter.Status})
+			if err != nil || page.Total != 4 || page.FilteredTotal != 1 || len(page.Grades) != 1 || page.Grades[0].ID != grade.ID {
+				t.Fatalf("submission query=%s page=%+v err=%v", search, page, err)
+			}
+		}
+		filter.CursorID = "{" + filter.CursorID + "}"
+		if _, err := store.ListExamGrades(ctx, tenant, exams[0], filter); !errors.Is(err, pagination.ErrInvalidCursor) {
+			t.Fatalf("noncanonical grade cursor: %v", err)
+		}
+	})
 }

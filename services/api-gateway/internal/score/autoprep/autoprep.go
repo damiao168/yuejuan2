@@ -16,7 +16,8 @@ import (
 // 当前已确认的规则分；以及尚未迁入题分模型的旧规则分（仍排除 Mock、待复核和非规则评分，模型建议不能直接变成终评）。
 // 同一答题区人工分优先：准备时先插入人工终评，规则终评再按“尚无终评”跳过这些答题区。
 // automatic_final 合并两类来源，每个答题区最多一行。
-// 考试 ID 按文本比较，与原写入 SQL 语义相同；显式 $2::text 固定参数类型，拼接到用 $2::uuid 的语句中也不会推断冲突。
+// 名册等外层查询允许 PostgreSQL 能识别的其他 UUID 写法，三类自动终评来源只匹配规范写法。
+// 首次引用 $2 时保留输入文本，先核对写法，再用 UUID 比较考试列。不能把外层查询一起过滤掉。
 // 调用方把本片段放在自己的 CTE 之前，并用逗号连接后续 CTE。
 const FinalSourcesCTE = `automatic_human_final AS (
   SELECT DISTINCT ON (rt.answer_segment_id)
@@ -25,7 +26,7 @@ const FinalSourcesCTE = `automatic_human_final AS (
   FROM review_task rt
   JOIN human_grade hg ON hg.tenant_id = rt.tenant_id AND hg.review_task_id = rt.id AND hg.deleted_at IS NULL
   WHERE rt.tenant_id = $1::uuid
-    AND rt.exam_id::text = $2::text
+    AND $2::text = ($2::uuid)::text AND rt.exam_id = $2::uuid
     AND rt.deleted_at IS NULL
     AND rt.grade_round = 'single'
     AND rt.status IN ('submitted', 'completed')
@@ -41,7 +42,7 @@ const FinalSourcesCTE = `automatic_human_final AS (
   FROM question_grade g
   JOIN answer_segment seg ON seg.tenant_id=g.tenant_id AND seg.id=g.answer_segment_id AND seg.deleted_at IS NULL
   JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id AND sub.deleted_at IS NULL
-  WHERE g.tenant_id=$1::uuid AND g.exam_id::text=$2::text AND g.deleted_at IS NULL
+  WHERE g.tenant_id=$1::uuid AND $2::text = ($2::uuid)::text AND g.exam_id=$2::uuid AND g.deleted_at IS NULL
     AND g.is_current AND g.status='confirmed' AND g.source='rule_confirmed'
 ), automatic_legacy_rule AS (
   SELECT DISTINCT ON (ag.answer_segment_id)
@@ -52,7 +53,7 @@ const FinalSourcesCTE = `automatic_human_final AS (
   JOIN answer_segment seg ON seg.tenant_id = ag.tenant_id AND seg.id = ag.answer_segment_id AND seg.deleted_at IS NULL
   JOIN submission sub ON sub.tenant_id = seg.tenant_id AND sub.id = seg.submission_id AND sub.deleted_at IS NULL
   WHERE ag.tenant_id = $1::uuid
-    AND sub.exam_id::text = $2::text
+    AND $2::text = ($2::uuid)::text AND sub.exam_id = $2::uuid
     AND ag.deleted_at IS NULL
     AND ag.grader_type = 'rule_based_objective'
     AND ag.auto_pass = true

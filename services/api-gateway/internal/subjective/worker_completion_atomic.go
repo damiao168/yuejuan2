@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
@@ -174,12 +175,16 @@ func (s *PostgresStore) CompleteWorkerAtomic(ctx context.Context, tenantID, acto
 				return WorkerCompletionResult{}, err
 			}
 		} else {
-			// 结算事务再次核对数据库事实；不能只相信先前 Prepare 返回的对象。
+			// 文本运行保存的版本须精确对应最新答案的 UUID，历史文本或别名仍视为版本冲突。
+			if !db.IsCanonicalUUID(run.AnswerVersion) {
+				return WorkerCompletionResult{}, errors.Join(ErrWorkerCompletionRejected, ErrWorkerResultVersionConflict)
+			}
+			// 必须先选最新答案再对版本，避免旧答案仍存在时接受过期回调。
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 SELECT 1 FROM answer_segment seg
 JOIN question q ON q.tenant_id=seg.tenant_id AND q.id=seg.question_id AND q.deleted_at IS NULL
 JOIN LATERAL (SELECT id,rubric_snapshot_json FROM exam_question_snapshot WHERE tenant_id=seg.tenant_id AND exam_id=q.exam_id AND question_id=q.id ORDER BY snapshot_version DESC,id DESC LIMIT 1) snapshot ON snapshot.id=$3::uuid AND snapshot.rubric_snapshot_json->>'version'=$4
-JOIN LATERAL (SELECT id FROM answer_segment_answer WHERE tenant_id=seg.tenant_id AND answer_segment_id=seg.id AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1) answer ON answer.id::text=$5
+JOIN LATERAL (SELECT id FROM answer_segment_answer WHERE tenant_id=seg.tenant_id AND answer_segment_id=seg.id AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1) answer ON answer.id=$5::uuid
 WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND seg.question_id=$6::uuid AND seg.deleted_at IS NULL
 )`, tenantID, run.AnswerSegmentID, run.ExamQuestionSnapshotID, run.RubricVersion, run.AnswerVersion, run.QuestionID).Scan(&current); err != nil {
 				return WorkerCompletionResult{}, err

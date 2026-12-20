@@ -199,7 +199,10 @@ WHERE tenant_id=$1::uuid AND id=$2::uuid AND status<>'retired'
 }
 
 func (s *PostgresStore) Get(ctx context.Context, tenantID, id string) (GoldPaper, error) {
-	items, err := s.query(ctx, s.db, tenantID, ` AND gp.id::text=$2 AND $3::text='' AND $4::text=''`, id, "", "")
+	if !db.IsCanonicalUUID(id) {
+		return GoldPaper{}, ErrNotFound
+	}
+	items, err := s.query(ctx, s.db, tenantID, ` AND gp.id=$2::uuid AND $3::text='' AND $4::text=''`, id, "", "")
 	if err != nil {
 		return GoldPaper{}, err
 	}
@@ -217,8 +220,13 @@ func (s *PostgresStore) List(ctx context.Context, tenantID string, filter ListFi
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{filter.ExamID, filter.QuestionID, string(filter.Status)}, accessArgs...)
-	return s.query(ctx, s.db, tenantID, ` AND ($2='' OR gp.exam_id::text=$2) AND ($3='' OR gp.question_id::text=$3) AND ($4='' OR gp.status=$4) AND `+auth.ExamCollectionPredicate("gp.exam_id", 5), args...)
+	exam, examOK := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	question, questionOK := db.OptionalCanonicalUUIDFilter(filter.QuestionID)
+	if !examOK || !questionOK {
+		return []GoldPaper{}, nil
+	}
+	args := append([]any{exam, question, string(filter.Status)}, accessArgs...)
+	return s.query(ctx, s.db, tenantID, ` AND ($2::uuid IS NULL OR gp.exam_id=$2::uuid) AND ($3::uuid IS NULL OR gp.question_id=$3::uuid) AND ($4='' OR gp.status=$4) AND `+auth.ExamCollectionPredicate("gp.exam_id", 5), args...)
 }
 
 func (s *PostgresStore) ListActiveApproved(ctx context.Context, tenantID, examID, questionID string) ([]GoldPaper, error) {
@@ -226,7 +234,10 @@ func (s *PostgresStore) ListActiveApproved(ctx context.Context, tenantID, examID
 }
 
 func (s *PostgresStore) listActiveApproved(ctx context.Context, reader sqlQueryer, tenantID, examID, questionID string) ([]GoldPaper, error) {
-	return s.query(ctx, reader, tenantID, ` AND gp.exam_id::text=$2 AND gp.question_id::text=$3 AND gp.status='active' AND $4::text=''`, examID, questionID, "")
+	if !db.IsCanonicalUUID(examID) || !db.IsCanonicalUUID(questionID) {
+		return []GoldPaper{}, nil
+	}
+	return s.query(ctx, reader, tenantID, ` AND gp.exam_id=$2::uuid AND gp.question_id=$3::uuid AND gp.status='active' AND $4::text=''`, examID, questionID, "")
 }
 
 func (s *PostgresStore) Coverage(ctx context.Context, tenantID, examID, questionID string) (Coverage, error) {

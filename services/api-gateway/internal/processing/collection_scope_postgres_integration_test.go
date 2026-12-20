@@ -96,6 +96,8 @@ func TestPostgresExceptionCollectionUsesSameSchoolClassExamScopeForProjection(t 
 		at    time.Time
 	}{
 		{"school", schoolScope, "", exams[1], true, base.Add(time.Hour)},
+		{"one-managed-exam", schoolScope, exams[0], exams[0], false, base},
+		{"noncanonical-exam", schoolScope, strings.ReplaceAll(exams[0], "-", ""), "", false, time.Time{}},
 		{"class", classScope, "", exams[0], false, base},
 		{"foreign-school-filter", schoolScope, exams[2], "", false, time.Time{}},
 		{"sibling-class-filter", classScope, exams[1], "", false, time.Time{}},

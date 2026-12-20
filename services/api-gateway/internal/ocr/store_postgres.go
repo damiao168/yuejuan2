@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 type PostgresStore struct {
@@ -110,6 +111,10 @@ LIMIT $2
 }
 
 func (s *PostgresStore) ListBySubmission(ctx context.Context, tenantID string, submissionID string, filter TaskListFilter) ([]Task, error) {
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return nil, pagination.ErrInvalidCursor
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 101 {
 		limit = 21
@@ -126,10 +131,10 @@ SELECT id::text, tenant_id::text, submission_id::text, status, engine, engine_ve
   requested_by::text, started_at, completed_at, created_at
 FROM ocr_task
 WHERE tenant_id = $1 AND submission_id = $2 AND deleted_at IS NULL
-  AND ($3::timestamptz IS NULL OR created_at < $3 OR (created_at = $3 AND id::text < $4))
-ORDER BY created_at DESC, id DESC
+  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4::uuid))
+ORDER BY created_at DESC, ocr_task.id DESC
 LIMIT $5
-`, tenantID, submissionID, cursorCreatedAt, filter.CursorID, limit)
+`, tenantID, submissionID, cursorCreatedAt, cursorID, limit)
 	if err != nil {
 		return nil, err
 	}

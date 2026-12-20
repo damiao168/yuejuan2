@@ -3,9 +3,11 @@ package subjective
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
 type PostgresStore struct {
@@ -17,6 +19,9 @@ func NewPostgresStore(db *sql.DB) *PostgresStore {
 }
 
 func (s *PostgresStore) LoadContext(ctx context.Context, tenantID string, segmentID string) (Context, error) {
+	if !db.IsCanonicalUUID(segmentID) {
+		return Context{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT
   seg.id::text, to_jsonb(eqs), seg.submission_page_id::text, seg.bbox,
@@ -75,7 +80,7 @@ LEFT JOIN LATERAL (
   ORDER BY r.confirmed_at DESC
   LIMIT 1
 ) ref ON true
-WHERE seg.tenant_id = $1 AND seg.id::text = $2 AND seg.deleted_at IS NULL
+WHERE seg.tenant_id = $1 AND seg.id = $2::uuid AND seg.deleted_at IS NULL
 `, tenantID, segmentID)
 	var out Context
 	var snapshotRaw []byte

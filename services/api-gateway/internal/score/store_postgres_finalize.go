@@ -3,11 +3,16 @@ package score
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/score/autoprep"
 	"fmt"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/score/autoprep"
 )
 
 func (s *PostgresStore) FinalizeExam(ctx context.Context, tenantID string, examID string, actorID string) (FinalizeResult, error) {
+	if !db.IsCanonicalUUID(examID) {
+		return FinalizeResult{}, ErrInvalidInput
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return FinalizeResult{}, err
@@ -29,7 +34,7 @@ func (s *PostgresStore) FinalizeExam(ctx context.Context, tenantID string, examI
 		return FinalizeResult{}, ErrInvalidTransition
 	}
 	if invalid, err := scalarCountTx(ctx, tx, `SELECT COUNT(*) FROM submission_grade grade
-WHERE grade.tenant_id=$1 AND grade.exam_id::text=$2 AND grade.deleted_at IS NULL
+WHERE grade.tenant_id=$1 AND grade.exam_id=$2::uuid AND grade.deleted_at IS NULL
   AND NOT (`+autoprep.RecalculableTotalPredicate("grade")+`)`, tenantID, examID); err != nil {
 		return FinalizeResult{}, err
 	} else if invalid > 0 {
@@ -109,7 +114,7 @@ WITH latest_final AS (
   SELECT DISTINCT ON (answer_segment_id)
     tenant_id, exam_id, submission_id, anonymous_code, score, max_score
   FROM final_grade
-  WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL
+  WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
   ORDER BY answer_segment_id, grade_sequence DESC, created_at DESC, id DESC
 ),
 summed AS (

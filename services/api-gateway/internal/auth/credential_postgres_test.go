@@ -11,7 +11,7 @@ import (
 func TestPostgresCredentialIssuanceChecksAuthorityBeforeReplacingToken(t *testing.T) {
 	expires := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	failure := errors.New("credential write unavailable")
-	actor := User{ID: "administrator", TenantID: "tenant", Roles: []string{"school_admin"}}
+	actor := User{ID: "11111111-2222-4333-8444-5555555555cc", TenantID: "tenant", Roles: []string{"school_admin"}}
 
 	for _, recovery := range []bool{false, true} {
 		name, table, status := "activation", "auth_activation", "invited"
@@ -23,22 +23,22 @@ func TestPostgresCredentialIssuanceChecksAuthorityBeforeReplacingToken(t *testin
 				name, target, role, school, failAt string
 				want                               error
 			}{
-				{name: "same school teacher", target: "target", role: "teacher", school: "local"},
+				{name: "same school teacher", target: authSQLTargetID, role: "teacher", school: "local"},
 				{name: "account missing in tenant", failAt: "missing", want: ErrManagedUserNotFound},
 				{name: "account read failure", failAt: "account", want: failure},
 				{name: "self-service forbidden", target: actor.ID, want: ErrUserStatusForbidden},
-				{name: "role read failure", target: "target", failAt: "role query", want: failure},
-				{name: "role stream fails after teacher row", target: "target", role: "teacher", failAt: "role stream", want: failure},
-				{name: "malformed role row", target: "target", failAt: "role scan"},
-				{name: "higher role forbidden", target: "target", role: "tenant_admin", school: "local", want: ErrUserStatusForbidden},
-				{name: "navigation school is not managed", target: "target", role: "teacher", school: "foreign", want: ErrOrganizationScope},
-				{name: "old token revocation failure", target: "target", role: "teacher", school: "local", failAt: "revoke", want: failure},
-				{name: "new token insert rolls back revocation", target: "target", role: "teacher", school: "local", failAt: "insert", want: failure},
+				{name: "role read failure", target: authSQLTargetID, failAt: "role query", want: failure},
+				{name: "role stream fails after teacher row", target: authSQLTargetID, role: "teacher", failAt: "role stream", want: failure},
+				{name: "malformed role row", target: authSQLTargetID, failAt: "role scan"},
+				{name: "higher role forbidden", target: authSQLTargetID, role: "tenant_admin", school: "local", want: ErrUserStatusForbidden},
+				{name: "navigation school is not managed", target: authSQLTargetID, role: "teacher", school: "foreign", want: ErrOrganizationScope},
+				{name: "old token revocation failure", target: authSQLTargetID, role: "teacher", school: "local", failAt: "revoke", want: failure},
+				{name: "new token insert rolls back revocation", target: authSQLTargetID, role: "teacher", school: "local", failAt: "insert", want: failure},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					requestedID := tc.target
 					if requestedID == "" {
-						requestedID = "missing"
+						requestedID = "11111111-2222-4333-8444-5555555555dd"
 					}
 					account := authBatch49Step{kind: "query", fragment: "u.status='" + status + "'", args: []any{actor.TenantID, requestedID}, columns: 5}
 					if recovery {

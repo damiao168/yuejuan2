@@ -235,6 +235,7 @@ func (s *PostgresStore) ListGrades(ctx context.Context, tenantID string, segment
 	}
 	// 旧图像建议的教师依据从其运行时冻结上下文读取；不取当前可编辑量规，也不回写历史模型结果。
 	// 先选定本页记录，再补齐冻结依据，避免给本页以外的建议读取模型运行内容。
+	// 运行先按租户和 UUID 查找，再用历史文本版本核对来源，旧版本值可能没有 UUID 格式。
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, answer_segment_id::text, question_id::text, question_no, question_type,
   answer_version, grader_type, rule_version, suggested_score::float8, max_score::float8, confidence::float8,

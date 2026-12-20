@@ -36,9 +36,10 @@ func (s *PostgresStore) ExportExamReport(ctx context.Context, scope auth.AccessS
 		return ExportResult{}, err
 	}
 	defer tx.Rollback()
-	var sessionID, schoolID string
+	var sessionID *string
+	var schoolID string
 	data := examReport{}
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(e.exam_session_id::text,''),e.school_id::text,
+	err = tx.QueryRowContext(ctx, `SELECT e.exam_session_id::text,e.school_id::text,
  COALESCE(parent.name,e.name),school.name
 FROM exam e JOIN school ON school.tenant_id=e.tenant_id AND school.id=e.school_id
 LEFT JOIN exam_session parent ON parent.tenant_id=e.tenant_id AND parent.id=e.exam_session_id AND parent.deleted_at IS NULL
@@ -53,9 +54,10 @@ WHERE e.tenant_id=$1::uuid AND e.id=$2::uuid AND e.deleted_at IS NULL
 	if !scope.ManagesSchool(schoolID) {
 		return ExportResult{}, errReportScope
 	}
+	// 独立考试的场次为空，此时只能选中请求的考试，不能把其他独立考试合并进来。
 	rows, err := tx.QueryContext(ctx, `SELECT id::text,subject,school_id::text FROM exam
 WHERE tenant_id=$1::uuid AND deleted_at IS NULL
- AND (($3<>'' AND exam_session_id::text=$3) OR ($3='' AND id=$2::uuid))
+ AND (exam_session_id=$3::uuid OR ($3::uuid IS NULL AND id=$2::uuid))
 ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 	if err != nil {
 		return ExportResult{}, err
@@ -81,7 +83,7 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 		ids[i] = subject.ID
 		indices[subject.ID] = i
 	}
-	rows, err = tx.QueryContext(ctx, examReportEntriesSQL, scope.TenantID, strings.Join(ids, ","))
+	rows, err = tx.QueryContext(ctx, examReportEntriesSQL, scope.TenantID, ids)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -122,7 +124,7 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 // 覆盖范围使用准备时的冻结题集；缺页、身份冲突、重复答卷、未完成评分或过期总分都保留状态而不提供统计分数。
 const examReportEntriesSQL = `WITH latest_final AS (
  SELECT DISTINCT ON (fg.answer_segment_id) fg.* FROM final_grade fg
- WHERE fg.tenant_id=$1::uuid AND fg.exam_id::text=ANY(string_to_array($2,',')) AND fg.deleted_at IS NULL
+ WHERE fg.tenant_id=$1::uuid AND fg.exam_id=ANY($2::uuid[]) AND fg.deleted_at IS NULL
  ORDER BY fg.answer_segment_id,fg.grade_sequence DESC,fg.created_at DESC,fg.id DESC
 ), totals AS (
  SELECT submission_id,SUM(score) score,SUM(max_score) max_score FROM latest_final GROUP BY submission_id
@@ -164,7 +166,7 @@ const examReportEntriesSQL = `WITH latest_final AS (
    AND NOT EXISTS(SELECT 1 FROM review_task task WHERE task.tenant_id=c.tenant_id AND task.submission_id=sub.id AND task.deleted_at IS NULL AND task.status NOT IN ('submitted','completed','cancelled'))
    AND NOT EXISTS(SELECT 1 FROM arbitration_task task WHERE task.tenant_id=c.tenant_id AND task.submission_id=sub.id AND task.deleted_at IS NULL AND task.status NOT IN ('submitted','cancelled')) AS valid
  ) complete ON true
- WHERE c.tenant_id=$1::uuid AND c.exam_id::text=ANY(string_to_array($2,','))
+ WHERE c.tenant_id=$1::uuid AND c.exam_id=ANY($2::uuid[])
 )
 SELECT * FROM candidates ORDER BY subject_id,class_name_snapshot,student_no_snapshot,student_id`
 

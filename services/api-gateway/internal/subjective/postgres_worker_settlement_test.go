@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
@@ -41,6 +42,7 @@ func gradingWorkerSettlementFixture(t *testing.T, run GradingRun) (WorkerExecuti
 func TestPostgresWorkerCompletionKeepsGradeTaskAndRunInOneTransaction(t *testing.T) {
 	run := gradingSQLRunFixture()
 	run.Status, run.AttemptCount = RunProcessing, 1
+	run.AnswerVersion = "5d33111a-18fc-452a-9388-10d7a4c73406"
 	injected := errors.New("injected state write error")
 	prepared, input, grade := gradingWorkerSettlementFixture(t, run)
 	resultHash, err := workerResultHash(input)
@@ -65,7 +67,7 @@ func TestPostgresWorkerCompletionKeepsGradeTaskAndRunInOneTransaction(t *testing
 			lockedTask := imageQuery("FROM agent_worker_task", leased...)
 			lockedTask.check = gradingSQLArgs(run.TenantID, input.TaskID)
 			clock := imageQuery("SELECT clock_timestamp()", gradingSQLTime)
-			snapshot := imageQuery("JOIN LATERAL", tc.failure != "snapshot")
+			snapshot := imageQuery("LIMIT 1) answer ON answer.id=$5::uuid", tc.failure != "snapshot")
 			snapshot.check = gradingSQLArgs(run.TenantID, run.AnswerSegmentID, run.ExamQuestionSnapshotID, run.RubricVersion, run.AnswerVersion, run.QuestionID)
 			steps := []imageSQLStep{{kind: "begin"}, gradingSQLLockedRun(run), lockedTask, clock, snapshot}
 			if tc.failure != "snapshot" {
@@ -132,6 +134,26 @@ func TestPostgresWorkerCompletionKeepsGradeTaskAndRunInOneTransaction(t *testing
 				}
 			} else if got.Grade.ID != "" || got.Run.ID != "" || got.Task.ID != "" {
 				t.Fatalf("rolled back result escaped: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPostgresWorkerCompletionRejectsNonCanonicalTextAnswerVersion(t *testing.T) {
+	const answerID = "5d33111a-18fc-452a-9388-10d7a4c73406"
+	for _, version := range []string{"answer-v1", strings.ToUpper(answerID), "{" + answerID + "}"} {
+		t.Run(version, func(t *testing.T) {
+			run := gradingSQLRunFixture()
+			run.Status, run.AttemptCount, run.AnswerVersion = RunProcessing, 1, version
+			prepared, input, grade := gradingWorkerSettlementFixture(t, run)
+			task := gradingSQLTask(run, workerruntime.StatusLeased, input.LeaseToken, run.ID, 1)
+			store := NewPostgresStore(imageTestDB(t,
+				imageSQLStep{kind: "begin"}, gradingSQLLockedRun(run), imageQuery("FROM agent_worker_task", task...),
+				imageQuery("SELECT clock_timestamp()", gradingSQLTime), imageSQLStep{kind: "rollback"},
+			))
+			_, err := store.CompleteWorkerAtomic(t.Context(), run.TenantID, "", prepared, input, grade, nil)
+			if !errors.Is(err, ErrWorkerCompletionRejected) || !errors.Is(err, ErrWorkerResultVersionConflict) {
+				t.Fatalf("non-canonical answer version %q returned %v", version, err)
 			}
 		})
 	}

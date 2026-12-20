@@ -2,18 +2,23 @@ package modelgovernance
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-func TestPostgresInvalidationRevokesDependentApprovalsAtomically(t *testing.T) {
+func openEvaluationPostgresSchema(t *testing.T) (database *sql.DB, admin *sql.DB, cfg *pgx.ConnConfig, schema string) {
+	t.Helper()
 	dsn := os.Getenv("YUEJUAN_BINDING_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("isolated PostgreSQL test DSN required")
@@ -22,20 +27,78 @@ func TestPostgresInvalidationRevokesDependentApprovalsAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := stdlib.OpenDB(*cfg)
-	defer admin.Close()
-	schema := "approval_evidence_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err = admin.Exec("CREATE SCHEMA " + schema); err != nil {
+	admin = stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = admin.Close() })
+	schema = "approval_evidence_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = admin.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	cfg.RuntimeParams["search_path"] = schema + ",public"
-	db := stdlib.OpenDB(*cfg)
-	defer db.Close()
+	database = stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = database.Close() })
+	return database, admin, cfg, schema
+}
+
+func TestPostgresEvaluationRunUUIDCursorKeepsTimestampTiesAndTenantScope(t *testing.T) {
+	database, _, _, _ := openEvaluationPostgresSchema(t)
+	ctx := t.Context()
+	for _, table := range []string{"model_evaluation_run", "model_evaluation_candidate"} {
+		if _, err := database.ExecContext(ctx, "CREATE TABLE "+table+" (LIKE public."+table+" INCLUDING ALL)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tied := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	olderID := "ff439eaf-a404-48f3-8388-d6849faaaedd"
+	for _, run := range []struct {
+		id, tenant, key string
+		createdAt       time.Time
+	}{
+		{sqlOther, sqlTenant, "tie-high", tied},
+		{sqlDefault, sqlTenant, "tie-low", tied},
+		{olderID, sqlTenant, "older", tied.Add(-time.Second)},
+		{sqlActor, sqlOther, "foreign", tied},
+	} {
+		if _, err := database.ExecContext(ctx, `
+INSERT INTO model_evaluation_run (
+  id, tenant_id, run_key, display_name, dataset_reference, dataset_sha256,
+  evidence_class, subject, grade, question_type, modality, sample_count, repeat_count, created_at
+)
+VALUES ($1::uuid, $2::uuid, $3, 'synthetic', 'fixture', $4, 'protocol_fixture',
+        'math', 'grade', 'short_answer', 'text', 10, 1, $5)
+`, run.id, run.tenant, run.key, strings.Repeat("a", 64), run.createdAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewPostgresStore(database)
+	filter := EvaluationListFilter{Limit: 1}
+	// 同一时间的两条评测必须连续可见，较旧的大 UUID 仍排在时间并列的记录之后。
+	for _, want := range []string{sqlOther, sqlDefault, olderID} {
+		page, err := store.ListEvaluationRuns(ctx, sqlTenant, filter)
+		if err != nil || len(page) != 1 || page[0].ID != want {
+			t.Fatalf("page after %q = %+v, %v, want %s", filter.CursorID, page, err, want)
+		}
+		filter.CursorID = page[0].ID
+		filter.CursorCreatedAt = page[0].CreatedAt
+	}
+	page, err := store.ListEvaluationRuns(ctx, sqlTenant, filter)
+	if err != nil || len(page) != 0 {
+		t.Fatalf("last page = %+v, %v", page, err)
+	}
+	filter.CursorID = strings.ToUpper(sqlOther)
+	if _, err := store.ListEvaluationRuns(ctx, sqlTenant, filter); !errors.Is(err, pagination.ErrInvalidCursor) {
+		t.Fatalf("non-canonical cursor error = %v", err)
+	}
+}
+
+func TestPostgresInvalidationRevokesDependentApprovalsAtomically(t *testing.T) {
+	db, admin, cfg, schema := openEvaluationPostgresSchema(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	exec := func(query string, args ...any) {

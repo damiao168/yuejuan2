@@ -3,9 +3,15 @@ package scorerelease
 import (
 	"context"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) Create(ctx context.Context, tenantID, examID, actorID string, input CreateInput) (Release, error) {
+	// 准备成绩和建草稿共用按文本计算的考试锁，须在取锁和查幂等记录之前拒绝别名。
+	if s.gradePreparer != nil && !db.IsCanonicalUUID(examID) {
+		return Release{}, ErrInvalidInput
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Release{}, err

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
@@ -26,6 +27,9 @@ type queryer interface {
 // 旧建议的 nil 列表曾保存为 JSON null；读取时仅将 null 转为空数组，其它错误类型保留给契约校验拒绝。
 // 历史单模型没有 panel_execution；只在原记录存在时投影，避免补成 null 后被误判为汇总失败。
 func (s *PostgresStore) loadContextScanner(ctx context.Context, q queryer, tenantID string, segmentID string) (Context, error) {
+	if !db.IsCanonicalUUID(segmentID) {
+		return Context{}, ErrNotFound
+	}
 	row := q.QueryRowContext(ctx, `
 SELECT
   sub.exam_id::text,
@@ -124,9 +128,10 @@ LEFT JOIN LATERAL (
           'standard_answer',basis_run.image_context_json->'ReferenceContext'->'standard_answer',
           'solution_text',basis_run.image_context_json->'ReferenceContext'->'solution_text',
           'rubric_points',basis_run.image_context_json->'Rubric'->'points')
+        -- 图像建议已按答案版本匹配，直接关联同一输入版本，避免把历史文本答案当 UUID 解析。
         FROM subjective_grading_run basis_run
         WHERE basis_run.tenant_id=ai_grade.tenant_id AND basis_run.id=ai_grade.subjective_grading_run_id
-          AND basis_run.input_version_id::text=ai_grade.answer_version AND basis_run.deleted_at IS NULL
+          AND basis_run.input_version_id=image_input.input_version_id AND basis_run.deleted_at IS NULL
       ))
     ) || CASE WHEN raw_output ? 'panel_execution' THEN jsonb_build_object('panel_execution',raw_output->'panel_execution') ELSE '{}'::jsonb END ELSE NULL END,
     'grader_type', grader_type,
@@ -165,7 +170,7 @@ LEFT JOIN LATERAL (
   LIMIT 20
   ) suggestions
 ) ag ON true
-WHERE seg.tenant_id = $1 AND seg.id::text = $2 AND seg.deleted_at IS NULL AND sub.deleted_at IS NULL
+WHERE seg.tenant_id = $1 AND seg.id = $2::uuid AND seg.deleted_at IS NULL AND sub.deleted_at IS NULL
 `, tenantID, segmentID)
 	var out Context
 	var snapshotRaw []byte

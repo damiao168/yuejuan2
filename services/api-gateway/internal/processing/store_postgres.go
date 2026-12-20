@@ -10,6 +10,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/assessment"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct{ db *sql.DB }
@@ -189,6 +190,15 @@ func (s *PostgresStore) ListExceptions(ctx context.Context, tenantID string, fil
 	if err != nil {
 		return ListResult{}, err
 	}
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return ListResult{}, ErrInvalidInput
+	}
+	examID, ok := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	if !ok {
+		// 非规范考试编号沿用原有零匹配语义，也不能返回其他考试的投影时间。
+		return ListResult{Exceptions: []Exception{}}, nil
+	}
 	if filter.Limit <= 0 || filter.Limit > 100 {
 		filter.Limit = 25
 	}
@@ -197,7 +207,7 @@ func (s *PostgresStore) ListExceptions(ctx context.Context, tenantID string, fil
 		cursorAt = filter.CursorAt.UTC()
 	}
 	// 授权谓词先于排序和 LIMIT 执行；同一个考试集合也限制下方的投影时间查询。
-	args := []any{tenantID, filter.ExamID, filter.Severity, filter.Stage, filter.Subject, filter.Status, cursorAt, filter.CursorID}
+	args := []any{tenantID, examID, filter.Severity, filter.Stage, filter.Subject, filter.Status, cursorAt, cursorID}
 	args = append(args, scopeArgs...)
 	args = append(args, filter.Limit+1)
 	rows, err := s.db.QueryContext(ctx, `
@@ -212,12 +222,12 @@ LEFT JOIN app_user assignee ON assignee.tenant_id=e.tenant_id AND assignee.id=e.
 LEFT JOIN submission_page page ON page.tenant_id=e.tenant_id AND page.id=e.page_id AND page.deleted_at IS NULL
 LEFT JOIN submission sub ON sub.tenant_id=page.tenant_id AND sub.id=page.submission_id AND sub.exam_id=e.exam_id AND sub.deleted_at IS NULL
 WHERE e.tenant_id=$1::uuid
-  AND ($2='' OR e.exam_id::text=$2)
+  AND ($2::uuid IS NULL OR e.exam_id=$2::uuid)
   AND ($3='' OR e.severity=$3)
   AND ($4='' OR ps.current_stage=$4)
   AND ($5='' OR lower(x.subject)=lower($5))
   AND ($6='' OR e.status=$6)
-  AND ($7::timestamptz IS NULL OR e.created_at < $7 OR (e.created_at=$7 AND e.id::text < $8))
+  AND ($7::timestamptz IS NULL OR (e.created_at,e.id) < ($7,$8::uuid))
   AND `+auth.ExamCollectionPredicate("e.exam_id", 9)+`
 ORDER BY e.created_at DESC,e.id DESC
 LIMIT $13
@@ -251,11 +261,11 @@ LIMIT $13
 		result.NextCursor = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
 	}
 	var projectedAt sql.NullTime
-	projectionArgs := append([]any{tenantID, filter.ExamID}, scopeArgs...)
+	projectionArgs := append([]any{tenantID, examID}, scopeArgs...)
 	if err := s.db.QueryRowContext(ctx, `
 SELECT MAX(projected_at)
 FROM processing_projection_cursor pc
-WHERE pc.tenant_id=$1::uuid AND ($2='' OR pc.exam_id::text=$2)
+WHERE pc.tenant_id=$1::uuid AND ($2::uuid IS NULL OR pc.exam_id=$2::uuid)
   AND `+auth.ExamCollectionPredicate("pc.exam_id", 3)+`
 `, projectionArgs...).Scan(&projectedAt); err != nil {
 		return ListResult{}, err

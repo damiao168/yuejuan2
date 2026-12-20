@@ -158,9 +158,13 @@ func qualityUUIDFilters(examID, questionID, graderID string) (exam, question, gr
 }
 
 func (s *PostgresStore) CountOpenIncidents(ctx context.Context, tenantID, examID, questionID string) (IncidentCounts, error) {
+	question, valid := db.OptionalCanonicalUUIDFilter(questionID)
+	if !valid {
+		return IncidentCounts{}, nil
+	}
 	var result IncidentCounts
 	err := db.ReadQueryer(ctx, s.db).QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE severity='critical'),count(*) FILTER (WHERE severity<>'critical')
-FROM grading_quality_incident WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND ($3='' OR question_id::text=$3) AND status='open'`, tenantID, examID, questionID).Scan(&result.OpenCritical, &result.OpenWarnings)
+FROM grading_quality_incident WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND ($3::uuid IS NULL OR question_id=$3::uuid) AND status='open'`, tenantID, examID, question).Scan(&result.OpenCritical, &result.OpenWarnings)
 	return result, err
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 type PostgresStore struct {
@@ -44,6 +45,10 @@ RETURNING id::text, tenant_id::text, exam_id::text, COALESCE(student_id::text, '
 }
 
 func (s *PostgresStore) ListByExam(ctx context.Context, tenantID string, examID string, filter ListFilter) ([]Submission, error) {
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return nil, pagination.ErrInvalidCursor
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT s.id::text, s.tenant_id::text, s.exam_id::text, COALESCE(s.student_id::text, ''),
   COALESCE(s.candidate_no, ''), s.source_type, s.status, s.expected_page_count, s.actual_page_count,
@@ -57,10 +62,10 @@ SELECT s.id::text, s.tenant_id::text, s.exam_id::text, COALESCE(s.student_id::te
   )
 FROM submission s
 WHERE s.tenant_id = $1 AND s.exam_id = $2 AND s.deleted_at IS NULL
-  AND ($4 = '' OR s.created_at < $3 OR (s.created_at = $3 AND s.id::text < $4))
-ORDER BY s.created_at DESC, s.id::text DESC
+  AND ($4::uuid IS NULL OR (s.created_at, s.id) < ($3, $4::uuid))
+ORDER BY s.created_at DESC, s.id DESC
 LIMIT NULLIF($5, 0)
-`, tenantID, examID, filter.CursorCreatedAt, filter.CursorID, filter.Limit)
+`, tenantID, examID, filter.CursorCreatedAt, cursorID, filter.Limit)
 	if err != nil {
 		return nil, err
 	}

@@ -3,10 +3,12 @@ package appeal
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
 )
 
 type PostgresStore struct {
@@ -22,6 +24,11 @@ func (s *PostgresStore) CreateAppeal(ctx context.Context, tenantID string, actor
 	if err := validateCreateInput(input); err != nil {
 		return Appeal{}, err
 	}
+	// 考试锁按文本计算，成绩查询按 UUID 比较。拒绝同一考试的其他写法，避免与发布事务取得不同的锁。
+	if !db.IsCanonicalUUID(input.ExamID) || !db.IsCanonicalUUID(input.StudentID) ||
+		(input.FinalGradeID != "" && !db.IsCanonicalUUID(input.FinalGradeID)) {
+		return Appeal{}, ErrInvalidInput
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Appeal{}, err
@@ -34,7 +41,7 @@ func (s *PostgresStore) CreateAppeal(ctx context.Context, tenantID string, actor
 	if err := tx.QueryRowContext(ctx, `
 SELECT id::text, submission_id::text
 FROM submission_grade
-WHERE tenant_id = $1 AND exam_id::text = $2 AND student_id::text = $3
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND student_id = $3::uuid
   AND status = 'published' AND locked = true AND deleted_at IS NULL
 `, tenantID, input.ExamID, input.StudentID).Scan(&submissionGradeID, &submissionID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -43,7 +50,8 @@ WHERE tenant_id = $1 AND exam_id::text = $2 AND student_id::text = $3
 		return Appeal{}, err
 	}
 	var final finalGradeRef
-	if input.TargetType != "exam" {
+	// 整卷申诉也可能附带单题成绩。只要有引用，就必须先确认它属于本次申诉的答卷。
+	if input.FinalGradeID != "" {
 		var err error
 		final, err = s.getFinalGradeRefTx(ctx, tx, tenantID, input.FinalGradeID, submissionID)
 		if err != nil {
@@ -75,7 +83,7 @@ func requireHistoricalPublicationTx(ctx context.Context, tx *sql.Tx, tenantID, e
 		return err
 	}
 	var published bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM score_release_current WHERE tenant_id=$1::uuid AND exam_id::text=$2)`, tenantID, examID).Scan(&published)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM score_release_current WHERE tenant_id=$1::uuid AND exam_id=$2::uuid)`, tenantID, examID).Scan(&published)
 	if err != nil {
 		return err
 	}
@@ -86,10 +94,13 @@ func requireHistoricalPublicationTx(ctx context.Context, tx *sql.Tx, tenantID, e
 }
 
 func (s *PostgresStore) GetAppeal(ctx context.Context, tenantID string, id string) (Appeal, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Appeal{}, ErrNotFound
+	}
 	item, err := scanAppeal(s.db.QueryRowContext(ctx, `
 SELECT `+appealColumns()+`
 FROM appeal
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id))
 	if err != nil {
 		return Appeal{}, err
@@ -99,8 +110,11 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
 
 func (s *PostgresStore) AssignAppeal(ctx context.Context, tenantID string, id string, _ string, input AssignAppealInput) (Appeal, error) {
 	input.AssignedTo = strings.TrimSpace(input.AssignedTo)
-	if input.AssignedTo == "" || input.ExpectedRevision <= 0 {
+	if !db.IsCanonicalUUID(input.AssignedTo) || input.ExpectedRevision <= 0 {
 		return Appeal{}, ErrInvalidInput
+	}
+	if !db.IsCanonicalUUID(id) {
+		return Appeal{}, ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -110,7 +124,7 @@ func (s *PostgresStore) AssignAppeal(ctx context.Context, tenantID string, id st
 	item, err := scanAppeal(tx.QueryRowContext(ctx, `
 SELECT `+appealColumns()+`
 FROM appeal
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -138,7 +152,7 @@ SELECT EXISTS (
   SELECT 1
   FROM human_grade hg
   JOIN final_grade fg ON fg.tenant_id = hg.tenant_id AND fg.answer_segment_id = hg.answer_segment_id
-  WHERE fg.tenant_id = $1 AND fg.id::text = $2 AND hg.reviewer_id::text = $3
+  WHERE fg.tenant_id = $1 AND fg.id = $2::uuid AND hg.reviewer_id = $3::uuid
     AND fg.deleted_at IS NULL AND hg.deleted_at IS NULL
 )
 `, tenantID, item.FinalGradeID, input.AssignedTo).Scan(&participated); err != nil {
@@ -151,7 +165,7 @@ SELECT EXISTS (
 	item, err = scanAppeal(tx.QueryRowContext(ctx, `
 UPDATE appeal
 SET assigned_to = $3::uuid, status = 'under_review', revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4 AND deleted_at IS NULL
 RETURNING `+appealColumns()+`
 `, tenantID, id, input.AssignedTo, input.ExpectedRevision))
 	if err != nil {
@@ -171,6 +185,9 @@ func (s *PostgresStore) SubmitRecommendation(ctx context.Context, tenantID strin
 	if err := validateRecommendationInput(input); err != nil {
 		return Appeal{}, err
 	}
+	if !db.IsCanonicalUUID(id) {
+		return Appeal{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Appeal{}, err
@@ -179,7 +196,7 @@ func (s *PostgresStore) SubmitRecommendation(ctx context.Context, tenantID strin
 	item, err := scanAppeal(tx.QueryRowContext(ctx, `
 SELECT `+appealColumns()+`
 FROM appeal
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -202,7 +219,7 @@ FOR UPDATE
 		if err := tx.QueryRowContext(ctx, `
 SELECT max_score::float8
 FROM final_grade
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 		`, tenantID, item.FinalGradeID).Scan(&maxScore); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return Appeal{}, ErrInvalidInput
@@ -223,7 +240,7 @@ SET status = 'under_review',
     teacher_recommendation_at = now(),
     revision = revision + 1,
     updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $7 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $7 AND deleted_at IS NULL
 RETURNING `+appealColumns()+`
 `, tenantID, id, input.Recommendation, input.Reason, input.RecommendedScore, actorID, input.ExpectedRevision))
 	if err != nil {
@@ -243,18 +260,21 @@ func (s *PostgresStore) CloseAppeal(ctx context.Context, tenantID string, id str
 	if input.Reason == "" || input.ExpectedRevision <= 0 {
 		return Appeal{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(id) {
+		return Appeal{}, ErrNotFound
+	}
 	item, err := scanAppeal(s.db.QueryRowContext(ctx, `
 UPDATE appeal
 SET status = 'closed', result_reason = $3, closed_by = $4::uuid, closed_at = now(),
     revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $5 AND status <> 'closed' AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $5 AND status <> 'closed' AND deleted_at IS NULL
 RETURNING `+appealColumns()+`
 `, tenantID, id, input.Reason, actorID, input.ExpectedRevision))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			var currentStatus string
 			var currentRevision int64
-			lookupErr := s.db.QueryRowContext(ctx, `SELECT status, revision FROM appeal WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL`, tenantID, id).Scan(&currentStatus, &currentRevision)
+			lookupErr := s.db.QueryRowContext(ctx, `SELECT status, revision FROM appeal WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, tenantID, id).Scan(&currentStatus, &currentRevision)
 			if errors.Is(lookupErr, sql.ErrNoRows) {
 				return Appeal{}, ErrNotFound
 			}

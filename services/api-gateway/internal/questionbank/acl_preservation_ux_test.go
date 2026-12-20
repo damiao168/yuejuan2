@@ -98,8 +98,8 @@ func TestUXPostgresACLReplacementExcludesCustomObjectsFromDeletion(t *testing.T)
 	retained := ACLDocument{Bindings: []ACLBinding{{UserID: "historic-user"}}, Groups: []ACLGroup{{ID: "historic-group"}}}
 	store, script := openBatch22Store(t, []batch22Step{
 		{kind: "exec", fragment: "VALUES($1,$2,$3,'manage')"},
-		{kind: "exec", fragment: "AND NOT(user_id::text=ANY($5::text[]))", args: map[int]any{0: scope.TenantID, 1: batch22BankID, 2: "creator", 3: scope.ActorID, 4: []string{"historic-user"}}},
-		{kind: "exec", fragment: "AND NOT(id::text=ANY($3::text[]))", args: map[int]any{0: scope.TenantID, 1: batch22BankID, 2: []string{"historic-group"}}},
+		{kind: "exec", fragment: "AND NOT(user_id=ANY($5::uuid[]))", args: map[int]any{0: scope.TenantID, 1: batch22BankID, 2: "creator", 3: scope.ActorID, 4: []string{"historic-user"}}},
+		{kind: "exec", fragment: "AND NOT(id=ANY($3::uuid[]))", args: map[int]any{0: scope.TenantID, 1: batch22BankID, 2: []string{"historic-group"}}},
 	})
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {

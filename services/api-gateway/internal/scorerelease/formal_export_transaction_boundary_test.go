@@ -37,6 +37,14 @@ type formalExportConnection struct {
 	activeTx bool
 }
 
+// PG 驱动可直接接收 UUID 数组。测试连接也保留切片，交给脚本逐项核对已授权的科目。
+func (*formalExportConnection) CheckNamedValue(arg *driver.NamedValue) error {
+	if _, ok := arg.Value.([]string); ok {
+		return nil
+	}
+	return driver.ErrSkip
+}
+
 func (c *formalExportConnection) BeginTx(_ context.Context, options driver.TxOptions) (driver.Tx, error) {
 	c.probe.options = options
 	if _, err := c.publicationTxConnection.Begin(); err != nil {
@@ -72,7 +80,7 @@ func (c *formalExportConnection) Rollback() error {
 func formalExportSQLSteps() []studentBatch50Step {
 	const examID = "11111111-1111-4111-8111-111111111111"
 	const englishExamID = "22222222-2222-4222-8222-222222222222"
-	const ids = examID + "," + englishExamID
+	ids := []string{examID, englishExamID}
 	return []studentBatch50Step{
 		{fragment: "FROM exam e JOIN school", args: []any{"tenant", examID}, columns: 4, rows: [][]driver.Value{{"session", "school", "frozen exam name", "school name"}}},
 		{fragment: "LIMIT 21", args: []any{"tenant", examID, "session"}, columns: 7, rows: [][]driver.Value{

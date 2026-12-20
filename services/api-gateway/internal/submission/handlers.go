@@ -207,6 +207,8 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, "submission_not_found", "submission not found")
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, ErrInvalidInput):
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_submission", "submission input is invalid")
 	case errors.Is(err, ErrDuplicatePage):

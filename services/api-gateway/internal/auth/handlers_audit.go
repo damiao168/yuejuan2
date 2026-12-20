@@ -49,6 +49,10 @@ func (h *Handler) ListAudits(w http.ResponseWriter, r *http.Request) {
 		filter.SchoolIDs = scope.ManagedSchoolIDs()
 	}
 	records, err := h.store.ListAudits(r.Context(), user.TenantID, filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "audit_lookup_failed", "failed to list audit logs")
 		return

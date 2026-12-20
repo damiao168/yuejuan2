@@ -10,9 +10,20 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) ListManagedUsers(ctx context.Context, tenantID string, filter ManagedUserFilter) ([]ManagedUser, error) {
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return nil, pagination.ErrInvalidCursor
+	}
+	userID, ok := db.OptionalCanonicalUUIDFilter(filter.UserID)
+	schools := db.CanonicalUUIDFilters(filter.SchoolIDs)
+	// 非空的无效账号筛选不能变成不限账号，受限管理员没有有效管理学校时也不能看到任何人。
+	if !ok || (filter.RestrictSchools && len(schools) == 0) {
+		return []ManagedUser{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT u.id::text, u.username, u.display_name, u.status,
        COALESCE(array_agg(DISTINCT r.code) FILTER (WHERE r.code IS NOT NULL), '{}'),
@@ -24,7 +35,7 @@ FROM app_user u
 LEFT JOIN user_role ur ON ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND ur.deleted_at IS NULL
 LEFT JOIN role r ON r.tenant_id = u.tenant_id AND r.id = ur.role_id AND r.deleted_at IS NULL
 WHERE u.tenant_id = $1::uuid AND u.deleted_at IS NULL
-  AND ($2 = '' OR u.id::text = $2)
+  AND ($2::uuid IS NULL OR u.id = $2::uuid)
   AND ($3 = '' OR u.username ILIKE '%' || $3 || '%' ESCAPE E'\\'
        OR u.display_name ILIKE '%' || $3 || '%' ESCAPE E'\\'
        OR COALESCE(u.phone_normalized, '') ILIKE '%' || $3 || '%' ESCAPE E'\\'
@@ -33,13 +44,13 @@ WHERE u.tenant_id = $1::uuid AND u.deleted_at IS NULL
     SELECT 1 FROM user_role fur JOIN role fr ON fr.tenant_id=fur.tenant_id AND fr.id=fur.role_id AND fr.deleted_at IS NULL
     WHERE fur.tenant_id=u.tenant_id AND fur.user_id=u.id AND fur.deleted_at IS NULL AND fr.code=$4
   ))
-  AND ($6 = '' OR u.created_at < $5 OR (u.created_at = $5 AND u.id::text < $6))
-  AND (NOT $8 OR u.school_id::text = ANY(string_to_array($9, ',')))
+  AND ($6::uuid IS NULL OR (u.created_at, u.id) < ($5, $6::uuid))
+  AND (NOT $8 OR u.school_id = ANY($9::uuid[]))
   AND ($10 = '' OR u.status = $10)
 GROUP BY u.id
-ORDER BY u.created_at DESC, u.id::text DESC
+ORDER BY u.created_at DESC, u.id DESC
 LIMIT NULLIF($7, 0)
-`, tenantID, filter.UserID, db.EscapeLikePattern(filter.Query), filter.Role, filter.CursorCreatedAt, filter.CursorID, filter.Limit, filter.RestrictSchools, strings.Join(filter.SchoolIDs, ","), filter.Status)
+`, tenantID, userID, db.EscapeLikePattern(filter.Query), filter.Role, filter.CursorCreatedAt, cursorID, filter.Limit, filter.RestrictSchools, schools, filter.Status)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +115,9 @@ func (s *PostgresStore) CreateManagedUser(ctx context.Context, actor User, actor
 	schoolID, err := managedUserCreationSchool(actor, actorScope, input, roles)
 	if err != nil {
 		return ManagedUser{}, err
+	}
+	if schoolID != "" && !db.IsCanonicalUUID(schoolID) {
+		return ManagedUser{}, ErrInvalidRoleBinding
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -193,7 +207,7 @@ func validateManagedUserCreationOrganization(ctx context.Context, tx *sql.Tx, te
 		return nil
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM school WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL)`, tenantID, schoolID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM school WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL)`, tenantID, schoolID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -242,6 +256,9 @@ VALUES ($1::uuid, $2::uuid, $3::uuid, $4::jsonb)
 }
 
 func (s *PostgresStore) UpdateManagedUserStatus(ctx context.Context, actor User, actorScope AccessScope, userID string, status string) (ManagedUser, string, error) {
+	if !db.IsCanonicalUUID(userID) {
+		return ManagedUser{}, "", ErrManagedUserNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ManagedUser{}, "", err
@@ -253,7 +270,7 @@ func (s *PostgresStore) UpdateManagedUserStatus(ctx context.Context, actor User,
 SELECT id::text, username, display_name, status, COALESCE(school_id::text, ''),
        COALESCE(phone_normalized, ''), COALESCE(employee_no, ''), activated_at, last_login_at, created_at, must_change_password
 FROM app_user
-WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL
+WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, actor.TenantID, userID).Scan(&user.ID, &user.Username, &user.DisplayName, &user.Status, &user.SchoolID, &user.PhoneMasked, &user.EmployeeNo, &user.ActivatedAt, &user.LastLoginAt, &user.CreatedAt, &user.MustChangePassword)
 	user.PhoneMasked = MaskPhone(user.PhoneMasked)
@@ -287,23 +304,8 @@ FOR UPDATE
 		return ManagedUser{}, "", ErrUserStatusForbidden
 	}
 	if status == "disabled" && slices.Contains(user.Roles, "school_admin") {
-		// 同校管理员可被不同请求同时禁用；学校级锁把存量检查和禁用串行化。
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, actor.TenantID+"|"+user.SchoolID+"|school-admin-status"); err != nil {
+		if err := requireAnotherSchoolAdmin(ctx, tx, actor.TenantID, user.SchoolID); err != nil {
 			return ManagedUser{}, "", err
-		}
-		var activeAdmins int
-		if err := tx.QueryRowContext(ctx, `
-SELECT count(DISTINCT u.id)
-FROM app_user u
-JOIN user_role ur ON ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL
-JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.deleted_at IS NULL
-WHERE u.tenant_id=$1::uuid AND COALESCE(u.school_id::text, '')=$2
-  AND u.status='active' AND u.deleted_at IS NULL AND r.code='school_admin'
-`, actor.TenantID, user.SchoolID).Scan(&activeAdmins); err != nil {
-			return ManagedUser{}, "", err
-		}
-		if activeAdmins <= 1 {
-			return ManagedUser{}, "", ErrLastSchoolAdmin
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `

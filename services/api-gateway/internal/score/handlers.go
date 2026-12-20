@@ -46,7 +46,7 @@ func (h *Handler) ListExamGrades(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor, err := pagination.DecodeParts(r.URL.Query().Get("cursor"), 2)
 	if err != nil {
-		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		writeStoreError(w, r, err)
 		return
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -252,6 +252,8 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, ErrPublicationUnavailable):
 		httpx.Error(w, r, http.StatusServiceUnavailable, "score_publication_unavailable", "正式成绩发布服务未配置")
 	case errors.Is(err, ErrNotFound):

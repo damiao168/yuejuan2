@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) ApplyPageQualityResult(ctx context.Context, tenantID string, input ApplyPageQualityInput) (SubmissionPage, error) {
@@ -39,6 +41,10 @@ func ApplyPageQualityProjectionInTx(ctx context.Context, tx *sql.Tx, tenantID st
 	if tx == nil {
 		return SubmissionPage{}, false, ErrInvalidInput
 	}
+	// 旧写入按规范文本匹配。读锁和更新必须使用同一个已校验的页面编号。
+	if !db.IsCanonicalUUID(input.PageID) {
+		return SubmissionPage{}, false, ErrNotFound
+	}
 	status, lockErr := lockWritableSubmissionTx(ctx, tx, tenantID, input.SubmissionID)
 	if lockErr != nil && !errors.Is(lockErr, ErrSubmissionLocked) {
 		return SubmissionPage{}, false, lockErr
@@ -61,7 +67,7 @@ SET latest_quality_run_id = NULLIF($4, '')::uuid,
   quality_status = $6,
   quality_issues = $7,
   updated_at = now()
-WHERE tenant_id = $1 AND submission_id = $2 AND id::text = $3 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND submission_id = $2 AND id = $3::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, file_asset_id::text, page_no, status,
   COALESCE(latest_quality_run_id::text, ''), COALESCE(normalized_file_asset_id::text, ''),
   quality_status, quality_override, quality_issues, created_at

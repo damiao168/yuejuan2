@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
@@ -40,6 +41,10 @@ VALUES($1,$3,$4,'historical',$5),($2,$3,$4,'old preset',$5)`, customGroupID, old
 VALUES($1,$2,$3,'edit'),($1,$2,$4,'read'),($1,$2,$4,'statistics')`, tenant, f.bank, customGroupID, oldGroupID)
 	exec(`INSERT INTO question_bank_group_member(tenant_id,group_id,user_id) VALUES($1,$2,$4),($1,$3,$5)`,
 		tenant, customGroupID, oldGroupID, historicalUser, f.viewer)
+	invalid := UpdateACLInput{Bindings: []ACLBinding{{UserID: member}, {UserID: strings.ReplaceAll(member, "-", "")}}}
+	if err := validateACLActiveUsers(ctx, f.db, f.scope, invalid); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("noncanonical duplicate must not become a valid grant: %v", err)
+	}
 	before, err := f.store.GetACL(ctx, f.scope, f.bank)
 	if err != nil {
 		t.Fatal(err)

@@ -46,7 +46,8 @@ func (s *PostgresStore) CreateTask(ctx context.Context, tenantID string, actorID
 	return task, tx.Commit()
 }
 
-// 任务列表与汇总使用相同的授权参数。无效的受派人不匹配未分派任务，显式任务授权仍独立生效。
+// 无额外任务授权时显式排除空数组分支，让数据库只按受派人定位，列表和汇总共用授权参数。
+// 无效的受派人不匹配未分派任务，显式任务授权仍独立生效。
 func reviewTaskScopeIDs(filter ListFilter) (schools, exams []string, actor any, tasks []string) {
 	return db.CanonicalUUIDFilters(filter.ScopeSchoolIDs), db.CanonicalUUIDFilters(filter.ScopeExamIDs),
 		reviewStatisticsUUID(filter.ScopeActorID), db.CanonicalUUIDFilters(filter.ScopeTaskIDs)
@@ -84,9 +85,9 @@ WHERE tenant_id = $1
     $9 IN ('platform', 'tenant')
     OR ($9 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id = ANY($10::uuid[])))
     OR ($9 = 'class' AND exam_id = ANY($11::uuid[]))
-    OR ($9 = 'assigned' AND (assigned_to = $12::uuid OR id = ANY($13::uuid[])))
+    OR ($9 = 'assigned' AND (assigned_to = $12::uuid OR (cardinality($13::uuid[])>0 AND id = ANY($13::uuid[]))))
   )
-ORDER BY priority DESC, created_at ASC, id ASC
+ORDER BY priority DESC, created_at ASC, review_task.id ASC
 LIMIT NULLIF($8, 0)
 `, tenantID, filter.Status, filter.AssignedTo, filter.ExamID,
 		filter.CursorPriority, filter.CursorCreatedAt, cursor, filter.Limit,
@@ -143,7 +144,7 @@ WHERE tenant_id = $1
     $5 IN ('platform', 'tenant')
     OR ($5 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id = ANY($6::uuid[])))
     OR ($5 = 'class' AND exam_id = ANY($7::uuid[]))
-    OR ($5 = 'assigned' AND (assigned_to = $8::uuid OR id = ANY($9::uuid[])))
+    OR ($5 = 'assigned' AND (assigned_to = $8::uuid OR (cardinality($9::uuid[])>0 AND id = ANY($9::uuid[]))))
   )
 GROUP BY status, assigned_to
 `, tenantID, filter.Status, filter.AssignedTo, filter.ExamID,

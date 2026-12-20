@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // UpdateManagedUserProfile 在账户锁内核对旧资料，身份变更和旧凭据失效一起提交。
@@ -14,6 +16,9 @@ func (s *PostgresStore) UpdateManagedUserProfile(ctx context.Context, actor User
 	input, err := normalizeManagedProfileInput(input)
 	if err != nil {
 		return ManagedUser{}, false, err
+	}
+	if !db.IsCanonicalUUID(userID) {
+		return ManagedUser{}, false, ErrManagedUserNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

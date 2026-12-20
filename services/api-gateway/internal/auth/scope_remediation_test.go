@@ -9,19 +9,19 @@ import (
 func TestSchoolManagementDoesNotExpandForeignAssignedSubmission(t *testing.T) {
 	// 学校管理员兼任阅卷角色时，旧外校任务也不能扩展考试或答卷读取范围。
 	user := User{ID: "hybrid", TenantID: "tenant", Roles: []string{"school_admin", "grader", "teacher"}, DataScope: map[string]any{
-		"school_admin": map[string]any{"scope": "school", "school_id": "school-a"},
+		"school_admin": map[string]any{"scope": "school", "school_id": authSQLSchoolID},
 		"grader":       map[string]any{"scope": "exam_task"},
 		"teacher":      map[string]any{"scope": "class", "class_id": "class-b"},
 	}}
 	store, script := openAuthBatch49Store(t, []authBatch49Step{
-		{kind: "query", fragment: "WITH scoped_school", args: []any{"tenant", "hybrid", "school-a"}, columns: 4, rows: [][]driver.Value{{"{school-a}", "{}", "{class-a}", "{exam-a}"}}},
+		{kind: "query", fragment: "WITH scoped_school", args: []any{"tenant", "hybrid", []string{authSQLSchoolID}}, columns: 4, rows: [][]driver.Value{{"{" + authSQLSchoolID + "}", "{}", "{class-a}", "{exam-a}"}}},
 	})
 	scope, err := store.ResolveAccessScope(t.Context(), user)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertAuthBatch49Script(t, script, "")
-	if !reflect.DeepEqual(scope.ManagedSchoolIDs(), []string{"school-a"}) || scope.AllowsSchool("school-b") || scope.AllowsExam("exam-b") {
+	if !reflect.DeepEqual(scope.ManagedSchoolIDs(), []string{authSQLSchoolID}) || scope.AllowsSchool("school-b") || scope.AllowsExam("exam-b") {
 		t.Fatalf("management source or navigation scope lost: %#v", scope)
 	}
 	for _, resource := range []string{"submission", "submission_page", "answer_segment", "file_asset", "ai_human_disagreement"} {
@@ -29,7 +29,7 @@ func TestSchoolManagementDoesNotExpandForeignAssignedSubmission(t *testing.T) {
 			name, school, exam, submission string
 			want                           bool
 		}{
-			{"own school", "school-a", "exam-a", "own-school-unassigned", true},
+			{"own school", authSQLSchoolID, "exam-a", "own-school-unassigned", true},
 			{"foreign assignment", "school-b", "exam-b", "submission-assigned", false},
 			{"foreign sibling", "school-b", "exam-b", "submission-other", false},
 		} {

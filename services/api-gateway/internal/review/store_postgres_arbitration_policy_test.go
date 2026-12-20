@@ -14,12 +14,12 @@ func TestPostgresArbitrationPolicyReadFailureRollsBack(t *testing.T) {
 	)
 	policyErr := errors.New("double mark policy query failed")
 	now := time.Unix(0, 0).UTC()
-	firstGrade := []driver.Value{"first-grade", "tenant", "first-task", "segment", "first-reviewer", float64(5), float64(10.5), []byte(`[]`), "", "", "", "", "first_mark", "", now}
-	secondGrade := []driver.Value{"second-grade", "tenant", secondTaskID, "segment", "second-reviewer", float64(2), float64(10.5), []byte(`null`), "", "", "", "", "second_mark", "", now}
+	firstGrade := []driver.Value{"first-grade", "tenant", "first-task", reviewBatch34SegmentID, "first-reviewer", float64(5), float64(10.5), []byte(`[]`), "", "", "", "", "first_mark", "", now}
+	secondGrade := []driver.Value{"second-grade", "tenant", secondTaskID, reviewBatch34SegmentID, "second-reviewer", float64(2), float64(10.5), []byte(`null`), "", "", "", "", "second_mark", "", now}
 	resolutionSteps := func(target string) []reviewBatch34Step {
 		return []reviewBatch34Step{
 			{name: "session lock", fragment: "FROM double_mark_session", lock: true, columns: 21, args: []any{"tenant", target}, rows: [][]driver.Value{{
-				sessionID, "tenant", "exam", "question", "Q1", "segment", "submission", "anonymous", "first-task", secondTaskID, "first-reviewer", "second-reviewer",
+				sessionID, "tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous", "first-task", secondTaskID, "first-reviewer", "second-reviewer",
 				float64(1), "average", "first_submitted", nil, "", "", "actor", now, now,
 			}}},
 			{name: "first grade", fragment: "FROM human_grade", columns: 15, args: []any{"tenant", "first-task"}, rows: [][]driver.Value{firstGrade}},
@@ -42,7 +42,7 @@ func TestPostgresArbitrationPolicyReadFailureRollsBack(t *testing.T) {
 
 	t.Run("second grade triggers arbitration", func(t *testing.T) {
 		taskRow := func(status string, revision int64) []driver.Value {
-			return []driver.Value{secondTaskID, "tenant", "exam", "question", "Q1", "segment", "submission", "anonymous", "double_mark_required",
+			return []driver.Value{secondTaskID, "tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous", "double_mark_required",
 				status, int64(0), "second-reviewer", "", "second_mark", nil, revision, "actor", now, now, ""}
 		}
 		steps := []reviewBatch34Step{
@@ -53,7 +53,7 @@ func TestPostgresArbitrationPolicyReadFailureRollsBack(t *testing.T) {
 		// 策略读取发生在写入第二份成绩、更新任务和清理草稿之后。脚本要求整笔事务回滚，且没有仲裁写入。
 		steps = append(steps,
 			reviewBatch34Step{name: "write second grade", fragment: "INSERT INTO human_grade", columns: 15,
-				args: []any{"tenant", secondTaskID, "segment", "second-reviewer", float64(2), float64(10.5), []byte(`null`), "", "", "", "", "second_mark", ""},
+				args: []any{"tenant", secondTaskID, reviewBatch34SegmentID, "second-reviewer", float64(2), float64(10.5), []byte(`null`), "", "", "", "", "second_mark", ""},
 				rows: [][]driver.Value{secondGrade}},
 			reviewBatch34Step{name: "submit task", fragment: "UPDATE review_task", columns: 20,
 				args: []any{"tenant", secondTaskID, "", int64(1)}, rows: [][]driver.Value{taskRow("submitted", 2)}},

@@ -12,6 +12,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
@@ -70,8 +71,8 @@ func (s *PostgresStore) prepareImport(ctx context.Context, q queryer, scope auth
 	err = q.QueryRowContext(ctx, `
 SELECT exam_id::text,configuration_hash,import_snapshot_schema_version,import_snapshot_hash,import_snapshot_json
 FROM exam_readiness_snapshot
-WHERE tenant_id=$1::uuid AND id=$2::uuid AND ($3 OR exam_id::text=ANY($4::text[]))
-`, scope.TenantID, selection.SourceSnapshotID, scope.TenantWide, scope.ExamIDs).Scan(&examID, &configurationHash, &schemaVersion, &sourceHash, &raw)
+WHERE tenant_id=$1::uuid AND id=$2::uuid AND ($3 OR exam_id=ANY($4::uuid[]))
+`, scope.TenantID, selection.SourceSnapshotID, scope.TenantWide, db.CanonicalUUIDFilters(scope.ExamIDs)).Scan(&examID, &configurationHash, &schemaVersion, &sourceHash, &raw)
 	if err != nil {
 		return prepared, pgError(err)
 	}

@@ -74,7 +74,7 @@ func (h *Handler) ListAppeals(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor, err := pagination.Decode(r.URL.Query().Get("cursor"))
 	if err != nil {
-		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		writeStoreError(w, r, err)
 		return
 	}
 	filter := ListFilter{
@@ -294,6 +294,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, workflowactors.ErrAssigneeIneligible):
 		httpx.Error(w, r, http.StatusForbidden, "appeal_assignee_ineligible", "select an active appeal teacher of this exam subject and school")
 	case errors.Is(err, ErrNotFound):

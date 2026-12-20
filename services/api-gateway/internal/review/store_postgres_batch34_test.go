@@ -87,7 +87,7 @@ func TestBatch34FinalGradeInsertUsesContextMaxAndExplicitIdentity(t *testing.T) 
 			pending.TenantID, pending.CreatedBy, pending.AnswerSegmentID, pending.MaxScore = "unused-tenant", "unused-actor", "unused-segment", 999
 			steps := append(reviewBatch34ContextSteps(), reviewBatch34Step{
 				name: "final grade insert", fragment: "INSERT INTO final_grade", err: writeFailure,
-				args: []any{"tenant", "exam", "question", "Q1", "segment", "submission", "anonymous",
+				args: []any{"tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous",
 					pending.Score, float64(10.5), pending.Source, "session", pending.ArbitrationTaskID, pending.ResolutionStrategy, "actor"},
 			})
 			store, script := openReviewBatch34Store(t, steps)
@@ -125,9 +125,9 @@ func TestBatch34DoubleMarkWritesCurrentGradeBeforeRunStatistics(t *testing.T) {
 			steps := []reviewBatch34Step{}
 			var final *FinalGrade
 			if test.finalized {
-				final = &FinalGrade{ID: "final", AnswerSegmentID: "segment", Score: 3, MaxScore: 10.5, DoubleMarkSessionID: "session", ResolutionStrategy: "average"}
+				final = &FinalGrade{ID: "final", AnswerSegmentID: reviewBatch34SegmentID, Score: 3, MaxScore: 10.5, DoubleMarkSessionID: "session", ResolutionStrategy: "average"}
 				steps = append(steps,
-					reviewBatch34Step{name: "prior grade lock", fragment: "FROM question_grade", lock: true, columns: 1, args: []any{"tenant", "segment"}},
+					reviewBatch34Step{name: "prior grade lock", fragment: "FROM question_grade", lock: true, columns: 1, args: []any{"tenant", reviewBatch34SegmentID}},
 					reviewBatch34Step{name: "current grade insert", fragment: "INSERT INTO question_grade", columns: 1,
 						args: []any{"tenant", "task", "parent-run", float64(3), float64(10.5), []byte(`{"double_mark_session_id":"session","final_grade_id":"final","resolution_strategy":"average"}`), "", "reviewer"},
 						rows: [][]driver.Value{{"current-grade"}}, err: test.insertErr},
@@ -154,23 +154,25 @@ func TestBatch34DoubleMarkWritesCurrentGradeBeforeRunStatistics(t *testing.T) {
 	}
 }
 
+const reviewBatch34SegmentID = "00000000-0000-4000-8000-000000000034"
+
 func reviewBatch34Session() DoubleMarkSession {
 	return DoubleMarkSession{
 		ID: "session", TenantID: "session-tenant", ExamID: "exam", QuestionID: "question", QuestionNo: "Q1",
-		AnswerSegmentID: "segment", SubmissionID: "submission", AnonymousCode: "anonymous",
+		AnswerSegmentID: reviewBatch34SegmentID, SubmissionID: "submission", AnonymousCode: "anonymous",
 		FirstReviewerID: "first-reviewer", SecondReviewerID: "second-reviewer", Threshold: 1.25,
 	}
 }
 
 func reviewBatch34ContextSteps() []reviewBatch34Step {
 	return []reviewBatch34Step{
-		{name: "answer context", fragment: "FROM answer_segment seg", columns: 32, args: []any{"tenant", "segment"}, rows: [][]driver.Value{{
-			"exam", "submission", "anonymous", "segment", []byte(`{}`),
+		{name: "answer context", fragment: "FROM answer_segment seg", columns: 32, args: []any{"tenant", reviewBatch34SegmentID}, rows: [][]driver.Value{{
+			"exam", "submission", "anonymous", reviewBatch34SegmentID, []byte(`{}`),
 			"question", "tenant", "exam", "", "Q1", "short_answer", float64(10.5), "stem",
 			[]byte(`[]`), []byte(`null`), int64(1), "active", "", "", "", "", float64(0),
 			[]byte(`[]`), []byte(`[]`), []byte(`[]`), "answer", "manual", []byte(`null`), []byte(`null`), []byte(`null`), []byte(`null`), "answer-version",
 		}}},
-		{name: "automation context", fragment: "FROM (SELECT 1) seed", columns: 10, args: []any{"tenant", "segment"},
+		{name: "automation context", fragment: "FROM (SELECT 1) seed", columns: 10, args: []any{"tenant", reviewBatch34SegmentID},
 			rows: [][]driver.Value{{"", "", nil, "", "", []byte(`null`), "", nil, nil, ""}}},
 	}
 }
@@ -386,7 +388,7 @@ func assertReviewArbitrationSessionBinding(t *testing.T, test reviewArbitrationI
 		}
 		steps = append(steps, reviewBatch34Step{
 			name: "arbitration insert", fragment: "INSERT INTO arbitration_task", err: writeFailure,
-			args: []any{"tenant", "session", "exam", "question", "Q1", "segment", "submission", "anonymous",
+			args: []any{"tenant", "session", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous",
 				"first-reviewer", "second-reviewer", float64(5), float64(1.5), float64(3.5), reason, status,
 				test.assignedTo, test.allowSame, []byte(`{"question":{"options":null,"id":"question","tenant_id":"tenant","exam_id":"exam","question_no":"Q1","question_type":"short_answer","score":10.5,"stem":"stem","knowledge_points":[],"sort_order":1,"status":"active"},"rubric":{"id":"","question_id":"question","version":"","status":"missing","max_score":10.5,"points":[],"deductions":[],"examples":[]},"raw_answer":"answer"}`), "actor"},
 		})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) Audit(ctx context.Context, event AuditEvent) error {
@@ -32,6 +33,10 @@ VALUES ($1, NULLIF($2, '')::uuid, $3, $4, NULLIF($5, '')::uuid, $6::jsonb, $7::j
 func (s *PostgresStore) ListAudits(ctx context.Context, tenantID string, filter AuditFilter) ([]AuditRecord, error) {
 	if !auditFilterHasReadableScope(filter) {
 		return []AuditRecord{}, nil
+	}
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return nil, pagination.ErrInvalidCursor
 	}
 	// 空筛选仍表示不限，非规范 UUID 沿用原文本比较的零匹配，不能因此扩大审计可见范围。
 	actor, actorOK := db.OptionalCanonicalUUIDFilter(stringsTrim(filter.ActorID))
@@ -70,12 +75,12 @@ WHERE tenant_id = $1
   AND ($7 = '' OR COALESCE(ip_address, '') = $7)
   AND ($8::timestamptz IS NULL OR created_at >= $8::timestamptz)
   AND ($9::timestamptz IS NULL OR created_at <= $9::timestamptz)
-  AND ($11 = '' OR created_at < $10 OR (created_at = $10 AND id::text < $11))
+  AND ($11::uuid IS NULL OR (created_at, id) < ($10, $11::uuid))
   AND ($13 = '' OR strpos(lower(concat_ws(' ', action, target_type, target_id::text, actor_id::text, reason, ip_address, user_agent, request_id,
     (SELECT concat_ws(' ', u.username, u.display_name) FROM app_user u WHERE u.tenant_id=audit_log.tenant_id AND u.id=audit_log.actor_id))), lower($13)) > 0)
-ORDER BY created_at DESC, id::text DESC
+ORDER BY created_at DESC, audit_log.id DESC
 LIMIT $12
-`, tenantID, stringsTrim(filter.Action), actor, stringsTrim(filter.TargetType), target, exam, stringsTrim(filter.IPAddress), nullableTime(filter.CreatedFrom), nullableTime(filter.CreatedTo), nullableTime(filter.CursorCreatedAt), stringsTrim(filter.CursorID), auditQueryLimit(filter), stringsTrim(filter.Query), filter.ScopeMode != "school", schools)
+`, tenantID, stringsTrim(filter.Action), actor, stringsTrim(filter.TargetType), target, exam, stringsTrim(filter.IPAddress), nullableTime(filter.CreatedFrom), nullableTime(filter.CreatedTo), nullableTime(filter.CursorCreatedAt), cursorID, auditQueryLimit(filter), stringsTrim(filter.Query), filter.ScopeMode != "school", schools)
 	if err != nil {
 		return nil, err
 	}

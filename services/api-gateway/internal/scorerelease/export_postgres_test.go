@@ -162,4 +162,10 @@ func TestPostgresFormalExportPinsPublishedVersionsAndFrozenRoster(t *testing.T) 
 	if original := formalTestRows(t, first.Content)[0]; original["数学·成绩"] != "95.00" || original["数学·发布版本ID"] != mathV1 {
 		t.Fatal("previous export changed after publication")
 	}
+	// 两场独立考试都没有场次 ID。空参数只允许回退到当前考试，不得合并两科的发布指针。
+	exec(`UPDATE exam SET exam_session_id=NULL WHERE id IN ($1,$2)`, exams[0], exams[1])
+	single, err := store.ExportCurrentPublishedCSV(ctx, scope, exams[0], now)
+	if err != nil || len(single.Pins) != 1 || single.Pins[0].ExamID != exams[0] || single.Pins[0].ReleaseID != mathV2 {
+		t.Fatalf("unexpected independent exam pins=%+v err=%v", single.Pins, err)
+	}
 }

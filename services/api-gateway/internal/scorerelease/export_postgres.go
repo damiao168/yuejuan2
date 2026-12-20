@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
@@ -50,8 +49,9 @@ func (s *PostgresStore) readCurrentPublishedExport(ctx context.Context, scope au
 		return formalExportSnapshot{}, err
 	}
 	defer tx.Rollback()
-	var session, schoolID, name, school string
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(e.exam_session_id::text,''),e.school_id::text,COALESCE(parent.name,e.name),school.name
+	var session *string
+	var schoolID, name, school string
+	err = tx.QueryRowContext(ctx, `SELECT e.exam_session_id::text,e.school_id::text,COALESCE(parent.name,e.name),school.name
 FROM exam e JOIN school ON school.tenant_id=e.tenant_id AND school.id=e.school_id
 LEFT JOIN exam_session parent ON parent.tenant_id=e.tenant_id AND parent.id=e.exam_session_id AND parent.deleted_at IS NULL
 WHERE e.tenant_id=$1::uuid AND e.id=$2::uuid AND e.deleted_at IS NULL
@@ -65,11 +65,12 @@ AND (e.exam_session_id IS NULL OR parent.id IS NOT NULL)`, scope.TenantID, examI
 	if !scope.ManagesSchool(schoolID) {
 		return formalExportSnapshot{}, ErrForbidden
 	}
+	// 场次为空时只导出请求的独立考试，其他无场次考试不能加入本次发布快照。
 	rows, err := tx.QueryContext(ctx, `SELECT e.id::text,e.subject,e.school_id::text,e.status,COALESCE(r.id::text,''),COALESCE(r.version,0),COALESCE(r.visibility_policy,'{}'::jsonb)
 FROM exam e LEFT JOIN score_release_current current ON current.tenant_id=e.tenant_id AND current.exam_id=e.id
 LEFT JOIN score_release r ON r.tenant_id=current.tenant_id AND r.exam_id=e.id AND r.id=current.release_id AND r.status='published'
 WHERE e.tenant_id=$1::uuid AND e.deleted_at IS NULL
-AND (($3<>'' AND e.exam_session_id::text=$3) OR ($3='' AND e.id=$2::uuid)) ORDER BY e.subject,e.id LIMIT 21`, scope.TenantID, examID, session)
+AND (e.exam_session_id=$3::uuid OR ($3::uuid IS NULL AND e.id=$2::uuid)) ORDER BY e.subject,e.id LIMIT 21`, scope.TenantID, examID, session)
 	if err != nil {
 		return formalExportSnapshot{}, err
 	}
@@ -106,8 +107,8 @@ AND (($3<>'' AND e.exam_session_id::text=$3) OR ($3='' AND e.id=$2::uuid)) ORDER
 	var outside bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM score_release_current current
 JOIN score_release_item item ON item.tenant_id=current.tenant_id AND item.release_id=current.release_id
-WHERE current.tenant_id=$1::uuid AND current.exam_id::text=ANY(string_to_array($2,','))
-AND (item.student_id IS NULL OR NOT EXISTS(SELECT 1 FROM exam_candidate_snapshot c WHERE c.tenant_id=current.tenant_id AND c.exam_id=current.exam_id AND c.student_id=item.student_id)))`, scope.TenantID, strings.Join(ids, ",")).Scan(&outside)
+WHERE current.tenant_id=$1::uuid AND current.exam_id=ANY($2::uuid[])
+AND (item.student_id IS NULL OR NOT EXISTS(SELECT 1 FROM exam_candidate_snapshot c WHERE c.tenant_id=current.tenant_id AND c.exam_id=current.exam_id AND c.student_id=item.student_id)))`, scope.TenantID, ids).Scan(&outside)
 	if err != nil {
 		return formalExportSnapshot{}, err
 	}
@@ -121,7 +122,7 @@ FROM exam_candidate_snapshot c
 JOIN score_release_current current ON current.tenant_id=c.tenant_id AND current.exam_id=c.exam_id
 JOIN score_release r ON r.tenant_id=current.tenant_id AND r.exam_id=c.exam_id AND r.id=current.release_id AND r.status='published'
 LEFT JOIN score_release_item item ON item.tenant_id=c.tenant_id AND item.release_id=r.id AND item.student_id=c.student_id
-WHERE c.tenant_id=$1::uuid AND c.exam_id::text=ANY(string_to_array($2,',')) ORDER BY c.exam_id,c.student_id LIMIT 200001`, scope.TenantID, strings.Join(ids, ","))
+WHERE c.tenant_id=$1::uuid AND c.exam_id=ANY($2::uuid[]) ORDER BY c.exam_id,c.student_id LIMIT 200001`, scope.TenantID, ids)
 	if err != nil {
 		return formalExportSnapshot{}, err
 	}

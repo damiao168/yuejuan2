@@ -98,7 +98,10 @@ SELECT id::text FROM public.auth_wechat_account($1, $2, $3, $4, $5::uuid)
 }
 
 func (s *PostgresStore) FindUserByID(ctx context.Context, tenantID, userID string) (UserWithPassword, error) {
-	// 内部主键查找不经过可变的学号或公开登录别名。
+	// 空 ID 不能退回登录别名查询，非规范写法也不能通过 UUID 转换命中账号。
+	if !db.IsCanonicalUUID(tenantID) || !db.IsCanonicalUUID(userID) {
+		return UserWithPassword{}, ErrInvalidCredentials
+	}
 	return s.findUserByIdentity(ctx, tenantID, "", userID)
 }
 

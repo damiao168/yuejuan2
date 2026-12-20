@@ -10,6 +10,19 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestReviewIdentifiersRejectNoncanonicalInputBeforeQuery(t *testing.T) {
+	store := NewPostgresStore(nil)
+	for _, id := range []string{"", "bad", "10000000000040008000000000000001"} {
+		if _, err := store.loadContext(t.Context(), "tenant", id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unexpected segment lookup for %q: %v", id, err)
+		}
+		tasks, err := store.ListGradingGroupTasks(t.Context(), "tenant", id, "reviewer")
+		if err != nil || len(tasks) != 0 {
+			t.Fatalf("invalid anchor %q returned %d tasks, error: %v", id, len(tasks), err)
+		}
+	}
+}
+
 func TestPostgresReviewListAndAggregateShareUUIDScope(t *testing.T) {
 	f := newSubjectAssignmentFixture(t)
 	store := NewPostgresStore(f.db)

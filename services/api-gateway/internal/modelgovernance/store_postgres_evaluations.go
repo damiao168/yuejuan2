@@ -5,23 +5,32 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (s *PostgresStore) ListEvaluationRuns(ctx context.Context, tenantID string, filter EvaluationListFilter) ([]EvaluationRun, error) {
+	cursorID, valid := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !valid {
+		return nil, pagination.ErrInvalidCursor
+	}
+	// 游标与排序使用同一组字段。排序须引用表列，避免使用返回给调用方的文本 ID。
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, run_key, display_name,
        dataset_reference, dataset_sha256, authorization_reference, evidence_class,
        subject, grade, question_type, modality,
        sample_count, repeat_count, status,
        completed_at, invalidated_at, created_at
-FROM model_evaluation_run
+FROM model_evaluation_run evaluation
 WHERE tenant_id = $1
-  AND ($3 = '' OR created_at < $2 OR (created_at = $2 AND id::text < $3))
-ORDER BY created_at DESC, id::text DESC
+  AND ($3::uuid IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+ORDER BY evaluation.created_at DESC, evaluation.id DESC
 LIMIT NULLIF($4, 0)
-`, tenantID, filter.CursorCreatedAt, filter.CursorID, filter.Limit)
+`, tenantID, filter.CursorCreatedAt, cursorID, filter.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -175,14 +184,14 @@ SELECT
 FROM model_evaluation_run evaluation
 JOIN model_deployment deployment
   ON deployment.tenant_id = evaluation.tenant_id
- AND deployment.id::text = $3
+ AND deployment.id = $3::uuid
  AND deployment.deleted_at IS NULL
 JOIN model_provider provider
   ON provider.tenant_id = deployment.tenant_id
  AND provider.id = deployment.provider_id
  AND provider.deleted_at IS NULL
 WHERE evaluation.tenant_id = $1
-  AND evaluation.id::text = $2
+  AND evaluation.id = $2::uuid
   AND evaluation.status = 'draft'
 RETURNING id::text, tenant_id::text, run_id::text, deployment_id::text,
           coalesce(managed_model_api_config_id::text, ''), provider_key,
@@ -191,7 +200,7 @@ RETURNING id::text, tenant_id::text, run_id::text, deployment_id::text,
           serious_error_samples, evidence_valid_samples,
           repeat_comparisons, stable_repeat_samples,
           p95_latency_ms, total_cost_micros, created_at
-`, tenantID, runID, input.DeploymentID,
+`, tenantID, run.ID, deployment.ID,
 		strings.TrimSpace(input.PromptVersion), strings.TrimSpace(input.RubricVersion),
 		input.EvaluatedSamples, input.TeacherReviewedSamples, input.TeacherAcceptedSamples,
 		input.SeriousErrorSamples, input.EvidenceValidSamples,
@@ -210,6 +219,10 @@ RETURNING id::text, tenant_id::text, run_id::text, deployment_id::text,
 func (s *PostgresStore) addManagedEvaluationCandidate(
 	ctx context.Context, tenantID, actorID, runID string, input EvaluationCandidateInput,
 ) (EvaluationCandidate, error) {
+	// 托管模型引用沿用旧文本查找范围，UUID 的其他拼法不能命中现存配置。
+	if !db.IsCanonicalUUID(input.ModelConfigID) {
+		return EvaluationCandidate{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 INSERT INTO model_evaluation_candidate (
   tenant_id, run_id, managed_model_api_config_id,
@@ -224,13 +237,13 @@ SELECT evaluation.tenant_id, evaluation.id, config.id,
 FROM model_evaluation_run evaluation
 JOIN managed_model_api_config config
   ON config.tenant_id = evaluation.tenant_id
- AND config.id::text = $3
+ AND config.id = $3::uuid
  AND config.deleted_at IS NULL
  AND config.status = 'active'
  AND config.last_capability_status = 'success'
  AND config.last_capability_probe_version = 'structured-json-v4'
  AND config.modalities ? evaluation.modality
-WHERE evaluation.tenant_id = $1 AND evaluation.id::text = $2
+WHERE evaluation.tenant_id = $1 AND evaluation.id = $2::uuid
   AND evaluation.status = 'draft'
 RETURNING id::text, tenant_id::text, run_id::text, coalesce(deployment_id::text, ''),
           managed_model_api_config_id::text, provider_key,
@@ -264,6 +277,9 @@ func (s *PostgresStore) CompleteEvaluationRun(
 	if strings.TrimSpace(reason) == "" {
 		return EvaluationRun{}, ErrInvalidEvaluation
 	}
+	if !db.IsCanonicalUUID(runID) {
+		return EvaluationRun{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return EvaluationRun{}, err
@@ -275,7 +291,7 @@ SET status = 'completed',
     completed_at = now(),
     completed_by = NULLIF($3, '')::uuid
 WHERE tenant_id = $1
-  AND id::text = $2
+  AND id = $2::uuid
   AND status = 'draft'
 RETURNING id::text, tenant_id::text, run_key, display_name,
           dataset_reference, dataset_sha256, authorization_reference, evidence_class,
@@ -309,6 +325,9 @@ func (s *PostgresStore) InvalidateEvaluationRun(
 	if strings.TrimSpace(reason) == "" {
 		return EvaluationRun{}, ErrInvalidEvaluation
 	}
+	if !db.IsCanonicalUUID(runID) {
+		return EvaluationRun{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE model_evaluation_run
 SET status = 'invalidated',
@@ -316,7 +335,7 @@ SET status = 'invalidated',
     invalidated_by = NULLIF($3, '')::uuid,
     invalidation_reason = $4
 WHERE tenant_id = $1
-  AND id::text = $2
+  AND id = $2::uuid
   AND status <> 'invalidated'
 RETURNING id::text, tenant_id::text, run_key, display_name,
           dataset_reference, dataset_sha256, authorization_reference, evidence_class,
@@ -335,6 +354,9 @@ RETURNING id::text, tenant_id::text, run_key, display_name,
 }
 
 func (s *PostgresStore) evaluationRun(ctx context.Context, tenantID string, runID string) (EvaluationRun, error) {
+	if !db.IsCanonicalUUID(runID) {
+		return EvaluationRun{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, run_key, display_name,
        dataset_reference, dataset_sha256, authorization_reference, evidence_class,
@@ -342,7 +364,7 @@ SELECT id::text, tenant_id::text, run_key, display_name,
        sample_count, repeat_count, status,
        completed_at, invalidated_at, created_at
 FROM model_evaluation_run
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, runID)
 	item, err := scanEvaluationRun(row)
 	if err != nil {
@@ -360,7 +382,7 @@ func (s *PostgresStore) evaluationRunWithCandidates(
 	if err != nil {
 		return EvaluationRun{}, err
 	}
-	candidates, err := s.evaluationCandidates(ctx, tenantID, runID)
+	candidates, err := s.evaluationCandidates(ctx, tenantID, item.ID)
 	if err != nil {
 		return EvaluationRun{}, err
 	}
@@ -378,7 +400,7 @@ SELECT id::text, tenant_id::text, run_id::text, coalesce(deployment_id::text, ''
        repeat_comparisons, stable_repeat_samples,
        p95_latency_ms, total_cost_micros, created_at
 FROM model_evaluation_candidate
-WHERE tenant_id = $1 AND run_id::text = $2
+WHERE tenant_id = $1 AND run_id = $2::uuid
 ORDER BY model_name, deployment_key, id
 `, tenantID, runID)
 	if err != nil {
@@ -401,7 +423,7 @@ func (s *PostgresStore) evaluationTransitionError(ctx context.Context, tenantID 
 	err := s.db.QueryRowContext(ctx, `
 SELECT status
 FROM model_evaluation_run
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, runID).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound

@@ -255,7 +255,13 @@ func (s *PostgresStore) ListObservations(ctx context.Context, tenantID string, f
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{tenantID, filter.ExamID, filter.QuestionID, filter.GraderID, filter.Limit}, scopeArgs...)
+	exam, examOK := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	question, questionOK := db.OptionalCanonicalUUIDFilter(filter.QuestionID)
+	grader, graderOK := db.OptionalCanonicalUUIDFilter(filter.GraderID)
+	if !examOK || !questionOK || !graderOK {
+		return []Observation{}, nil
+	}
+	args := append([]any{tenantID, exam, question, grader, filter.Limit}, scopeArgs...)
 	query := `SELECT o.id::text,o.exam_id::text,o.question_id::text,o.grader_id::text,o.gold_paper_id::text,o.gold_version,
  o.submitted_score::float8,o.reference_score::float8,o.rubric_selection_json,o.error::float8,
  o.rubric_agreement::float8,o.observation_kind,o.trait_observation_json,o.criterion_observation_json,o.observed_at,
@@ -263,7 +269,7 @@ func (s *PostgresStore) ListObservations(ctx context.Context, tenantID string, f
 FROM seed_observation o
 JOIN seed_task t ON t.tenant_id=o.tenant_id AND t.id=o.seed_task_id
 WHERE o.tenant_id=$1::uuid
- AND ($2='' OR o.exam_id::text=$2) AND ($3='' OR o.question_id::text=$3) AND ($4='' OR o.grader_id::text=$4)
+ AND ($2::uuid IS NULL OR o.exam_id=$2::uuid) AND ($3::uuid IS NULL OR o.question_id=$3::uuid) AND ($4::uuid IS NULL OR o.grader_id=$4::uuid)
  AND ` + auth.ExamCollectionPredicate("o.exam_id", 6)
 	// 观察记录只追加；时间相同时用 ID 定序，权限与筛选条件继续约束每一页。
 	if filter.After.ID != "" {

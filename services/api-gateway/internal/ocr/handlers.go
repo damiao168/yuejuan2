@@ -338,6 +338,8 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, "ocr_task_not_found", "ocr task not found")
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, ErrSubmissionNotReady):
 		httpx.Error(w, r, http.StatusConflict, "submission_not_ready_for_ocr", "submission must be ready_for_ocr before creating an ocr task")
 	case errors.Is(err, ErrInvalidInput):

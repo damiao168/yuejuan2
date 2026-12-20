@@ -246,6 +246,33 @@ func TestPostgresPublicationReadsFollowAutomaticPreparation(t *testing.T) {
 	})
 	f.exec(t, `UPDATE review_task SET deleted_at=now() WHERE id=$1::uuid`, pending)
 	f.submitSingleReview(t, 2, 2, "submitted")
+	t.Run("alternate UUID keeps roster but cannot supply automatic grades or write", func(t *testing.T) {
+		// 名册和门禁按 UUID 定位答卷。旧自动终评按规范文本筛选，同一个参数不能扩大两种来源的匹配范围。
+		alias := "{" + f.exam + "}"
+		roster, err := p.store.ListRoster(ctx, f.tenant, alias)
+		if err != nil || roster.Summary.Received != 1 || roster.Summary.Unresolved != 1 {
+			t.Fatalf("noncanonical exam roster=%+v err=%v", roster.Summary, err)
+		}
+		gate, err := p.prepared.Gate(ctx, f.tenant, alias)
+		if err != nil || gateCodes(gate)["missing_final_grades"] != 3 || gateCodes(gate)["no_submission_grades"] != 1 {
+			t.Fatalf("noncanonical exam gate=%+v err=%v", gate, err)
+		}
+		if _, err := p.store.FinalizeExam(ctx, f.tenant, alias, f.actor); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("finalize using exam alias: %v", err)
+		}
+		if _, err := p.store.ConfirmGrades(ctx, f.tenant, alias, f.actor, ConfirmInput{}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("confirm using exam alias: %v", err)
+		}
+		if _, err := p.releases.Create(ctx, f.tenant, alias, f.actor, scorerelease.CreateInput{Reason: "fixture", IdempotencyKey: "alias"}); !errors.Is(err, scorerelease.ErrInvalidInput) {
+			t.Fatalf("create draft using exam alias: %v", err)
+		}
+		if _, err := p.store.PublishGrades(ctx, f.tenant, alias, f.actor, PublishInput{Reason: "fixture"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("publish using exam alias: %v", err)
+		}
+		if p.preparedFacts() != 0 {
+			t.Fatal("noncanonical exam changed grades")
+		}
+	})
 	t.Run("marking complete before first draft is not blocked", func(t *testing.T) {
 		entry, summary := p.roster(f.submission)
 		if entry.Status != "submitted" || entry.ResolutionCode != "awaiting_aggregation" || summary.Unresolved != 0 || summary.Absent != 1 || summary.Received != 1 {

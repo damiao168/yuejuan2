@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (s *PostgresStore) ListSandboxApprovals(ctx context.Context, tenantID string) ([]SandboxApproval, error) {
@@ -57,6 +60,10 @@ func (s *PostgresStore) CreateSandboxApproval(
 	if input.ModelConfigID != "" {
 		return s.createManagedSandboxApproval(ctx, tenantID, actorID, input)
 	}
+	// 旧版审批只绑定与数据库文本一致的库存 ID，格式别名不能选中供应商或部署。
+	if !db.IsCanonicalUUID(input.ProviderID) || !db.IsCanonicalUUID(input.DeploymentID) {
+		return SandboxApproval{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 WITH inventory AS (
   SELECT provider.id AS provider_id, provider.provider_key,
@@ -66,8 +73,8 @@ WITH inventory AS (
     ON deployment.tenant_id = provider.tenant_id
    AND deployment.provider_id = provider.id
   WHERE provider.tenant_id = $1
-    AND provider.id::text = $2
-    AND deployment.id::text = $3
+    AND provider.id = $2::uuid
+    AND deployment.id = $3::uuid
     AND provider.deleted_at IS NULL
     AND deployment.deleted_at IS NULL
     AND provider.provider_kind = 'external'
@@ -171,13 +178,16 @@ func (s *PostgresStore) RevokeSandboxApproval(
 	if strings.TrimSpace(reason) == "" {
 		return SandboxApproval{}, ErrInvalidApproval
 	}
+	if !db.IsCanonicalUUID(id) {
+		return SandboxApproval{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 WITH revoked AS (
   UPDATE model_sandbox_approval
   SET revoked_at = now(),
       revoked_by = NULLIF($3, '')::uuid,
       revoke_reason = $4
-  WHERE tenant_id = $1 AND id::text = $2 AND revoked_at IS NULL
+  WHERE tenant_id = $1 AND id = $2::uuid AND revoked_at IS NULL
   RETURNING *
 )
 SELECT revoked.id::text, revoked.tenant_id::text,
@@ -203,7 +213,7 @@ LEFT JOIN model_deployment deployment
 			checkErr := s.db.QueryRowContext(ctx, `
 SELECT revoked_at IS NOT NULL
 FROM model_sandbox_approval
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, id).Scan(&revoked)
 			if checkErr == nil && revoked {
 				return SandboxApproval{}, ErrConflict

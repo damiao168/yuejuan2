@@ -8,9 +8,13 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) ListExamGrades(ctx context.Context, tenantID string, examID string, filter GradeListFilter) (GradeListResult, error) {
+	if filter.CursorID != "" && !db.IsCanonicalUUID(filter.CursorID) {
+		return GradeListResult{}, pagination.ErrInvalidCursor
+	}
 	result := GradeListResult{Grades: []SubmissionGrade{}}
 	examKey := gradeReadUUID(examID)
 	if err := s.db.QueryRowContext(ctx, `
@@ -30,9 +34,16 @@ WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
 	if query := strings.TrimSpace(filter.Query); query != "" {
 		args = append(args, "%"+db.EscapeLikePattern(query)+"%")
 		pattern := fmt.Sprintf(`$%d ESCAPE E'\\'`, len(args))
-		where += " AND (sg.anonymous_code ILIKE " + pattern +
-			" OR sg.submission_id::text ILIKE " + pattern +
-			" OR COALESCE(candidate.student_name_snapshot, '') ILIKE " + pattern +
+		where += " AND (sg.anonymous_code ILIKE " + pattern
+		// 搜索允许大小写混用。完整答卷号可按 UUID 等值查询，可能命中编号片段时仍需逐行做文本匹配。
+		id := strings.ToLower(query)
+		if db.IsCanonicalUUID(id) {
+			args = append(args, id)
+			where += fmt.Sprintf(" OR sg.submission_id = $%d::uuid", len(args))
+		} else if len(id) < 36 && strings.Trim(id, "0123456789abcdef-") == "" {
+			where += " OR sg.submission_id::text ILIKE " + pattern
+		}
+		where += " OR COALESCE(candidate.student_name_snapshot, '') ILIKE " + pattern +
 			" OR COALESCE(candidate.student_no_snapshot, '') ILIKE " + pattern +
 			" OR COALESCE(candidate.class_name_snapshot, '') ILIKE " + pattern + ")"
 	}
@@ -51,7 +62,7 @@ WHERE ` + where
 	if filter.CursorAnonymousCode != "" && filter.CursorID != "" {
 		pageArgs = append(pageArgs, filter.CursorAnonymousCode, filter.CursorID)
 		codeArg, idArg := len(pageArgs)-1, len(pageArgs)
-		pageWhere += fmt.Sprintf(" AND (sg.anonymous_code > $%d OR (sg.anonymous_code = $%d AND sg.id::text > $%d))", codeArg, codeArg, idArg)
+		pageWhere += fmt.Sprintf(" AND (sg.anonymous_code, sg.id) > ($%d, $%d::uuid)", codeArg, idArg)
 	}
 	limit := filter.Limit
 	if limit <= 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"encoding/json"
 	"errors"
 )
@@ -33,8 +34,13 @@ func (s *PostgresStore) List(ctx context.Context, tenantID, examID, questionID s
 		return nil, err
 	}
 	// 客户端题目/考试条件只能缩小服务端范围，集合不借助单项路由守卫授权。
-	args := append([]any{tenantID, examID, questionID}, accessArgs...)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM regrade_job WHERE tenant_id=$1::uuid AND ($2='' OR exam_id::text=$2) AND ($3='' OR question_id::text=$3) AND `+auth.ExamCollectionPredicate("regrade_job.exam_id", 4)+` ORDER BY created_at DESC,id DESC`, args...)
+	exam, examOK := db.OptionalCanonicalUUIDFilter(examID)
+	question, questionOK := db.OptionalCanonicalUUIDFilter(questionID)
+	if !examOK || !questionOK {
+		return []Job{}, nil
+	}
+	args := append([]any{tenantID, exam, question}, accessArgs...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM regrade_job WHERE tenant_id=$1::uuid AND ($2::uuid IS NULL OR exam_id=$2::uuid) AND ($3::uuid IS NULL OR question_id=$3::uuid) AND `+auth.ExamCollectionPredicate("regrade_job.exam_id", 4)+` ORDER BY created_at DESC,id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

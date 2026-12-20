@@ -99,6 +99,64 @@ func TestPostgresOMRAutomaticRetryCanCompleteAndRejectsStaleOrTerminalCallbacks(
 			t.Fatalf("completion facts worker=%s run=%s candidates=%d answers=%d reviews=%d attempts=%d", workerStatus, runStatus, candidates, answers, reviews, succeededAttempts)
 		}
 	})
+	for _, name := range []string{"empty snapshot", "frozen UUID", "UUID alias", "historical text"} {
+		t.Run(name, func(t *testing.T) {
+			tenant, actor, omr, _, lease := newRun(t)
+			var originalSnapshot, question string
+			if err := db.QueryRowContext(ctx, `SELECT id::text,question_id::text FROM exam_question_snapshot WHERE tenant_id=$1::uuid`, tenant).Scan(&originalSnapshot, &question); err != nil {
+				t.Fatal(err)
+			}
+			var latestSnapshot string
+			if err := db.QueryRowContext(ctx, `
+INSERT INTO exam_question_snapshot (
+  tenant_id,exam_id,question_id,snapshot_version,subject_profile_id,subject_profile_version,
+  archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,
+  rubric_snapshot_json,scoring_policy_snapshot_json,content_hash
+)
+SELECT tenant_id,exam_id,question_id,2,subject_profile_id,subject_profile_version,
+  archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,
+  rubric_snapshot_json,scoring_policy_snapshot_json,repeat('c',64)
+FROM exam_question_snapshot WHERE id=$1::uuid RETURNING id::text
+`, originalSnapshot).Scan(&latestSnapshot); err != nil {
+				t.Fatal(err)
+			}
+			frozenID, expected := originalSnapshot, originalSnapshot
+			switch name {
+			case "empty snapshot":
+				expected = latestSnapshot
+			case "UUID alias":
+				frozenID, expected = "{"+originalSnapshot+"}", ""
+			case "historical text":
+				frozenID, expected = "legacy-snapshot-version", ""
+			}
+			if name != "empty snapshot" {
+				if _, err := db.ExecContext(ctx, `
+UPDATE scoring_run SET rule_snapshot=jsonb_build_object('questions',jsonb_build_object(
+  $2::text,jsonb_build_object('assessment_snapshot',jsonb_build_object('id',$3::text))))
+WHERE id=(SELECT scoring_run_id FROM omr_run WHERE id=$1::uuid)`, omr, question, frozenID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err := store.ApplyOMRResult(ctx, tenant, omr, actor, inputFor(lease), nil)
+			if expected == "" {
+				// 非规范冻结 ID 不得变成可匹配的 UUID，也不得退回最新快照。
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("invalid frozen snapshot returned %v", err)
+				}
+				assertNoFacts(t, tenant)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var actual string
+			if err := db.QueryRowContext(ctx, `
+SELECT exam_question_snapshot_id::text FROM answer_candidate WHERE tenant_id=$1::uuid
+`, tenant).Scan(&actual); err != nil || actual != expected {
+				t.Fatalf("candidate snapshot = %q, %v, want %q", actual, err, expected)
+			}
+		})
+	}
 	for _, blocked := range []string{"cancelled scoring run", "terminal omr"} {
 		t.Run(blocked, func(t *testing.T) {
 			tenant, actor, omr, task, first := newRun(t)

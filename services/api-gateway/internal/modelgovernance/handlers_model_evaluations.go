@@ -20,7 +20,7 @@ func (h *Handler) ListEvaluationRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cursor, err := pagination.Decode(r.URL.Query().Get("cursor"))
-	if err != nil {
+	if err != nil || (cursor.ID != "" && !db.IsCanonicalUUID(cursor.ID)) {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 		return
 	}

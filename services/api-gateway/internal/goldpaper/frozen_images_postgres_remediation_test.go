@@ -115,6 +115,24 @@ func TestPostgresFrozenGoldMigrationAndSourceReplacement(t *testing.T) {
 	exec(`ALTER TABLE grading_gold_paper ADD COLUMN quality_pool TEXT NOT NULL DEFAULT 'calibration'`)
 	exec(`CREATE TABLE gold_quality_image_pool (LIKE public.gold_quality_image_pool INCLUDING ALL)`)
 	store := NewPostgresStore(db)
+	exec(`CREATE TABLE exam_class AS TABLE public.exam_class WITH NO DATA`)
+	for _, tc := range []struct {
+		filter ListFilter
+		count  int
+	}{
+		{ListFilter{ExamID: exam, QuestionID: question}, 1},
+		{ListFilter{ExamID: exam}, 1},
+		{ListFilter{QuestionID: strings.ReplaceAll(question, "-", "")}, 0},
+		{ListFilter{ExamID: "invalid"}, 0},
+	} {
+		list, err := store.List(ctx, tenant, tc.filter)
+		if err != nil || len(list) != tc.count || (tc.count == 1 && list[0].ID != goldID) {
+			t.Fatalf("gold paper filter %+v: got %d err=%v", tc.filter, len(list), err)
+		}
+	}
+	if active, err := store.ListActiveApproved(ctx, tenant, exam, question); err != nil || len(active) != 0 {
+		t.Fatalf("invalidated paper usable as active: %+v err=%v", active, err)
+	}
 	history, err := store.Get(ctx, tenant, goldID)
 	if err != nil || history.Status != StatusPendingApproval || history.ActiveVersion != 0 || history.Versions[0].ApprovedBy != approver || history.Versions[0].ApprovedAt == nil || history.Versions[1].ImageInvalidatedAt == nil || history.AnswerImageURL != "" {
 		t.Fatalf("history was rewritten or retained usable identity: %+v %v", history, err)

@@ -71,6 +71,30 @@ VALUES ('00000000-0000-0000-0000-000000000099','00000000-0000-0000-0000-00000000
 	if err != nil || len(second) != 3 || second[0].ID == filtered[0].ID {
 		t.Fatalf("second items=%#v err=%v", second, err)
 	}
+	if _, err := db.Exec(`CREATE TEMP TABLE exam(id uuid,tenant_id uuid,name text,subject text);
+        CREATE TEMP TABLE review_task(id uuid,tenant_id uuid,exam_id uuid,question_no text,anonymous_code text);
+        INSERT INTO exam SELECT DISTINCT batch_id,tenant_id,'exam','math' FROM backmark_item;
+        INSERT INTO review_task SELECT DISTINCT review_task_id,tenant_id,batch_id,'Q1','A1' FROM backmark_item WHERE review_task_id IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	id := first[0].ID
+	if _, err := db.Exec(`UPDATE backmark_item SET status='pending' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		grader string
+		ids    []string
+		count  int
+	}{
+		{batchID, []string{id, id, "bad", first[1].ID}, 1},
+		{batchID, []string{strings.ReplaceAll(id, "-", "")}, 0},
+		{tenantID, []string{id}, 0},
+	} {
+		got, err := store.AssignedQueueSummaries(t.Context(), tenantID, tc.grader, tc.ids)
+		if err != nil || len(got) != tc.count || (tc.count == 1 && got[id].AnonymousCode != "A1") {
+			t.Fatalf("assigned queue summaries: %+v err=%v", got, err)
+		}
+	}
 }
 
 func TestPostgresBackmarkBatchUUIDFiltersPreserveLookupAndScope(t *testing.T) {

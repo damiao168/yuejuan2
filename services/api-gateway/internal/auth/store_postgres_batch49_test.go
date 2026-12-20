@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+const (
+	authSQLTargetID = "11111111-2222-4333-8444-5555555555aa"
+	authSQLSchoolID = "11111111-2222-4333-8444-5555555555bb"
+)
+
 type authBatch49Step struct {
 	kind, fragment         string
 	args                   []any
@@ -166,11 +171,11 @@ func assertAuthBatch49Script(t *testing.T, script *authBatch49Script, end string
 
 func authBatch49AccountStep() authBatch49Step {
 	now := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
-	return authBatch49Step{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", "target"}, columns: 11, rows: [][]driver.Value{{"target", "target-login", "target-name", "active", "school", "13800138000", "employee", nil, nil, now, false}}}
+	return authBatch49Step{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", authSQLTargetID}, columns: 11, rows: [][]driver.Value{{authSQLTargetID, "target-login", "target-name", "active", authSQLSchoolID, "13800138000", "employee", nil, nil, now, false}}}
 }
 
 func authBatch49RoleStep(roles [][]driver.Value) authBatch49Step {
-	return authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", "target"}, columns: 1, rows: roles}
+	return authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", authSQLTargetID}, columns: 1, rows: roles}
 }
 
 func TestBatch49ManagedStatusRoleReadFailuresPreventAllWrites(t *testing.T) {
@@ -180,15 +185,15 @@ func TestBatch49ManagedStatusRoleReadFailuresPreventAllWrites(t *testing.T) {
 		roleStep authBatch49Step
 		want     error
 	}{
-		{"query failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", "target"}, err: failure}, failure},
-		{"later row failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", "target"}, columns: 1, rows: [][]driver.Value{{"teacher"}}, rowsErr: failure}, failure},
-		{"close failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", "target"}, columns: 1, rows: [][]driver.Value{{"teacher"}}, closeErr: failure}, failure},
+		{"query failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", authSQLTargetID}, err: failure}, failure},
+		{"later row failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", authSQLTargetID}, columns: 1, rows: [][]driver.Value{{"teacher"}}, rowsErr: failure}, failure},
+		{"close failure", authBatch49Step{kind: "query", fragment: "ORDER BY r.code", args: []any{"tenant", authSQLTargetID}, columns: 1, rows: [][]driver.Value{{"teacher"}}, closeErr: failure}, failure},
 		{"invalid role row", authBatch49RoleStep([][]driver.Value{{nil}}), nil},
 		{"empty role set", authBatch49RoleStep(nil), ErrUserStatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, script := openAuthBatch49Store(t, []authBatch49Step{authBatch49AccountStep(), tc.roleStep})
-			got, previous, err := store.UpdateManagedUserStatus(context.Background(), User{ID: "actor", TenantID: "tenant", Roles: []string{"tenant_admin"}}, AccessScope{TenantID: "tenant", TenantWide: true}, "target", "disabled")
+			got, previous, err := store.UpdateManagedUserStatus(context.Background(), User{ID: "actor", TenantID: "tenant", Roles: []string{"tenant_admin"}}, AccessScope{TenantID: "tenant", TenantWide: true}, authSQLTargetID, "disabled")
 			if err == nil || got.ID != "" || previous != "" {
 				t.Fatalf("failed role read returned account: %+v previous=%q error=%v", got, previous, err)
 			}
@@ -204,16 +209,16 @@ func authBatch49DisableSteps(role string, activeAdmins int, writeErr error) []au
 	steps := []authBatch49Step{authBatch49AccountStep(), authBatch49RoleStep([][]driver.Value{{role}})}
 	if role == "school_admin" {
 		steps = append(steps,
-			authBatch49Step{kind: "exec", fragment: "pg_advisory_xact_lock", args: []any{"tenant|school|school-admin-status"}},
-			authBatch49Step{kind: "query", fragment: "count(DISTINCT u.id)", args: []any{"tenant", "school"}, columns: 1, rows: [][]driver.Value{{int64(activeAdmins)}}})
+			authBatch49Step{kind: "exec", fragment: "pg_advisory_xact_lock", args: []any{"tenant|" + authSQLSchoolID + "|school-admin-status"}},
+			authBatch49Step{kind: "query", fragment: "count(DISTINCT u.id)", args: []any{"tenant", authSQLSchoolID}, columns: 1, rows: [][]driver.Value{{int64(activeAdmins)}}})
 		if activeAdmins <= 1 {
 			return steps
 		}
 	}
 	return append(steps,
-		authBatch49Step{kind: "exec", fragment: "UPDATE app_user", args: []any{"tenant", "target", "disabled"}},
-		authBatch49Step{kind: "exec", fragment: "UPDATE auth_session", args: []any{"tenant", "target"}},
-		authBatch49Step{kind: "exec", fragment: "UPDATE auth_trusted_device", args: []any{"tenant", "target"}, err: writeErr})
+		authBatch49Step{kind: "exec", fragment: "UPDATE app_user", args: []any{"tenant", authSQLTargetID, "disabled"}},
+		authBatch49Step{kind: "exec", fragment: "UPDATE auth_session", args: []any{"tenant", authSQLTargetID}},
+		authBatch49Step{kind: "exec", fragment: "UPDATE auth_trusted_device", args: []any{"tenant", authSQLTargetID}, err: writeErr})
 }
 
 func TestBatch49ManagedStatusKeepsSchoolLockAndRevocationTransaction(t *testing.T) {
@@ -230,7 +235,7 @@ func TestBatch49ManagedStatusKeepsSchoolLockAndRevocationTransaction(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, script := openAuthBatch49Store(t, authBatch49DisableSteps(tc.role, tc.admins, tc.writeErr))
-			got, previous, err := store.UpdateManagedUserStatus(context.Background(), User{ID: "actor", TenantID: "tenant", Roles: []string{"tenant_admin"}}, AccessScope{TenantID: "tenant", TenantWide: true}, "target", "disabled")
+			got, previous, err := store.UpdateManagedUserStatus(context.Background(), User{ID: "actor", TenantID: "tenant", Roles: []string{"tenant_admin"}}, AccessScope{TenantID: "tenant", TenantWide: true}, authSQLTargetID, "disabled")
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || got.ID != "" || previous != "" {
 					t.Fatalf("status failure result=%+v previous=%q error=%v", got, previous, err)

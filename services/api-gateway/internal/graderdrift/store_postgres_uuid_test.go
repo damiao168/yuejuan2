@@ -54,6 +54,15 @@ CREATE TEMP TABLE grading_quality_incident (
 		}
 	}
 	store := NewPostgresStore(database)
+	for _, tc := range []struct {
+		q        string
+		warnings int
+	}{{question, 1}, {"", 1}, {strings.ReplaceAll(question, "-", ""), 0}, {"bad", 0}} {
+		counts, err := store.CountOpenIncidents(ctx, tenant, exam, tc.q)
+		if err != nil || counts.OpenCritical != 0 || counts.OpenWarnings != tc.warnings {
+			t.Fatalf("question %q: got %+v err=%v", tc.q, counts, err)
+		}
+	}
 	for _, filter := range []struct {
 		exam, question, grader string
 		want                   int

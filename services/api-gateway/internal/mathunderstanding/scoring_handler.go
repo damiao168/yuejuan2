@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
@@ -22,9 +23,12 @@ type ActiveMathCropSource interface {
 }
 
 func (s *PostgresStore) LoadActiveMathCropHash(ctx context.Context, tenantID, segmentID string) (string, error) {
+	if !db.IsCanonicalUUID(segmentID) {
+		return "", ErrNotFound
+	}
 	var hash string
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(crop_sha256,'') FROM answer_segment
-WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL`, tenantID, segmentID).Scan(&hash)
+WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, segmentID).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -57,6 +61,9 @@ func (h *Handler) checkPreviewCrop(ctx context.Context, tenantID string, item Ar
 
 func (s *PostgresStore) LoadFrozenRubric(ctx context.Context, tenantID, segmentID, snapshotID string) (FrozenRubric, error) {
 	var raw []byte
+	if !db.IsCanonicalUUID(segmentID) || !db.IsCanonicalUUID(snapshotID) {
+		return FrozenRubric{}, ErrNotFound
+	}
 	out := FrozenRubric{}
 	err := s.db.QueryRowContext(ctx, `
 SELECT snap.id::text,snap.rubric_snapshot_json
@@ -64,7 +71,7 @@ FROM answer_segment seg
 JOIN question q ON q.tenant_id=seg.tenant_id AND q.id=seg.question_id AND q.deleted_at IS NULL
 JOIN exam e ON e.tenant_id=q.tenant_id AND e.id=q.exam_id AND e.deleted_at IS NULL
 JOIN exam_question_snapshot snap ON snap.tenant_id=q.tenant_id AND snap.exam_id=q.exam_id AND snap.question_id=q.id
-WHERE seg.tenant_id=$1::uuid AND seg.id::text=$2 AND snap.id::text=$3
+WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND snap.id=$3::uuid
  AND seg.deleted_at IS NULL AND snap.profile_snapshot_json->>'subject_code'='mathematics'`, tenantID, segmentID, snapshotID).Scan(&out.SnapshotID, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FrozenRubric{}, ErrNotFound

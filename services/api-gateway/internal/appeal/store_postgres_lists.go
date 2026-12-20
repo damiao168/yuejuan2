@@ -7,6 +7,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) ListAppeals(ctx context.Context, tenantID string, filter ListFilter) ([]Appeal, error) {
@@ -21,6 +22,11 @@ func (s *PostgresStore) ListAppeals(ctx context.Context, tenantID string, filter
 	if !validExam || !validStudent || !validAssignee {
 		return []Appeal{}, nil
 	}
+	// 游标与排序都按创建时间和申诉 ID 降序。只有空游标可以从首页开始。
+	cursor, valid := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !valid {
+		return nil, pagination.ErrInvalidCursor
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+appealColumns("a")+`, e.name, e.subject, sg.anonymous_code
 FROM appeal a
@@ -31,12 +37,12 @@ WHERE a.tenant_id = $1 AND a.deleted_at IS NULL
   AND ($3::uuid IS NULL OR a.student_id = $3::uuid)
   AND ($4 = '' OR a.status = $4)
   AND ($5::uuid IS NULL OR a.assigned_to = $5::uuid)
-  AND ($7 = '' OR a.created_at < $6 OR (a.created_at = $6 AND a.id::text < $7))
+  AND ($7::uuid IS NULL OR (a.created_at, a.id) < ($6, $7::uuid))
   AND `+appealScopePredicate(9)+`
-ORDER BY a.created_at DESC, a.id::text DESC
+ORDER BY a.created_at DESC, a.id DESC
 LIMIT NULLIF($8, 0)
 `, append([]any{tenantID, exam, student, filter.Status, assignee,
-		filter.CursorCreatedAt, filter.CursorID, filter.Limit}, scopeArgs...)...)
+		filter.CursorCreatedAt, cursor, filter.Limit}, scopeArgs...)...)
 	if err != nil {
 		return nil, err
 	}

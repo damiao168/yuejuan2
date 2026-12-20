@@ -4,12 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) ReviewAppeal(ctx context.Context, tenantID string, id string, actorID string, input ReviewAppealInput) (Appeal, *ScoreAdjustment, error) {
 	input = normalizeReviewInput(input)
 	if err := validateReviewInput(input); err != nil {
 		return Appeal{}, nil, err
+	}
+	if !db.IsCanonicalUUID(id) {
+		return Appeal{}, nil, ErrNotFound
+	}
+	if input.AssignedTo != "" && !db.IsCanonicalUUID(input.AssignedTo) {
+		return Appeal{}, nil, ErrInvalidInput
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -19,7 +27,7 @@ func (s *PostgresStore) ReviewAppeal(ctx context.Context, tenantID string, id st
 	item, err := scanAppeal(tx.QueryRowContext(ctx, `
 SELECT `+appealColumns()+`
 FROM appeal
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -43,7 +51,7 @@ FOR UPDATE
 		if finalID == "" {
 			finalID = item.FinalGradeID
 		}
-		if finalID == "" || input.AdjustedScore == nil {
+		if !db.IsCanonicalUUID(finalID) || input.AdjustedScore == nil {
 			return Appeal{}, nil, ErrInvalidInput
 		}
 		final, err := s.getFinalGradeRefTx(ctx, tx, tenantID, finalID, item.SubmissionID)
@@ -76,7 +84,7 @@ SET status = $3,
     question_no = $9,
     revision = revision + 1,
     updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $10
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $10
 RETURNING `+appealColumns()+`
 `, tenantID, id, input.Status, input.Reason, input.AssignedTo, actorID, item.FinalGradeID, item.QuestionID, item.QuestionNo, input.ExpectedRevision))
 	if err != nil {
@@ -107,7 +115,7 @@ func (s *PostgresStore) getFinalGradeRefTx(ctx context.Context, tx *sql.Tx, tena
 	if err := tx.QueryRowContext(ctx, `
 SELECT id::text, question_id::text, question_no, answer_segment_id::text, submission_id::text, score::float8, max_score::float8
 FROM final_grade
-WHERE tenant_id = $1 AND id::text = $2 AND submission_id::text = $3 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND submission_id = $3::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, finalGradeID, submissionID).Scan(
 		&out.ID,
@@ -152,14 +160,14 @@ RETURNING id::text, tenant_id::text, appeal_id::text, exam_id::text, submission_
 	if _, err := tx.ExecContext(ctx, `
 UPDATE final_grade
 SET score = $4, status = 'locked', locked = true, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND submission_id::text = $3
+WHERE tenant_id = $1 AND id = $2::uuid AND submission_id = $3::uuid
 `, tenantID, final.ID, item.SubmissionID, decision.Score); err != nil {
 		return ScoreAdjustment{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE submission_grade
 SET total_score = total_score + $4, status = 'published', locked = true, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND submission_id::text = $3
+WHERE tenant_id = $1 AND id = $2::uuid AND submission_id = $3::uuid
 `, tenantID, item.SubmissionGradeID, item.SubmissionID, delta); err != nil {
 		return ScoreAdjustment{}, err
 	}
@@ -172,7 +180,7 @@ SELECT id::text, tenant_id::text, appeal_id::text, exam_id::text, submission_id:
   submission_grade_id::text, final_grade_id::text, question_id::text, question_no,
   previous_score::float8, adjusted_score::float8, delta::float8, reason, adjusted_by::text, created_at
 FROM score_adjustment
-WHERE tenant_id = $1 AND appeal_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND appeal_id = $2::uuid AND deleted_at IS NULL
 ORDER BY created_at DESC
 `, tenantID, appealID)
 	if err != nil {

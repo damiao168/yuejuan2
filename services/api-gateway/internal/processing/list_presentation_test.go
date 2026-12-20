@@ -12,14 +12,16 @@ import (
 	"time"
 )
 
+const presentationExamID = "10000000-0000-4000-8000-0000000000ab"
+
 // 脚本驱动执行真实列表扫描路径，核对最少人员摘要的租户/学校与页号的考试边界；不替代真实 PostgreSQL 集成测试。
 func TestPostgresExceptionListIncludesScopedReadableSummary(t *testing.T) {
 	now := time.Date(2026, 10, 9, 3, 0, 0, 0, time.UTC)
-	row := []driver.Value{"exception", "exam", "page", "quality", "run", string(IssueLowImageQuality), "P1", true, "assigned", "teacher", []byte("{}"), now, now, nil, "", "", "", "张老师", "zhang", "00123", int64(2)}
+	row := []driver.Value{"exception", presentationExamID, "page", "quality", "run", string(IssueLowImageQuality), "P1", true, "assigned", "teacher", []byte("{}"), now, now, nil, "", "", "", "张老师", "zhang", "00123", int64(2)}
 	connector := exceptionPresentationConnector{t: t, row: row}
 	db := sql.OpenDB(connector)
 	defer db.Close()
-	result, err := NewPostgresStore(db).ListExceptions(t.Context(), "tenant", ExceptionFilter{ExamID: "exam"})
+	result, err := NewPostgresStore(db).ListExceptions(t.Context(), "tenant", ExceptionFilter{ExamID: presentationExamID})
 	if err != nil || len(result.Exceptions) != 1 {
 		t.Fatalf("list: %+v %v", result, err)
 	}
@@ -70,7 +72,7 @@ func (c exceptionPresentationConn) BeginTx(_ context.Context, options driver.TxO
 	return c.Begin()
 }
 func (c exceptionPresentationConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if len(args) < 2 || args[0].Value != "tenant" || args[1].Value != "exam" {
+	if len(args) < 2 || args[0].Value != "tenant" || args[1].Value != presentationExamID {
 		return nil, errors.New("wrong tenant or exam arguments")
 	}
 	if c.config.summary != nil {
@@ -118,7 +120,7 @@ func TestPostgresSummaryStopsAfterInterruptedStageCursor(t *testing.T) {
 	scenario := &summaryCursorFailure{err: failure}
 	database := sql.OpenDB(exceptionPresentationConnector{summary: scenario})
 	defer database.Close()
-	result, err := NewPostgresStore(database).Summary(t.Context(), "tenant", "exam")
+	result, err := NewPostgresStore(database).Summary(t.Context(), "tenant", presentationExamID)
 	if !errors.Is(err, failure) || len(result.ByStage) != 0 || scenario.queries != 2 || !scenario.rolledBack {
 		t.Fatalf("stage cursor failed without aborting the summary: result=%#v err=%v scenario=%#v", result, err, scenario)
 	}

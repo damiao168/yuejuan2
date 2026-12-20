@@ -36,6 +36,10 @@ func (h *Handler) ListManagedUsers(w http.ResponseWriter, r *http.Request) {
 		filter.SchoolIDs = actorScope.ManagedSchoolIDs()
 	}
 	users, err := h.store.ListManagedUsers(r.Context(), actor.TenantID, filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "user_list_failed", "failed to list users")
 		return

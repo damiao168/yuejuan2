@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -32,6 +35,11 @@ func (s *PostgresStore) ValidateProductionReadiness(ctx context.Context, secrets
 
 // EnsureLocalBaseline 在同一事务中登记供应商和部署。空租户表示全量登记，启用 RLS 时需使用显式维护作用域。
 func (s *PostgresStore) EnsureLocalBaseline(ctx context.Context, tenantID string, baseline LocalBaseline) error {
+	tenantFilter, valid := db.OptionalCanonicalUUIDFilter(tenantID)
+	// 只有显式空租户能登记所有租户，非规范租户值沿用原来的无匹配行为。
+	if !valid {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -47,13 +55,13 @@ SELECT
   '', $5, '{"training_allowed":false,"retention_mode":"no_store"}', 'active'
 FROM tenant
 WHERE tenant.deleted_at IS NULL
-  AND ($1 = '' OR tenant.id::text = $1)
+  AND ($1::uuid IS NULL OR tenant.id = $1::uuid)
 ON CONFLICT (tenant_id, provider_key) DO UPDATE
 SET display_name = EXCLUDED.display_name,
     adapter_type = EXCLUDED.adapter_type,
     region = EXCLUDED.region,
     updated_at = now()
-`, tenantID, baseline.ProviderKey, baseline.ProviderName, baseline.AdapterType, baseline.Region); err != nil {
+`, tenantFilter, baseline.ProviderKey, baseline.ProviderName, baseline.AdapterType, baseline.Region); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -69,7 +77,7 @@ SELECT
 FROM model_provider provider
 WHERE provider.provider_key = $7
   AND provider.deleted_at IS NULL
-  AND ($1 = '' OR provider.tenant_id::text = $1)
+  AND ($1::uuid IS NULL OR provider.tenant_id = $1::uuid)
 ON CONFLICT (tenant_id, deployment_key) DO UPDATE
 SET provider_id = EXCLUDED.provider_id,
     model_name = EXCLUDED.model_name,
@@ -77,7 +85,7 @@ SET provider_id = EXCLUDED.provider_id,
     region = EXCLUDED.region,
     capability_profile = EXCLUDED.capability_profile,
     updated_at = now()
-`, tenantID, baseline.DeploymentKey, baseline.ModelName, baseline.ModelVersion,
+`, tenantFilter, baseline.DeploymentKey, baseline.ModelName, baseline.ModelVersion,
 		baseline.Region, baseline.CapabilityProfile, baseline.ProviderKey); err != nil {
 		return err
 	}

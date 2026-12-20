@@ -52,6 +52,22 @@ func TestPostgresNativeSubjectiveQueueCompletesWithAudit(t *testing.T) {
 	}
 	tenantCtx := db.WithTenant(t.Context(), tenantID)
 
+	t.Run("load context keeps canonical answer segment and tenant scope", func(t *testing.T) {
+		run, _ := seedNativeSubjectiveRun(t, seedDB, tenantID)
+		value, err := store.LoadContext(tenantCtx, tenantID, run.AnswerSegmentID)
+		if err != nil || value.SegmentID != run.AnswerSegmentID || value.AnswerVersion != run.AnswerVersion {
+			t.Fatalf("canonical segment read = %#v, %v", value, err)
+		}
+		for _, alternative := range []string{"{" + run.AnswerSegmentID + "}", "legacy-segment"} {
+			if _, err := store.LoadContext(tenantCtx, tenantID, alternative); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("non-canonical segment %q returned %v", alternative, err)
+			}
+		}
+		if _, err := store.LoadContext(tenantCtx, "00000000-0000-0000-0000-000000000000", run.AnswerSegmentID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("foreign tenant returned %v", err)
+		}
+	})
+
 	for _, scenario := range []string{"complete", "expired Python lease", "audit rollback"} {
 		t.Run(scenario, func(t *testing.T) {
 			run, actor := seedNativeSubjectiveRun(t, seedDB, tenantID)

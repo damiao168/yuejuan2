@@ -201,7 +201,34 @@ RETURNING o.answer_segment_id::text,o.scoring_run_id::text`, tenantID, id, input
 		presence = "blank"
 	}
 	var candidateID string
-	err = tx.QueryRowContext(ctx, `INSERT INTO answer_candidate(tenant_id,answer_segment_id,scoring_run_id,exam_question_snapshot_id,source,payload,display_text,confidence,decision,evidence,engine_version,profile_version,input_hash,is_current,created_by) SELECT $1::uuid,$2::uuid,$3::uuid,eqs.id,'omr',jsonb_build_object('answers',$4::jsonb,'presence',$11::text),$5,$6,$7,$8::jsonb,'opencv-omr-v1',$9,seg.crop_sha256,true,$10::uuid FROM answer_segment seg JOIN scoring_run run ON run.tenant_id=seg.tenant_id AND run.id=$3::uuid JOIN LATERAL(SELECT id FROM exam_question_snapshot WHERE tenant_id=seg.tenant_id AND question_id=seg.question_id AND (run.rule_snapshot='{}'::jsonb OR id::text=run.rule_snapshot->'questions'->(seg.question_id::text)->'assessment_snapshot'->>'id') ORDER BY snapshot_version DESC LIMIT 1)eqs ON true WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid RETURNING id::text`, tenantID, segmentID, scoringRunID, selected, answerText, input.Confidence, decision, evidence, expectedProfileVersion, actorID, presence).Scan(&candidateID)
+	// 只有旧运行的空快照能回退到最新版本。已有冻结内容时，历史 JSON 里的其他 UUID 拼法仍不匹配。
+	err = tx.QueryRowContext(ctx, `
+INSERT INTO answer_candidate (
+  tenant_id,answer_segment_id,scoring_run_id,exam_question_snapshot_id,source,payload,display_text,
+  confidence,decision,evidence,engine_version,profile_version,input_hash,is_current,created_by
+)
+SELECT $1::uuid,$2::uuid,$3::uuid,eqs.id,'omr',jsonb_build_object('answers',$4::jsonb,'presence',$11::text),
+  $5,$6,$7,$8::jsonb,'opencv-omr-v1',$9,seg.crop_sha256,true,$10::uuid
+FROM answer_segment seg
+JOIN scoring_run run ON run.tenant_id=seg.tenant_id AND run.id=$3::uuid
+JOIN LATERAL (
+  (
+    SELECT snapshot.id FROM exam_question_snapshot snapshot
+    WHERE run.rule_snapshot='{}'::jsonb AND snapshot.tenant_id=seg.tenant_id AND snapshot.question_id=seg.question_id
+    ORDER BY snapshot.snapshot_version DESC
+    LIMIT 1
+  )
+  UNION ALL
+  SELECT snapshot.id FROM exam_question_snapshot snapshot
+  CROSS JOIN LATERAL (
+    SELECT run.rule_snapshot->'questions'->(seg.question_id::text)->'assessment_snapshot'->>'id' AS id_text
+  ) frozen
+  WHERE snapshot.tenant_id=seg.tenant_id AND snapshot.question_id=seg.question_id
+    AND snapshot.id=CASE WHEN frozen.id_text COLLATE "C" ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      THEN frozen.id_text::uuid END
+) eqs ON true
+WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid
+RETURNING id::text`, tenantID, segmentID, scoringRunID, selected, answerText, input.Confidence, decision, evidence, expectedProfileVersion, actorID, presence).Scan(&candidateID)
 	if err != nil {
 		return OMRRun{}, nil, false, err
 	}

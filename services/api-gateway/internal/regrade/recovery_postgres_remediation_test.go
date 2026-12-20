@@ -39,7 +39,7 @@ func TestPostgresRegradeRecovery(t *testing.T) {
 	config.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*config)
 	defer db.Close()
-	for _, table := range []string{"regrade_job", "regrade_item", "regrade_event", "app_user", "exam", "role", "user_role", "role_permission", "permission", "score_release", "score_release_question", "score_release_item", "exam_question_snapshot"} {
+	for _, table := range []string{"regrade_job", "regrade_item", "regrade_event", "app_user", "exam", "exam_class", "question", "role", "user_role", "role_permission", "permission", "score_release", "score_release_question", "score_release_item", "exam_question_snapshot"} {
 		if _, err := db.ExecContext(ctx, `CREATE TABLE `+table+` AS TABLE public.`+table+` WITH NO DATA`); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,8 @@ func TestPostgresRegradeRecovery(t *testing.T) {
 	t.Run("subject-qualified creation and first claim", func(t *testing.T) {
 		school, exam, question, release, submission := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 		graderRole, permission := uuid.NewString(), uuid.NewString()
-		insert("exam", map[string]any{"id": exam, "school_id": school, "subject": "math"})
+		insert("exam", map[string]any{"id": exam, "school_id": school, "subject": "math", "name": "mock exam"})
+		insert("question", map[string]any{"id": question, "exam_id": exam, "question_no": "Q1"})
 		insert("role", map[string]any{"id": graderRole, "code": "grader"})
 		insert("permission", map[string]any{"id": permission, "code": "review:work"})
 		insert("role_permission", map[string]any{"role_id": graderRole, "permission_id": permission})
@@ -194,6 +195,19 @@ func TestPostgresRegradeRecovery(t *testing.T) {
 		}
 		if _, err := db.ExecContext(ctx, `UPDATE regrade_job SET status='running' WHERE id=$1`, job.ID); err != nil {
 			t.Fatal(err)
+		}
+		if jobs, err := store.List(ctx, tenant, exam, question); err != nil || len(jobs) != 1 || jobs[0].ID != job.ID {
+			t.Fatalf("regrade filter: %+v err=%v", jobs, err)
+		}
+		if jobs, err := store.List(ctx, tenant, exam, "invalid"); err != nil || len(jobs) != 0 {
+			t.Fatalf("invalid question widened scope: %+v err=%v", jobs, err)
+		}
+		requested := []string{items[0].ID, "bad", items[0].ID}
+		if summary, err := store.AssignedQueueSummaries(ctx, tenant, mathTeacher, requested); err != nil || len(summary) != 1 || summary[items[0].ID].QuestionNo != "Q1" {
+			t.Fatalf("regrade queue: %+v err=%v", summary, err)
+		}
+		if summary, err := store.AssignedQueueSummaries(ctx, tenant, englishTeacher, requested); err != nil || len(summary) != 0 {
+			t.Fatalf("unassigned regrade queue: %+v err=%v", summary, err)
 		}
 		if _, err := db.ExecContext(ctx, `UPDATE app_user SET teaching_subjects=ARRAY['english'] WHERE id=$1`, mathTeacher); err != nil {
 			t.Fatal(err)

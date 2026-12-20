@@ -72,21 +72,21 @@ func TestPostgresDoubleMarkFinalizesAtHundredthPointThreshold(t *testing.T) {
 	// SQL 驱动返回 NUMERIC(8,2) 转成 float8 后的分数。1.1 减 1 的浮点结果略大于 0.1。
 	steps := []reviewBatch34Step{
 		{name: "session lock", fragment: "FROM double_mark_session", lock: true, columns: 21, args: []any{"tenant", "second-task"}, rows: [][]driver.Value{{
-			"session", "tenant", "exam", "question", "Q1", "segment", "submission", "anonymous", "first-task", "second-task", "first-reviewer", "second-reviewer",
+			"session", "tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous", "first-task", "second-task", "first-reviewer", "second-reviewer",
 			float64(0.1), "second", "first_submitted", nil, "", "", "actor", now, now,
 		}}},
 		{name: "first grade", fragment: "FROM human_grade", columns: 15, args: []any{"tenant", "first-task"}, rows: [][]driver.Value{{
-			"first-grade", "tenant", "first-task", "segment", "first-reviewer", float64(1), float64(10.5), []byte(`[]`), "", "", "", "", "first_mark", "", now,
+			"first-grade", "tenant", "first-task", reviewBatch34SegmentID, "first-reviewer", float64(1), float64(10.5), []byte(`[]`), "", "", "", "", "first_mark", "", now,
 		}}},
 		{name: "second grade", fragment: "FROM human_grade", columns: 15, args: []any{"tenant", "second-task"}, rows: [][]driver.Value{{
-			"second-grade", "tenant", "second-task", "segment", "second-reviewer", float64(1.1), float64(10.5), []byte(`[]`), "", "", "", "", "second_mark", "", now,
+			"second-grade", "tenant", "second-task", reviewBatch34SegmentID, "second-reviewer", float64(1.1), float64(10.5), []byte(`[]`), "", "", "", "", "second_mark", "", now,
 		}}},
 	}
 	steps = append(steps, reviewBatch34ContextSteps()...)
 	steps = append(steps,
 		reviewBatch34Step{name: "final grade", fragment: "INSERT INTO final_grade", columns: 18,
-			args: []any{"tenant", "exam", "question", "Q1", "segment", "submission", "anonymous", float64(1.1), float64(10.5), "double_mark_auto", "session", "", "second", "actor"},
-			rows: [][]driver.Value{{"final", "tenant", "exam", "question", "Q1", "segment", "submission", "anonymous", float64(1.1), float64(10.5), "double_mark_auto", "session", "", "second", false, "actor", now, now}}},
+			args: []any{"tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous", float64(1.1), float64(10.5), "double_mark_auto", "session", "", "second", "actor"},
+			rows: [][]driver.Value{{"final", "tenant", "exam", "question", "Q1", reviewBatch34SegmentID, "submission", "anonymous", float64(1.1), float64(10.5), "double_mark_auto", "session", "", "second", false, "actor", now, now}}},
 		reviewBatch34Step{name: "session difference", kind: "exec", fragment: "SET status = 'auto_finalized'", args: []any{"tenant", "session", float64(0.1), "final"}},
 		reviewBatch34Step{name: "complete both tasks", kind: "exec", fragment: "UPDATE review_task", args: []any{"tenant", "first-task", "second-task"}},
 	)

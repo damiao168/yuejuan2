@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) CreateBatch(ctx context.Context, tenantID, examID, actorID string, input CreateBatchInput) (Batch, error) {
@@ -24,11 +27,15 @@ RETURNING `+batchColumns, tenantID, examID, input.Name, input.SourceType, actorI
 }
 
 func (s *PostgresStore) ListBatches(ctx context.Context, tenantID, examID string, filter BatchListFilter) ([]Batch, error) {
+	cursorID, ok := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !ok {
+		return nil, pagination.ErrInvalidCursor
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+batchColumns+` FROM capture_batch
 WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
-  AND ($4 = '' OR created_at < $3 OR (created_at = $3 AND id::text < $4))
-ORDER BY created_at DESC, id::text DESC
-LIMIT NULLIF($5, 0)`, tenantID, examID, filter.CursorCreatedAt, filter.CursorID, filter.Limit)
+  AND ($4::uuid IS NULL OR (created_at, id) < ($3, $4::uuid))
+ORDER BY created_at DESC, capture_batch.id DESC
+LIMIT NULLIF($5, 0)`, tenantID, examID, filter.CursorCreatedAt, cursorID, filter.Limit)
 	if err != nil {
 		return nil, err
 	}

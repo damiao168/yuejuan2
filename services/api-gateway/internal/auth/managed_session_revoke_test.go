@@ -83,7 +83,7 @@ func TestManagedSessionRevokeMissingScopeAndSelfLeaveCredentialsIntact(t *testin
 }
 
 func managedRevokeAccountStep(school string) authBatch49Step {
-	return authBatch49Step{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", "target"}, columns: 2, rows: [][]driver.Value{{"target", school}}}
+	return authBatch49Step{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", authSQLTargetID}, columns: 2, rows: [][]driver.Value{{authSQLTargetID, school}}}
 }
 
 func TestPostgresManagedSessionRevocationChecksLockedAccountAndRollsBackDeviceFailure(t *testing.T) {
@@ -113,11 +113,11 @@ func TestPostgresManagedSessionRevocationChecksLockedAccountAndRollsBackDeviceFa
 					deviceErr = failure
 				}
 				steps = append(steps,
-					authBatch49Step{kind: "exec", fragment: "UPDATE auth_session", args: []any{"tenant", "target", "test"}},
-					authBatch49Step{kind: "exec", fragment: "UPDATE auth_trusted_device", args: []any{"tenant", "target"}, err: deviceErr})
+					authBatch49Step{kind: "exec", fragment: "UPDATE auth_session", args: []any{"tenant", authSQLTargetID, "test"}},
+					authBatch49Step{kind: "exec", fragment: "UPDATE auth_trusted_device", args: []any{"tenant", authSQLTargetID}, err: deviceErr})
 			}
 			store, script := openAuthBatch49Store(t, steps)
-			count, err := store.RevokeManagedUserSessions(t.Context(), actor, scope, "target", "test")
+			count, err := store.RevokeManagedUserSessions(t.Context(), actor, scope, authSQLTargetID, "test")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err=%v want=%v", err, tc.want)
 			}

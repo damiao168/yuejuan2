@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // 普通任务与暗样本只在内部合并。授权集合先形成，清单、计数、筛选项都不能看到失权来源。
@@ -52,7 +53,15 @@ const authorizedBookmarkCTE = `WITH owner_access AS (
   SELECT 1 FROM seed_observation o WHERE o.tenant_id=t.tenant_id AND o.seed_task_id=t.id AND o.grader_id=u.id)))
  ) `
 
-const bookmarkFilterSQL = ` ($3='' OR exam_id::text=$3) AND ($4='' OR question_id::text=$4) AND ($5='' OR subject=$5) AND ($6='all' OR state=$6) AND ($7='' OR strpos(lower(exam_name || ' ' || question_no || ' ' || anonymous_code),lower($7))>0) `
+// 未选条件用 NULL，非规范编号用空数组。后者不能匹配记录，但仍要返回用户有权查看的筛选项。
+func bookmarkUUIDFilter(id string) []string {
+	if id == "" {
+		return nil
+	}
+	return db.CanonicalUUIDFilters([]string{id})
+}
+
+const bookmarkFilterSQL = ` ($3::uuid[] IS NULL OR exam_id=ANY($3::uuid[])) AND ($4::uuid[] IS NULL OR question_id=ANY($4::uuid[])) AND ($5='' OR subject=$5) AND ($6='all' OR state=$6) AND ($7='' OR strpos(lower(exam_name || ' ' || question_no || ' ' || anonymous_code),lower($7))>0) `
 
 func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFilter) (ListResult, error) {
 	result := ListResult{Items: []ListItem{}, Exams: []ExamOption{}, Questions: []QuestionOption{}}
@@ -67,7 +76,7 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	var cursor listCursor
 	if filter.Cursor != "" {
 		raw, e := base64.RawURLEncoding.DecodeString(filter.Cursor)
-		if e != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Filter != digest || cursor.ID == "" || cursor.At.IsZero() {
+		if e != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Filter != digest || !db.IsCanonicalUUID(cursor.ID) || cursor.At.IsZero() {
 			return result, ErrInvalid
 		}
 	}
@@ -78,7 +87,8 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	}
 	defer tx.Rollback()
 	// 筛选项与列表读取同一快照；每次查询都先关闭上一个游标。
-	args := []any{user.TenantID, user.ID, filter.ExamID, filter.QuestionID, filter.Subject, filter.State, filter.Q}
+	exam := bookmarkUUIDFilter(filter.ExamID)
+	args := []any{user.TenantID, user.ID, exam, bookmarkUUIDFilter(filter.QuestionID), filter.Subject, filter.State, filter.Q}
 	if err = tx.QueryRowContext(ctx, authorizedBookmarkCTE+`SELECT count(*) FROM authorized WHERE `+bookmarkFilterSQL, args...).Scan(&result.TotalCount); err != nil {
 		return result, err
 	}
@@ -99,7 +109,7 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	if err != nil {
 		return result, err
 	}
-	rows, err = tx.QueryContext(ctx, authorizedBookmarkCTE+`SELECT DISTINCT question_id::text,question_no FROM authorized WHERE ($3='' OR exam_id::text=$3) ORDER BY question_id::text`, user.TenantID, user.ID, filter.ExamID)
+	rows, err = tx.QueryContext(ctx, authorizedBookmarkCTE+`SELECT DISTINCT question_id::text,question_no FROM authorized WHERE ($3::uuid[] IS NULL OR exam_id=ANY($3::uuid[])) ORDER BY question_id::text`, user.TenantID, user.ID, exam)
 	if err != nil {
 		return result, err
 	}
@@ -116,14 +126,13 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	if err != nil {
 		return result, err
 	}
-	var at any
-	var id string
+	var at, id any
 	if filter.Cursor != "" {
 		at = cursor.At
 		id = cursor.ID
 	}
 	args = append(args, at, id, filter.Limit+1)
-	rows, err = tx.QueryContext(ctx, authorizedBookmarkCTE+`SELECT id::text,task_id::text,reason,revision,marked_at,exam_id::text,exam_name,question_id::text,question_no,subject,anonymous_code,state,COALESCE(archived,false) FROM authorized WHERE `+bookmarkFilterSQL+` AND ($8::timestamptz IS NULL OR (marked_at,id::text)<($8::timestamptz,$9)) ORDER BY marked_at DESC,id::text DESC LIMIT $10`, args...)
+	rows, err = tx.QueryContext(ctx, authorizedBookmarkCTE+`SELECT id::text,task_id::text,reason,revision,marked_at,exam_id::text,exam_name,question_id::text,question_no,subject,anonymous_code,state,COALESCE(archived,false) FROM authorized WHERE `+bookmarkFilterSQL+` AND ($8::timestamptz IS NULL OR (marked_at,id)<($8::timestamptz,$9::uuid)) ORDER BY marked_at DESC,authorized.id DESC LIMIT $10`, args...)
 	if err != nil {
 		return result, err
 	}
