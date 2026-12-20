@@ -137,8 +137,28 @@ func TestPostgresBookmarkEvidenceIsolationAndVersions(t *testing.T) {
 		}
 	}
 	list, err := store.List(ctx, user, ListFilter{})
-	if err != nil || list.TotalCount != 3 || len(list.Items) != 3 {
+	if err != nil || list.TotalCount != 3 || len(list.Items) != 3 || len(list.Exams) != 1 || len(list.Questions) != 1 {
 		t.Fatalf("both source kinds in authorized list: %+v %v", list, err)
+	}
+	// 两条暗样本共用同一裁图。第一条失权时，另一条和普通任务仍须可见，清理只能列出失权的收藏。
+	assertFirstUnavailable := func(t *testing.T) {
+		t.Helper()
+		if _, err := provider.Resolve(ctx, user, seedOne); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("invalid seed source resolved: %v", err)
+		}
+		page, err := store.List(ctx, user, ListFilter{})
+		visible := map[string]bool{}
+		for _, item := range page.Items {
+			visible[item.TaskID] = true
+		}
+		if err != nil || page.TotalCount != 2 || len(page.Items) != 2 || !visible[task] || !visible[seedTwo] ||
+			len(page.Exams) != 1 || page.Exams[0].ID != f.exam || len(page.Questions) != 1 || page.Questions[0].ID != f.question {
+			t.Fatalf("wrong authorized sources or filter options: %+v %v", page, err)
+		}
+		cleanup, err := store.Cleanup(ctx, user)
+		if err != nil || len(cleanup) != 1 || cleanup[0].BookmarkID != first.BookmarkID || cleanup[0].Revision != first.Revision {
+			t.Fatalf("invalid source cleanup: %+v %v", cleanup, err)
+		}
 	}
 
 	// 裁剪改变不依赖 task revision；旧 context 的图像版本必须发生 409。
@@ -162,6 +182,7 @@ func TestPostgresBookmarkEvidenceIsolationAndVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	bookmarkEvidenceExec(t, admin, `UPDATE seed_task SET grader_id=$2::uuid WHERE id=$1::uuid`, seedOne, other)
+	assertFirstUnavailable(t)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		if response := bookmarkEvidenceRequest(handler, user, method, first.BookmarkID, version); response.Code != http.StatusNotFound {
 			t.Fatalf("reauthorize %s after reassignment: %d", method, response.Code)
@@ -189,26 +210,30 @@ func TestPostgresBookmarkEvidenceIsolationAndVersions(t *testing.T) {
 	}
 	bookmarkEvidenceExec(t, admin, `UPDATE page_registration_run SET deleted_at=NULL WHERE id=$1::uuid`, f.registration)
 
-	// 非标准来源路径和软删题块均须从清单/计数/筛选项中排除，清理仍只返回本人 ID 与版本。
-	bookmarkEvidenceExec(t, admin, `UPDATE seed_task SET source_image_url='/unexpected/'||$2||'/image' WHERE id=$1::uuid`, seedOne, f.segment)
-	if _, err = provider.Resolve(ctx, user, seedOne); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("noncanonical source path: %v", err)
+	// 先收藏有效来源，再模拟历史路径损坏，防止只测到新增收藏时的入口校验。
+	const prefix = "/api/v1/answer-segments/"
+	validPath := prefix + f.segment + "/image"
+	for _, tc := range []struct{ name, path string }{
+		{"unexpected prefix", "/unexpected/" + f.segment + "/image"},
+		{"absolute URL", "https://example.test" + validPath},
+		{"query suffix", validPath + "?version=1"},
+		{"malformed UUID", prefix + "legacy-id/image"},
+		{"compact UUID", prefix + strings.ReplaceAll(f.segment, "-", "") + "/image"},
+		{"braced UUID", prefix + "{" + f.segment + "}/image"},
+		{"uppercase UUID", prefix + strings.ToUpper(f.segment) + "/image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bookmarkEvidenceExec(t, admin, `UPDATE seed_task SET source_image_url=$2 WHERE id=$1::uuid`, seedOne, tc.path)
+			assertFirstUnavailable(t)
+		})
 	}
-	list, err = store.List(ctx, user, ListFilter{})
-	if err != nil || list.TotalCount != 2 || len(list.Items) != 2 {
-		t.Fatalf("invalid source entered list: %+v %v", list, err)
-	}
-	cleanup, err := store.Cleanup(ctx, user)
-	if err != nil || len(cleanup) != 1 || cleanup[0].BookmarkID != first.BookmarkID {
-		t.Fatalf("invalid source cleanup: %+v %v", cleanup, err)
-	}
-	bookmarkEvidenceExec(t, admin, `UPDATE seed_task SET source_image_url=$2 WHERE id=$1::uuid`, seedOne, "/api/v1/answer-segments/"+f.segment+"/image")
+	bookmarkEvidenceExec(t, admin, `UPDATE seed_task SET source_image_url=$2 WHERE id=$1::uuid`, seedOne, validPath)
 	bookmarkEvidenceExec(t, admin, `UPDATE answer_segment SET deleted_at=now() WHERE id=$1::uuid`, f.segment)
 	list, err = store.List(ctx, user, ListFilter{})
 	if err != nil || list.TotalCount != 0 || len(list.Items) != 0 || len(list.Exams) != 0 || len(list.Questions) != 0 {
 		t.Fatalf("deleted source entered authorized projection: %+v %v", list, err)
 	}
-	cleanup, err = store.Cleanup(ctx, user)
+	cleanup, err := store.Cleanup(ctx, user)
 	if err != nil || len(cleanup) != 3 {
 		t.Fatalf("source cleanup missing records: %+v %v", cleanup, err)
 	}

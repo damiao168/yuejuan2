@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { coverageFailures, parseCoverage } from "./check-go-coverage.mjs";
-import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, moduleName, normalizePostgresTestDsn, postgresFixtureDsn, postgresTemplatePlan, postgresTestScope } from "./postgres-test-gate.mjs";
+import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, focusedTemplateTests, moduleName, normalizePostgresTestDsn, postgresFixtureDsn, postgresTemplatePlan, postgresTestScope } from "./postgres-test-gate.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const cwd = path.join(root, "services/api-gateway");
@@ -13,6 +13,7 @@ const sourceDsn = normalizePostgresTestDsn(process.env.EDUGRADE_E2E_DATABASE_URL
 const env = { ...process.env, EDUGRADE_REQUIRE_PG_TESTS: "1", GOMAXPROCS: "2" };
 env.EDUGRADE_E2E_DATABASE_URL = sourceDsn;
 delete env.EDUGRADE_E2E_FROZEN_TEMPLATE;
+delete env.EDUGRADE_E2E_FROZEN_TESTS;
 const { aliases, expected, declared } = discoverPostgresTests(cwd);
 if (!expected.size) throw new Error("No PostgreSQL tests discovered; refusing an empty gate");
 // CI 使用全树入口时先核对关键用例存在；本地定向复验仍只执行明确选定的子集。
@@ -49,6 +50,7 @@ try {
     const { database: template } = JSON.parse(freeze.stdout);
     fixtureDsns.push(postgresFixtureDsn(sourceDsn, template, { frozen: true }));
     env.EDUGRADE_E2E_FROZEN_TEMPLATE = template;
+    if (scope.tests.length) env.EDUGRADE_E2E_FROZEN_TESTS = focusedTemplateTests(scope.tests).join(",");
     console.log("Eligible PostgreSQL tests will clone the frozen migrated template.");
   }
   const child = spawn("go", ["test", "-p=1", ...templatePlan.parallelArgs, ...scope.packages, ...scope.filterArgs, ...coverageFlags, "-count=1", "-timeout=45m", "-json"], { cwd, env, stdio: ["ignore", "pipe", "inherit"] });

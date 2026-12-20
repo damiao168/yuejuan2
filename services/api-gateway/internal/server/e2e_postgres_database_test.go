@@ -130,7 +130,10 @@ func e2eOpenStory056Database(t *testing.T, dsn string) *sql.DB {
 func e2eOpenMigratedPostgresTestDB(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
 	template := os.Getenv("EDUGRADE_E2E_FROZEN_TEMPLATE")
-	if template == "" {
+	// 点名混跑时只允许指定的顶层测试克隆。完整包仍由调用本夹具的测试选择加入。
+	selection := os.Getenv("EDUGRADE_E2E_FROZEN_TESTS")
+	testName, _, _ := strings.Cut(t.Name(), "/")
+	if template == "" || (selection != "" && !strings.Contains(","+selection+",", ","+testName+",")) {
 		db := e2eOpenPostgresTestDB(t, dsn)
 		e2eApplyPostgresMigrations(t, db)
 		return db

@@ -23,6 +23,8 @@ func (s *PostgresStore) LoadContext(ctx context.Context, tenantID string, gradeI
 		return Context{}, ErrNotFound
 	}
 	// 查询同时带租户和成绩删除状态，避免验证任务跨租户读取已删除的答卷或评分依据。
+	// 文本 v1 按原答案主键点查。旧版本号可能是任意文本，只转换与 UUID 输出完全一致的写法。
+	// 两条分支互斥，原答案缺失时交给人工核验，只有其他协议才读取最新答案。
 	row := s.db.QueryRowContext(ctx, `
 SELECT
   g.id::text, g.tenant_id::text, g.answer_segment_id::text, g.question_id::text, g.question_no, g.question_type,
@@ -63,10 +65,19 @@ LEFT JOIN answer_input_version iv ON iv.tenant_id = sr.tenant_id AND iv.id = sr.
 LEFT JOIN LATERAL (
   SELECT id, answer_text, confidence
   FROM answer_segment_answer
-  WHERE tenant_id = seg.tenant_id AND answer_segment_id = seg.id AND deleted_at IS NULL
-    AND (NOT proof.text_v1 OR id::text = g.answer_version)
-  ORDER BY created_at DESC, id DESC
-  LIMIT 1
+  WHERE proof.text_v1 AND tenant_id = seg.tenant_id AND answer_segment_id = seg.id AND deleted_at IS NULL
+    AND id = CASE
+      WHEN g.answer_version COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      THEN g.answer_version::uuid
+    END
+  UNION ALL
+  (
+    SELECT id, answer_text, confidence
+    FROM answer_segment_answer
+    WHERE NOT proof.text_v1 AND tenant_id = seg.tenant_id AND answer_segment_id = seg.id AND deleted_at IS NULL
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+  )
 ) ans ON true
 LEFT JOIN LATERAL (
   SELECT qr.id, qr.question_id, qr.status, qr.max_score, qr.points, qr.deductions, qr.examples,

@@ -20,8 +20,7 @@ func TestPostgresCapturePagesCursorKeepsVisibleRowsAndScope(t *testing.T) {
 	if dsn == "" {
 		t.Skip("isolated PostgreSQL is not configured")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "grader"})
 	router := e2ePostgresRouter(db)
 	adminToken := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")

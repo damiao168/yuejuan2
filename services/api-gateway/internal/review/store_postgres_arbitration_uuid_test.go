@@ -27,18 +27,18 @@ func TestPostgresArbitrationNativeUUIDFiltersAndCursor(t *testing.T) {
 			filter: ArbitrationFilter{Status: "active", AssignedTo: actor, ExamID: exam, Limit: 3,
 				CursorCreatedAt: now, CursorID: task, ScopeMode: "assigned", ScopeActorID: actor,
 				ScopeSchoolIDs: []string{school, "invalid"}, ScopeExamIDs: []string{strings.ToUpper(exam)}, ScopeTaskIDs: []string{task, "{" + actor + "}"}},
-			args: []any{tenant, "active", actor, exam, now, task, int64(3), "assigned", school, "", actor, task, false},
+			args: []any{tenant, "active", actor, exam, now, task, int64(3), "assigned", []string{school}, []string{}, actor, []string{task}, false},
 		},
 		{
 			name:      "default tenant and optional UUID filters",
 			predicate: "AND ($3::uuid IS NULL OR assigned_to = $3::uuid)",
-			args:      []any{tenant, "", nil, nil, time.Time{}, nil, int64(0), "tenant", "", "", nil, "", true},
+			args:      []any{tenant, "", nil, nil, time.Time{}, nil, int64(0), "tenant", []string{}, []string{}, nil, []string{}, true},
 		},
 		{
 			name:      "legacy noncanonical cursor and nonmatching actor stay distinct from empty",
 			predicate: "AND (created_at < $5 OR (created_at = $5 AND id::text < $6))",
 			filter:    ArbitrationFilter{CursorCreatedAt: now, CursorID: "legacy", ScopeMode: "assigned", ScopeActorID: strings.ToUpper(actor)},
-			args:      []any{tenant, "", nil, nil, now, "legacy", int64(0), "assigned", "", "", nil, "", false},
+			args:      []any{tenant, "", nil, nil, now, "legacy", int64(0), "assigned", []string{}, []string{}, nil, []string{}, false},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

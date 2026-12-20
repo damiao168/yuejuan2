@@ -112,6 +112,25 @@ func TestPostgresArbitrationManagementListExcludesNavigationOnlySchoolBeforePagi
 		t.Fatalf("legacy text cursor lost equal-time records: %#v", result)
 	}
 	store := NewPostgresStore(f.db)
+	// 范围内混入旧格式或非法编号时，只允许匹配规范编号。全部无效时不可放宽为全租户。
+	for _, filter := range []ArbitrationFilter{
+		{ScopeMode: "class", ScopeExamIDs: []string{managedExam, "{" + foreignExam + "}", "invalid"}},
+		{ScopeMode: "school", ScopeSchoolIDs: []string{"invalid", f.school, "{" + foreignSchool + "}"}},
+	} {
+		got, err := store.ListArbitrationTasks(t.Context(), f.tenant, filter)
+		if err != nil || len(got) != 2 || got[0].ID != high || got[1].ID != low {
+			t.Fatalf("%s scope returned wrong tasks: %#v, %v", filter.ScopeMode, got, err)
+		}
+	}
+	for _, filter := range []ArbitrationFilter{
+		{ScopeMode: "class", ScopeExamIDs: []string{"invalid"}},
+		{ScopeMode: "school"},
+		{ScopeMode: "assigned", ScopeActorID: "invalid", ScopeTaskIDs: []string{"invalid"}},
+	} {
+		if got, err := store.ListArbitrationTasks(t.Context(), f.tenant, filter); err != nil || len(got) != 0 {
+			t.Fatalf("empty %s scope exposed tasks: %#v, %v", filter.ScopeMode, got, err)
+		}
+	}
 	allowed, err := store.ListArbitrationTasks(t.Context(), f.tenant, ArbitrationFilter{
 		ScopeMode: "assigned", ScopeActorID: strings.ToUpper(workerID), ScopeTaskIDs: []string{foreignAssigned, "invalid"},
 	})

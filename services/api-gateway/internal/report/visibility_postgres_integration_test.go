@@ -109,8 +109,11 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 	}
 	exec(string(finalSequence))
 	// 发布引用实际的人工分。后来发布没有该人工分引用时，不继承同一答题片段上的旧采纳记录。
-	suggestion, human, task := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	exec(`INSERT INTO ai_grade VALUES($1,$2,$3,4,'succeeded','llm_subjective',false,'teacher_suggestion',clock_timestamp()-interval '2 seconds',NULL)`, tenant, suggestion, segment)
+	const suggestion = "ab000000-0000-4000-8000-000000000001"
+	human, task, otherSuggestion := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	const insertSuggestion = `INSERT INTO ai_grade VALUES($1,$2,$3,4,'succeeded','llm_subjective',false,'teacher_suggestion',clock_timestamp()-interval '2 seconds',NULL)`
+	exec(insertSuggestion, tenant, suggestion, segment)
+	exec(insertSuggestion, tenant, otherSuggestion, uuid.NewString())
 	exec(`INSERT INTO human_grade VALUES($1,$2,$3,4,$4,clock_timestamp()-interval '1 second',NULL)`, tenant, human, task, segment)
 	exec(`INSERT INTO question_grade VALUES($1,$2,$3,'human',jsonb_build_object('human_grade_id',$4::text,'ai_adoption',jsonb_build_object('ai_grade_id',$5::text,'accepted',true)),1,NULL)`, tenant, segment, task, human, suggestion)
 	for i, release := range []string{first, second} {
@@ -125,6 +128,30 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 		exec(`INSERT INTO score_release_question VALUES($1,$2,$3,$4,$5,'Q1',$6,$7,5,'single_review',$8,'{"feedback":"published feedback"}')`, tenant, uuid.NewString(), release, submission, question, final, 4-i, source)
 	}
 	store := NewPostgresStore(db)
+	t.Run("invalid or unrelated suggestion references leave adoption unknown", func(t *testing.T) {
+		// 只替换证据里的引用，保留本答题区可见的建议。缺少有效关联时，建议仍计数，采纳率没有样本。
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, ref := range []string{"", "not-a-uuid", strings.ToUpper(suggestion), "{" + suggestion + "}", otherSuggestion} {
+			if _, err := tx.ExecContext(ctx, `UPDATE question_grade
+SET evidence=jsonb_set(evidence,'{ai_adoption,ai_grade_id}',to_jsonb($1::text))
+WHERE tenant_id=$2::uuid AND review_task_id=$3::uuid`, ref, tenant, task); err != nil {
+				t.Fatal(err)
+			}
+			data, err := store.loadDataset(ctx, tx, tenant, exam)
+			if err != nil || len(data.Grades) != 1 || data.Grades[0].AIAdopted != nil {
+				t.Fatalf("suggestion reference %q: grades=%+v err=%v", ref, data.Grades, err)
+			}
+			var quality GradingQualityReport
+			countGradeQuality(&quality, data.Grades)
+			if quality.AIGradeCount != 1 || quality.AIAdoptionRate != (Metric{Reason: "no_ai_adoption_evidence"}) {
+				t.Fatalf("suggestion reference %q: quality=%+v", ref, quality)
+			}
+		}
+	})
 	// 写入未提交的发布指针来验证接口确实使用同一事务。该连接池只有一个连接。
 	t.Run("capture uses enqueue transaction", func(t *testing.T) {
 		tx, err := db.BeginTx(ctx, nil)

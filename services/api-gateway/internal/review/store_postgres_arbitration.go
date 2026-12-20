@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"edugrade-enterprise/services/api-gateway/internal/db"
@@ -103,16 +102,16 @@ WHERE arbitration_task.tenant_id = $1 AND arbitration_task.deleted_at IS NULL
   `+cursorPredicate+`
   AND (
     $8 IN ('platform', 'tenant')
-    OR ($8 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = arbitration_task.tenant_id AND e.id = arbitration_task.exam_id AND e.school_id = ANY(string_to_array(NULLIF($9, ''), ',')::uuid[])))
-    OR ($8 = 'class' AND exam_id = ANY(string_to_array(NULLIF($10, ''), ',')::uuid[]))
-    OR ($8 = 'assigned' AND (assigned_to = $11::uuid OR ($13 AND assigned_to IS NULL) OR id = ANY(string_to_array(NULLIF($12, ''), ',')::uuid[])))
+    OR ($8 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = arbitration_task.tenant_id AND e.id = arbitration_task.exam_id AND e.school_id = ANY($9::uuid[])))
+    OR ($8 = 'class' AND exam_id = ANY($10::uuid[]))
+    OR ($8 = 'assigned' AND (assigned_to = $11::uuid OR ($13 AND assigned_to IS NULL) OR id = ANY($12::uuid[])))
   )
 `+orderBy+`
 LIMIT NULLIF($7, 0)
 `, tenantID, filter.Status, assignee, exam,
 		filter.CursorCreatedAt, cursor, filter.Limit,
-		scopeMode, strings.Join(db.CanonicalUUIDFilters(filter.ScopeSchoolIDs), ","), strings.Join(db.CanonicalUUIDFilters(filter.ScopeExamIDs), ","),
-		scopeActor, strings.Join(db.CanonicalUUIDFilters(filter.ScopeTaskIDs), ","), matchUnassigned)
+		scopeMode, db.CanonicalUUIDFilters(filter.ScopeSchoolIDs), db.CanonicalUUIDFilters(filter.ScopeExamIDs),
+		scopeActor, db.CanonicalUUIDFilters(filter.ScopeTaskIDs), matchUnassigned)
 	if err != nil {
 		return nil, err
 	}

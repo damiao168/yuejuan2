@@ -20,8 +20,7 @@ func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("dedicated PostgreSQL required")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	runtimeDB := panelRoleRLSPostgresDB(t, db, dsn)
 	// 两个连接让并发请求经过真实租户隔离，也让数据库能够竞争同一批次的唯一键。

@@ -18,8 +18,7 @@ func TestCaptureCollectionCompletionWithPostgresTestDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")

@@ -15,8 +15,7 @@ func TestStory060ProvisioningWithPostgresIsScopedAndIdempotent(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-060 provisioning PostgreSQL regression test")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 
 	store := auth.NewPostgresStore(db)
 	assertStory060SchoolAdminProvision(t, t.Context(), db, store)

@@ -235,7 +235,7 @@ func (s *PostgresStore) ListGrades(ctx context.Context, tenantID string, segment
 	}
 	// 旧图像建议的教师依据从其运行时冻结上下文读取；不取当前可编辑量规，也不回写历史模型结果。
 	// 先选定本页记录，再补齐冻结依据，避免给本页以外的建议读取模型运行内容。
-	// 运行先按租户和 UUID 查找，再用历史文本版本核对来源，旧版本值可能没有 UUID 格式。
+	// 旧版本值可能是任意文本。仅接受当时写入的规范 UUID，避免其他写法误取运行时的冻结依据。
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, answer_segment_id::text, question_id::text, question_no, question_type,
   answer_version, grader_type, rule_version, suggested_score::float8, max_score::float8, confidence::float8,
@@ -248,7 +248,10 @@ SELECT id::text, tenant_id::text, answer_segment_id::text, question_id::text, qu
       'model_version',ai_grade.model_version)
     FROM subjective_grading_run r
     WHERE r.tenant_id=ai_grade.tenant_id AND r.id=ai_grade.subjective_grading_run_id
-      AND r.input_version_id::text=ai_grade.answer_version AND r.deleted_at IS NULL
+      AND r.input_version_id=CASE
+        WHEN ai_grade.answer_version COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN ai_grade.answer_version::uuid
+      END AND r.deleted_at IS NULL
   ),'{}'::jsonb) ELSE raw_output END,
   created_by::text, created_at
 FROM (

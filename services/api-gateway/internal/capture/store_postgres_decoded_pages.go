@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -121,6 +122,18 @@ VALUES ($1,$2::uuid,$3,'pages_uploaded',$4,$4,'unchecked','[]',$5::uuid) RETURNI
 func (s *PostgresStore) applyDecodedPagesTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope, pages []DecodedPageInput) (decodedFileIdentity, map[string]bool, error) {
 	identity := decodedFileIdentity{verifiedPageNumbers: map[int]bool{}}
 	conflictBatchIDs := map[string]bool{}
+	// 只有整份文件都没有条码时，连续源页码才可直接用作新答卷页码。
+	// 混合文件仍按原顺序锁纸张并落页，让后页能发现前页的占号和重复扫描。
+	if !slices.ContainsFunc(pages, func(p DecodedPageInput) bool { return len(p.Barcodes) > 0 }) {
+		// 旧客户端可能超过直传上限。分批构造写入参数，全部批次仍共用文件事务。
+		for chunk := range slices.Chunk(pages, decodeUploadMaxPages) {
+			if err := insertUnmarkedPagesTx(ctx, tx, scope, chunk); err != nil {
+				return decodedFileIdentity{}, nil, err
+			}
+		}
+		// 无受控纸张身份时无需标记混入的未验证页，也无需跨批保留页 ID。
+		return identity, conflictBatchIDs, nil
+	}
 	for i, page := range pages {
 		result, err := s.applyDecodedPageTx(ctx, tx, scope, page, scope.sequenceBase+i+1)
 		if err != nil {
@@ -221,8 +234,8 @@ func decodedBarcodeStatus(barcode barcodeEvaluation) string {
 	return "none"
 }
 
-func insertDecodedCapturePageTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope, p DecodedPageInput, result decodedCapturePageResult) (string, error) {
-	tenantID, submissionID, item, barcode := scope.tenantID, scope.submissionID, scope.file, result.barcode
+func decodedPageMetadata(item File, p DecodedPageInput, result decodedCapturePageResult) (string, map[string]any) {
+	barcode := result.barcode
 	duplicate := result.duplicate
 	identityFields := map[string]any{
 		"decoder": "page-processing", "width": p.Width, "height": p.Height,
@@ -232,19 +245,25 @@ func insertDecodedCapturePageTx(ctx context.Context, tx *sql.Tx, scope decodedFi
 		identityFields["barcode_conflict_code"] = "sheet_page_duplicate"
 		identityFields["barcode_conflict_page_id"] = duplicate.PageID
 	}
-	identity, _ := json.Marshal(identityFields)
-	candidates, _ := json.Marshal(barcode.Candidates)
 	pageStatus := "quality_checking"
 	if item.UploadGroupID != "" {
 		pageStatus = "decoded"
 		identityFields["grouping_status"] = "waiting_files"
 		identityFields["expected_pages"] = item.PagesPerStudent
 		identityFields["upload_group_id"] = item.UploadGroupID
-		identity, _ = json.Marshal(identityFields)
 	}
 	if duplicate.PageID != "" {
 		pageStatus = "needs_review"
 	}
+	return pageStatus, identityFields
+}
+
+func insertDecodedCapturePageTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope, p DecodedPageInput, result decodedCapturePageResult) (string, error) {
+	tenantID, submissionID, item, barcode := scope.tenantID, scope.submissionID, scope.file, result.barcode
+	duplicate := result.duplicate
+	pageStatus, fields := decodedPageMetadata(item, p, result)
+	identity, _ := json.Marshal(fields)
+	candidates, _ := json.Marshal(barcode.Candidates)
 	var capturePageID string
 	err := tx.QueryRowContext(ctx, `INSERT INTO capture_page (
 tenant_id,capture_batch_id,capture_file_id,source_index,submission_id,submission_page_id,
@@ -264,26 +283,8 @@ RETURNING id::text`, tenantID, item.CaptureBatchID, item.ID, p.SourceIndex, subm
 }
 
 func queueDecodedPageQualityTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope, p DecodedPageInput, submissionPageID, capturePageID string) error {
-	tenantID, submissionID, item := scope.tenantID, scope.submissionID, scope.file
-	var qualityRunID string
-	err := tx.QueryRowContext(ctx, `INSERT INTO submission_page_quality_run (
-tenant_id,submission_id,submission_page_id,source_file_asset_id,source_sha256,processing_status,
-profile_name,profile_version,profile_config_hash,metric_schema_version,report_schema_version)
-VALUES ($1,$2::uuid,$3::uuid,$4::uuid,$5,'pending','opencv-default','v2','sha256:opencv-default-v2-local-focus-hard-gates','image-quality-metrics-v2','image-quality-report-v2') RETURNING id::text`, tenantID, submissionID, submissionPageID, p.FileAssetID, p.SHA256).Scan(&qualityRunID)
-	if err != nil {
-		return err
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"run_id": qualityRunID, "submission_id": submissionID, "submission_page_id": submissionPageID,
-		"capture_page_id": capturePageID, "page_no": p.SourceIndex, "source_file_asset_id": p.FileAssetID,
-		"source_sha256": p.SHA256, "download_url": "/api/v1/files/" + p.FileAssetID + "/download",
-		"profile_name": "opencv-default", "profile_version": "v2", "profile_config_hash": "sha256:opencv-default-v2-local-focus-hard-gates",
-		"metric_schema_version": "image-quality-metrics-v2", "report_schema_version": "image-quality-report-v2",
-	})
-	key := "capture-quality:" + capturePageID + ":" + p.SHA256
-	_, err = tx.ExecContext(ctx, `INSERT INTO agent_worker_task (tenant_id,task_type,queue_name,source_type,source_id,priority,payload,payload_schema_version,idempotency_key,dedupe_key,max_attempts,retry_backoff_seconds,created_by)
-VALUES ($1,'image_quality','image-quality','image_quality_run',$2::uuid,70,$3,'image-quality.v1',$4,$4,3,30,$5::uuid)`, tenantID, qualityRunID, payload, key, item.UploadedBy)
-	return err
+	task := decodedQualityPayload(scope.submissionID, p, submissionPageID, capturePageID)
+	return queueDecodedQualityTasksTx(ctx, tx, scope, []map[string]any{task})
 }
 
 func validBarcodeObservations(items []BarcodeObservation, width, height int) bool {

@@ -1,7 +1,4 @@
 {
-  "evidence/store_postgres.go": {
-    "id :: text @0b8b77e1e0a6a28c": 1
-  },
   "grading/omr_calibration_evidence.go": {
     "o . id :: text @ab5ed0e1a8ed09ef": 1
   },
@@ -11,13 +8,11 @@
     "item . question_id :: text @cff7b268500d2949": 1
   },
   "grading/store_postgres.go": {
-    "r . input_version_id :: text @44edc725c6838890": 1,
     "iv . id :: text @fd691511839c5cdf": 2,
     "snapshot . id :: text @fd691511839c5cdf": 1
   },
   "report/store_postgres.go": {
-    "suggestion . id :: text @e3b0662a15c58501": 1,
-    "hg . id :: text @e3b0662a15c58501": 1
+    "hg . id :: text @6f29b7aa541b50d1": 1
   },
   "review/store_postgres_arbitration.go": {
     "id :: text @57b34fdd66a3982d": 1

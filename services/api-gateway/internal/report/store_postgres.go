@@ -290,6 +290,7 @@ ORDER BY sg.anonymous_code`
 	}
 	// 题分和反馈来自绑定的发布快照，学生仍受该快照的 show_feedback 控制。
 	// 来源终评软删除后，报告继续展示快照。依赖来源答题区的附加数据只在终评仍可用时查询。
+	// 采纳证据只把规范小写的建议 ID 转为 UUID 去查主键。历史坏值或其他写法仍视为缺少证据，不计入采纳率。
 	gradeQuery := `
 SELECT released_question.submission_id::text, COALESCE(item.student_id::text, ''), COALESCE(st.class_id::text, ''),
   COALESCE(sc.name, ''), released_question.question_id::text, released_question.question_no, q.question_type, COALESCE(fg.answer_segment_id::text, ''),
@@ -332,7 +333,9 @@ LEFT JOIN LATERAL (
   SELECT (fact.evidence->'ai_adoption'->'accepted') = 'true'::jsonb AS accepted
   FROM question_grade fact
   JOIN ai_grade suggestion ON suggestion.tenant_id = fact.tenant_id AND suggestion.answer_segment_id = fact.answer_segment_id
-    AND suggestion.id::text = fact.evidence->'ai_adoption'->>'ai_grade_id'
+    AND suggestion.id = CASE
+      WHEN (fact.evidence->'ai_adoption'->>'ai_grade_id') COLLATE "C" ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      THEN (fact.evidence->'ai_adoption'->>'ai_grade_id')::uuid END
     AND suggestion.deleted_at IS NULL AND suggestion.status = 'succeeded'
     AND suggestion.grader_type = 'llm_subjective' AND NOT suggestion.mock
     AND suggestion.delivery_mode IN ('teacher_review','teacher_suggestion') AND suggestion.created_at <= hg.created_at

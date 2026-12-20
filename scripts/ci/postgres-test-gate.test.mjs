@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, normalizePostgresTestDsn, postgresFixtureDsn, postgresTemplatePlan, postgresTestScope, requiredPostgresTests, requiredRedisTests } from "./postgres-test-gate.mjs";
+import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, focusedTemplateTests, normalizePostgresTestDsn, postgresFixtureDsn, postgresTemplatePlan, postgresTestScope, requiredPostgresTests, requiredRedisTests } from "./postgres-test-gate.mjs";
 
 test("real repository keeps required PostgreSQL tests discoverable in critical modules and tools", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -78,9 +78,28 @@ test("isolated workflows share the frozen template without raising mixed-scope c
     "TestCoreWorkflowE2EWithPostgresTestDatabase",
     "TestExamArchiveCommandsE2EWithPostgresTestDatabase",
     "TestPostgresEvidenceHistoryUsesFrozenGroupedMember",
+    "TestPostgresAsyncAuditExportThroughAuthenticatedRoutes",
+    "TestPostgresAsyncPrintPackageFollowsLiveLedger",
+    "TestScoringCommandRecoveryWithPostgresTestDatabase",
+    "TestSubjectiveCommandRecoveryWithPostgresTestDatabase",
+    "TestStory060RosterReconciliationAndAbsenceE2EWithPostgresTestDatabase",
+    "TestExamRosterFreezeBlocksUpdateAndDirectMutationE2EWithPostgresTestDatabase",
+    "TestStory060FiveHundredStudentRosterScaleE2EWithPostgresTestDatabase",
+    "TestCaptureCollectionCompletionWithPostgresTestDatabase",
+    "TestPostgresCapturePagesCursorKeepsVisibleRowsAndScope",
+    "TestPostgresScanProgressAndBoundedBatchSubmissions",
+    "TestStory060CaptureRecoveryE2EWithPostgresTestDatabase",
+    "TestStory060StudentSheetIdentityE2EWithPostgresTestDatabase",
+    "TestStory060MultiPageInsertionMissingPageAndPrintPackageE2EWithPostgresTestDatabase",
+    "TestStory060ProvisioningWithPostgresIsScopedAndIdempotent",
   ];
   const rollback = "TestPostgresE2EMigrationRollsBackFailedFileAndLedger";
   const serverScope = (...tests) => postgresTestScope(["./internal/server", `--tests=${tests.join(",")}`], expected, declared);
+  const isolatedRoleTest = "TestActivityEventTenantRLSWithPostgresTestDatabase";
+  const mixed = serverScope(workflows[3], isolatedRoleTest, rollback);
+  assert.deepEqual(focusedTemplateTests(mixed.tests), [workflows[3]]);
+  assert.deepEqual(postgresTemplatePlan(mixed), { freeze: true, parallelArgs: [] });
+  assert.deepEqual(focusedTemplateTests(workflows), workflows);
   const questionBankScope = serverScope(...questionBank);
   assert.equal(questionBankScope.expected.size, questionBank.length);
   assert.deepEqual(postgresTemplatePlan(questionBankScope), { freeze: true, parallelArgs: ["-parallel=4"] });

@@ -32,8 +32,7 @@ func TestPostgresAsyncAuditExportThroughAuthenticatedRoutes(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for asynchronous audit export verification")
 	}
-	database := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, database)
+	database := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, database, []string{"tenant_admin", "auditor"})
 	actorID := e2eLookupUserID(t, database, "demo", "tenant_admin")
 	objects, bucket := e2ePrivateExportObjectStorage(t)

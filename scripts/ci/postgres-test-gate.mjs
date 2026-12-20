@@ -6,7 +6,7 @@ export const moduleName = "edugrade-enterprise/services/api-gateway";
 const databaseCommandPackages = ["cmd/db-migrate", "cmd/reliability-repair"];
 
 const serverTestPrefix = `${moduleName}/internal/server.`;
-// 只登记业务写入限于随机克隆库、且不需要观察中途迁移状态的用例。
+// 这是点名复测允许启用模板并行的名单。全包执行时，由各用例显式调用已迁移数据库夹具。
 const frozenServerTests = new Set([
   "TestE2EPostgresQuestionBank",
   "TestE2EPostgresQuestionBankFrozenImport",
@@ -16,6 +16,21 @@ const frozenServerTests = new Set([
   "TestCoreWorkflowE2EWithPostgresTestDatabase",
   "TestExamArchiveCommandsE2EWithPostgresTestDatabase",
   "TestPostgresEvidenceHistoryUsesFrozenGroupedMember",
+  // 仅在各自随机库写入。导出使用独立存储桶，受限运行角色按用例创建和清理。
+  "TestPostgresAsyncAuditExportThroughAuthenticatedRoutes",
+  "TestPostgresAsyncPrintPackageFollowsLiveLedger",
+  "TestScoringCommandRecoveryWithPostgresTestDatabase",
+  "TestSubjectiveCommandRecoveryWithPostgresTestDatabase",
+  "TestStory060RosterReconciliationAndAbsenceE2EWithPostgresTestDatabase",
+  "TestExamRosterFreezeBlocksUpdateAndDirectMutationE2EWithPostgresTestDatabase",
+  "TestStory060FiveHundredStudentRosterScaleE2EWithPostgresTestDatabase",
+  "TestCaptureCollectionCompletionWithPostgresTestDatabase",
+  "TestPostgresCapturePagesCursorKeepsVisibleRowsAndScope",
+  "TestPostgresScanProgressAndBoundedBatchSubmissions",
+  "TestStory060CaptureRecoveryE2EWithPostgresTestDatabase",
+  "TestStory060StudentSheetIdentityE2EWithPostgresTestDatabase",
+  "TestStory060MultiPageInsertionMissingPageAndPrintPackageE2EWithPostgresTestDatabase",
+  "TestStory060ProvisioningWithPostgresIsScopedAndIdempotent",
 ]);
 
 function usesFrozenTemplate(key) {
@@ -24,11 +39,16 @@ function usesFrozenTemplate(key) {
   return name.startsWith("TestStory056") || frozenServerTests.has(name);
 }
 
+// 混合复测时，未列入名单的用例不能因为同批其他测试启用了模板而改变自己的运行方式。
+export function focusedTemplateTests(tests) {
+  return tests.filter(name => usesFrozenTemplate(`${serverTestPrefix}${name}`));
+}
+
 export function postgresTemplatePlan({ packages, tests, expected }) {
   const freeze = [...expected].some(usesFrozenTemplate);
   // 只有显式选定的模板用例可提高到四并发。混合范围保留原 Go 并发设置及包间串行。
   const fourWorkers = freeze && packages.length === 1 && packages[0] === "./internal/server"
-    && tests.length > 0 && tests.every(name => usesFrozenTemplate(`${serverTestPrefix}${name}`));
+    && tests.length > 0 && focusedTemplateTests(tests).length === tests.length;
   return { freeze, parallelArgs: fourWorkers ? ["-parallel=4"] : [] };
 }
 

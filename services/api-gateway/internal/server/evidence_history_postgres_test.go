@@ -117,8 +117,12 @@ VALUES($1,$2,$3,$4,$5,$6,$6,'grading_group',$7::jsonb,repeat('d',64))`,
 	bookmarkExec(t, db, `INSERT INTO subjective_grading_run(id,tenant_id,answer_segment_id,question_id,answer_version,rubric_version,model_version,prompt_version,request_id,status,exam_question_snapshot_id,input_version_id,input_mode,input_protocol,image_context_json)
 VALUES($1,$2,$3,$4,$5::uuid::text,'frozen-v1','frozen-model',$6,$7,'succeeded',$8,$5::uuid,'image','grading-image-v3',$9::jsonb)`,
 		runID, fixture.tenant, fixture.segment, question, input, subjective.ImageComparisonPromptVersion, request, snapshot, encode(frozen))
-	bookmarkExec(t, db, `INSERT INTO answer_segment_answer(tenant_id,answer_segment_id,answer_text,source,recorded_by)
-VALUES($1,$2,'后来重新识别的文字','ocr_text',$3)`, fixture.tenant, fixture.segment, fixture.grader)
+	// 图像协议仍展示最新 OCR，文本 v1 必须读取较早的原稿。固定带字母的编号也能稳定测试大写变体。
+	const answerID = "abcdef00-0000-4000-8000-000000000001"
+	const originalText = "文本回答给出了完整推导"
+	bookmarkExec(t, db, `INSERT INTO answer_segment_answer(id,tenant_id,answer_segment_id,answer_text,source,recorded_by,confidence,created_at)
+VALUES($1,$2,$3,$4,'ocr_text',$5,.90,now()-interval '1 minute'),
+      ($6,$2,$3,'后来重新识别的文字','ocr_text',$5,.95,now())`, answerID, fixture.tenant, fixture.segment, originalText, fixture.grader, uuid.NewString())
 
 	judgments := []subjective.ImageCriterionJudgment{{CriterionID: "p1", Status: "supported", Reason: "引用原图", EvidenceIDs: []string{"step"}}}
 	raw := map[string]any{"schema_version": subjective.ImageProtocolVersion, "input_version_id": input,
@@ -140,7 +144,8 @@ VALUES($1,$2,$3,$4,'Q1','short_answer',$5,'llm_subjective','fixture',5,5,.95,$6:
 		t.Fatal(err)
 	}
 	job, err := store.CreateJob(ctx, fixture.tenant, fixture.grader, gradeID, evidence.NewEngine().Verify(proof))
-	if err != nil || !job.Result.Passed || !job.NeedsHumanReview || proof.AnswerText != "后来重新识别的文字" {
+	if err != nil || !job.Result.Passed || !job.NeedsHumanReview || proof.AnswerText != "后来重新识别的文字" ||
+		proof.OCRConfidence == nil || *proof.OCRConfidence != .95 {
 		t.Fatalf("historical evidence must anchor to the frozen group member: job=%+v err=%v", job, err)
 	}
 	if _, err := store.LoadContext(ctx, uuid.NewString(), gradeID); !errors.Is(err, evidence.ErrNotFound) {
@@ -151,12 +156,10 @@ VALUES($1,$2,$3,$4,'Q1','short_answer',$5,'llm_subjective','fixture',5,5,.95,$6:
 	}
 
 	t.Run("text reads its original answer and rubric", func(t *testing.T) {
-		answerID, textRun, textGrade := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		previousVersion, otherVersion := uuid.NewString(), uuid.NewString()
-		const originalText = "文本回答给出了完整推导"
-		const textRequest = "bound-text-history"
-		bookmarkExec(t, db, `INSERT INTO answer_segment_answer(id,tenant_id,answer_segment_id,answer_text,source,recorded_by,created_at)
-VALUES($1,$2,$3,$4,'ocr_text',$5,now()-interval '1 minute')`, answerID, fixture.tenant, fixture.segment, originalText, fixture.grader)
+		otherAnswerID := uuid.NewString()
+		bookmarkExec(t, db, `INSERT INTO answer_segment_answer(id,tenant_id,answer_segment_id,answer_text,source,recorded_by)
+VALUES($1,$2,$3,$4,'ocr_text',$5)`, otherAnswerID, fixture.tenant, anchor, originalText, fixture.grader)
 		for _, version := range []struct{ id, name, code string }{
 			{previousVersion, "text-v1", "original-point"}, {otherVersion, "text-v2", "another-point"},
 		} {
@@ -166,31 +169,58 @@ VALUES($1,$2,$3,$4,'approved',repeat('e',64),$5)`, version.id, fixture.tenant, q
 VALUES($1,$2,$3,'approved',5,$4::jsonb,$5)`, fixture.tenant, question, version.id,
 				encode([]paper.RubricPoint{{ID: version.code, Score: 5}}), fixture.grader)
 		}
-		bookmarkExec(t, db, `INSERT INTO subjective_grading_run(id,tenant_id,answer_segment_id,question_id,answer_version,rubric_version,model_version,prompt_version,request_id,status,exam_question_snapshot_id)
-VALUES($1,$2,$3,$4,$5,'text-v1','text-model','text-prompt',$6,'succeeded',$7)`, textRun, fixture.tenant, fixture.segment, question, answerID, textRequest, snapshot)
-		bookmarkExec(t, db, `INSERT INTO ai_grade(id,tenant_id,answer_segment_id,question_id,question_no,question_type,answer_version,grader_type,rule_version,
+		// 运行和成绩保存相同的版本号，排除运行不一致导致的拒绝，单独验证原稿能否绑定。
+		seedTextGrade := func(t *testing.T, version string) string {
+			t.Helper()
+			textRun, textGrade, textRequest := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			bookmarkExec(t, db, `INSERT INTO subjective_grading_run(id,tenant_id,answer_segment_id,question_id,answer_version,rubric_version,model_version,prompt_version,request_id,status,exam_question_snapshot_id)
+VALUES($1,$2,$3,$4,$5,'text-v1','text-model','text-prompt',$6,'succeeded',$7)`, textRun, fixture.tenant, fixture.segment, question, version, textRequest, snapshot)
+			bookmarkExec(t, db, `INSERT INTO ai_grade(id,tenant_id,answer_segment_id,question_id,question_no,question_type,answer_version,grader_type,rule_version,
 suggested_score,max_score,confidence,matched_points,evidence,needs_human_review,raw_output,created_by,exam_question_snapshot_id,subjective_grading_run_id,
 rubric_version,model_version,prompt_version,adapter_request_id)
 VALUES($1,$2,$3,$4,'Q1','short_answer',$5,'llm_subjective','fixture',5,5,.95,$6::jsonb,$7::jsonb,true,'{"schema_version":"grading-agent-v1"}',$8,$9,$10,
-'text-v1','text-model','text-prompt',$11)`, textGrade, fixture.tenant, fixture.segment, question, answerID,
-			encode([]grading.PointResult{{Code: "original-point", Score: 5, EvidenceIDs: []string{"quote-1"}}}),
-			encode([]grading.Evidence{{Type: "text", Location: "answer_text", EvidenceID: "quote-1", RubricPointID: "original-point", AnswerText: "完整推导"}}),
-			fixture.grader, snapshot, textRun, textRequest)
+'text-v1','text-model','text-prompt',$11)`, textGrade, fixture.tenant, fixture.segment, question, version,
+				encode([]grading.PointResult{{Code: "original-point", Score: 5, EvidenceIDs: []string{"quote-1"}}}),
+				encode([]grading.Evidence{{Type: "text", Location: "answer_text", EvidenceID: "quote-1", RubricPointID: "original-point", AnswerText: "完整推导"}}),
+				fixture.grader, snapshot, textRun, textRequest)
+			return textGrade
+		}
+		textGrade := seedTextGrade(t, answerID)
 		proof, err := store.LoadContext(ctx, fixture.tenant, textGrade)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result := evidence.NewEngine().Verify(proof); !result.Passed || proof.AnswerText != originalText || proof.Rubric.Version != "text-v1" {
+		if result := evidence.NewEngine().Verify(proof); !result.Passed || proof.AnswerText != originalText ||
+			proof.OCRConfidence == nil || *proof.OCRConfidence != .90 || proof.Rubric.Version != "text-v1" {
 			t.Fatalf("new OCR or rubric replaced the original text source: %+v", result)
 		}
-		bookmarkExec(t, db, `UPDATE answer_segment_answer SET deleted_at=now() WHERE id=$1`, answerID)
-		proof, err = store.LoadContext(ctx, fixture.tenant, textGrade)
-		if err != nil {
-			t.Fatal(err)
+		assertUnavailable := func(t *testing.T, grade string) {
+			t.Helper()
+			proof, err := store.LoadContext(ctx, fixture.tenant, grade)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := evidence.NewEngine().Verify(proof)
+			if proof.AnswerText != "" || proof.OCRConfidence != nil || result.Passed || !result.NeedsHumanReview ||
+				len(result.Failed) != 1 || result.Failed[0].Code != "text_evidence_source_unavailable" {
+				t.Fatalf("unavailable original must leave the answer empty and require review: answer=%q result=%+v", proof.AnswerText, result)
+			}
 		}
-		result := evidence.NewEngine().Verify(proof)
-		if result.Passed || !result.NeedsHumanReview || len(result.Failed) != 1 || result.Failed[0].Code != "text_evidence_source_unavailable" {
-			t.Fatalf("removed OCR source must not fall back to current text: %+v", result)
+		for _, tc := range []struct{ name, version string }{
+			{"malformed version", "legacy-text-v1"},
+			{"empty version", ""},
+			{"uppercase UUID", strings.ToUpper(answerID)},
+			{"compact UUID", strings.ReplaceAll(answerID, "-", "")},
+			{"braced UUID", "{" + answerID + "}"},
+			{"same text on another segment", otherAnswerID},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertUnavailable(t, seedTextGrade(t, tc.version))
+			})
 		}
+		t.Run("deleted original never falls back to latest OCR", func(t *testing.T) {
+			bookmarkExec(t, db, `UPDATE answer_segment_answer SET deleted_at=now() WHERE id=$1`, answerID)
+			assertUnavailable(t, textGrade)
+		})
 	})
 }

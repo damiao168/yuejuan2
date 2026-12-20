@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,8 @@ func TestPostgresGradeHistorySelectsPlanRunGradeAndFrozenSnapshot(t *testing.T) 
 	tenant, otherTenant, exam, otherExam := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	actor, question, submission, page := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	segment, otherSegment, otherQuestion := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	input, sharedInput, wrongInput := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	const input = "abcde123-0000-4000-8000-000000000001"
+	sharedInput, wrongInput := uuid.NewString(), uuid.NewString()
 	oldSnapshot, currentSnapshot := uuid.NewString(), uuid.NewString()
 	stamp := time.Date(2026, 11, 26, 8, 30, 0, 123000, time.UTC)
 	exec(`INSERT INTO submission(id,tenant_id,exam_id,candidate_no,source_type,status,collected_by)
@@ -134,5 +136,21 @@ FROM `
 	current, err := store.GetExamAutomationResults(ctx, tenant, exam)
 	if err != nil || len(current.Items) != 1 || current.Items[0].ScoringRunItemID != currentItem || current.Items[0].AssessmentSnapshotID != currentSnapshot {
 		t.Fatalf("current plan projected incorrect selection: %+v %v", current.Items, err)
+	}
+	// 最新建议没有随结果保存评分依据。版本不匹配时应保留建议本身，但不能从运行补入依据。
+	for _, version := range []string{"legacy", "", strings.ToUpper(input), strings.ReplaceAll(input, "-", ""), "{" + input + "}", wrongInput, input} {
+		exec(`UPDATE ai_grade SET answer_version=$1 WHERE id=$2`, version, newerGrade)
+		first := readGradeHistory(t, handler, tenant, segment, "?limit=1")
+		if len(first.Grades) != 1 || first.Grades[0].ID != newerGrade {
+			t.Fatalf("history lost the latest suggestion for version %q: %+v", version, first)
+		}
+		basis, exists := first.Grades[0].RawOutput["scoring_basis"]
+		if version == input {
+			if frozen, ok := basis.(map[string]any); !ok || frozen["solution_text"] != "冻结解答" {
+				t.Fatalf("canonical version did not recover frozen basis: %v", basis)
+			}
+		} else if exists {
+			t.Fatalf("unrelated version %q acquired frozen basis: %v", version, basis)
+		}
 	}
 }

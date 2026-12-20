@@ -23,8 +23,7 @@ func TestPostgresAsyncPrintPackageFollowsLiveLedger(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for print package acceptance")
 	}
-	database := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, database)
+	database := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, database, []string{"tenant_admin"})
 	objects, bucket := e2ePrivateExportObjectStorage(t)
 	router := e2ePostgresRouterWithBucket(database, objects, bucket)

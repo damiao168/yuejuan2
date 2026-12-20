@@ -12,6 +12,8 @@ import (
 
 // 普通任务与暗样本只在内部合并。授权集合先形成，清单、计数、筛选项都不能看到失权来源。
 // 同校关系来自实时账号与考试，而不是活动任务派生的 AccessScope。
+// 暗样本只保存图片路径。按旧路径全串匹配提取规范 UUID，再按题块主键关联。
+// 路径不符时 substring 返回 NULL，避免畸形历史记录中断清单或通过其他 UUID 写法获得访问权。
 const authorizedBookmarkCTE = `WITH owner_access AS (
  SELECT u.id,u.tenant_id,u.school_id FROM app_user u
  WHERE u.tenant_id=$1::uuid AND u.id=$2::uuid AND u.status='active' AND u.deleted_at IS NULL
@@ -45,7 +47,9 @@ const authorizedBookmarkCTE = `WITH owner_access AS (
  JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id AND e.deleted_at IS NULL AND e.school_id=u.school_id
  JOIN school sch ON sch.tenant_id=e.tenant_id AND sch.id=e.school_id AND sch.status='active' AND sch.deleted_at IS NULL
  JOIN question q ON q.tenant_id=t.tenant_id AND q.id=t.question_id AND q.exam_id=e.id AND q.deleted_at IS NULL
- JOIN answer_segment a ON a.tenant_id=t.tenant_id AND t.source_image_url='/api/v1/answer-segments/'||a.id::text||'/image' AND a.question_id=q.id AND a.deleted_at IS NULL
+ JOIN answer_segment a ON a.tenant_id=t.tenant_id AND a.question_id=q.id AND a.deleted_at IS NULL
+  AND a.id=substring(t.source_image_url COLLATE "C" FROM
+   '^/api/v1/answer-segments/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/image$')::uuid
  JOIN submission sub ON sub.tenant_id=a.tenant_id AND sub.id=a.submission_id AND sub.exam_id=e.id AND sub.deleted_at IS NULL
  LEFT JOIN exam_session es ON es.tenant_id=e.tenant_id AND es.id=e.exam_session_id
  WHERE b.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM review_task peer WHERE peer.tenant_id=t.tenant_id AND peer.id=t.id)

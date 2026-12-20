@@ -282,7 +282,9 @@ func bookmarkIntegrationDB(t *testing.T) (*sql.DB, *sql.DB, auth.User, string) {
 	if err = db.QueryRow(`SELECT t.id::text,u.id::text FROM tenant t JOIN app_user u ON u.tenant_id=t.id WHERE t.code='demo' AND u.username='grader'`).Scan(&user.TenantID, &user.ID); err != nil {
 		t.Fatal(err)
 	}
-	school, exam, question, submission, asset, page, segment, task := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	// 每个用例使用独立数据库。题块编号固定带字母，保证错误大写路径与规范路径必然不同。
+	const segment = "abcdabcd-1234-4321-8321-000000000001"
+	school, exam, question, submission, asset, page, task := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, e := db.Exec(query, args...); e != nil {
