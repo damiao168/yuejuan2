@@ -148,12 +148,16 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
     expect(submit.disabled).toBe(true);
     fireEvent.change(entry, { target: { value: "2023" } });
     expect(await dialog.findByText(/超出当前学段的三年范围/)).toBeTruthy();
+    expect(submit.disabled).toBe(true);
+    expect(mocks.createGrade).not.toHaveBeenCalled();
     fireEvent.change(entry, { target: { value: "2025" } });
     await waitFor(() => expect(dialog.getByLabelText<HTMLInputElement>("显示名称").value).toBe("2025级 · 高二"));
+    // 名称预览在渲染时计算，必填的年级字段由 effect 回填。等下拉框也显示高二后再提交。
+    await dialog.findByTitle("高二");
     expect(submit.disabled).toBe(false);
     expect(dialog.getByLabelText<HTMLInputElement>("当前年级（自动）").disabled).toBe(true);
-    fireEvent.click(submit);
-    await waitFor(() => expect(mocks.createGrade).toHaveBeenCalledWith({ school_id: "school-a", education_stage: "senior", entry_year: 2025, level_no: 11, name: "高二" }));
+    await act(async () => { fireEvent.click(submit); });
+    await waitFor(() => expect(mocks.createGrade).toHaveBeenCalledExactlyOnceWith({ school_id: "school-a", education_stage: "senior", entry_year: 2025, level_no: 11, name: "高二" }));
   });
 
   it("其他管理员抢先创建后刷新校验，保留输入并阻止继续重复提交", async () => {
