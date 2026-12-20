@@ -100,7 +100,7 @@ jobs:
       - run: npm --workspace apps/web-admin run check:bundle -- --out ../../output/build-performance/web-admin.json
       - name: Preserve Web Admin build performance
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web-admin-build-performance
           # 日常构建证据只保留一周，避免重复构建占满制品配额并阻断发布门禁。
@@ -149,7 +149,7 @@ jobs:
       # 失败时保留断言、页面和 trace，避免作业超时后只剩进度日志。
       - name: Preserve mocked browser diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: web-e2e-mocked-evidence
           retention-days: 7
@@ -376,7 +376,7 @@ jobs:
         run: bash scripts/ci/run-postgres-with-minio.sh
       - name: Preserve native MinIO fixture status
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: postgres-native-minio-status
           path: ${{ runner.temp }}/postgres-native-minio.log
@@ -658,7 +658,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
       - name: Upload SBOM evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: edugrade-sboms
           # CI 清单供近期排查；正式发布的镜像清单由 release-images 单独保留和签名。
@@ -732,7 +732,7 @@ jobs:
         run: docker compose -f infra/docker-compose/docker-compose.story060-e2e.yml logs --no-color --tail 300
       - name: Upload real browser evidence
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: real-system-e2e-evidence
           retention-days: 7
