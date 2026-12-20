@@ -2,6 +2,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installQualityWorkflowMocks } from "../fixtures/qualityWorkflowMocks";
 import { installGradingWorkbenchMocks } from "../fixtures/gradingWorkbenchMocks";
 
+test.use({ timezoneId: "America/Los_Angeles" });
+
 for (const initialStatus of ["active", "paused"] as const) {
   test(`盲测 ${initialStatus} 保存暂停状态`, async ({ page }) => {
     const state = await installQualityWorkflowMocks(page, initialStatus);
@@ -73,10 +75,13 @@ test("所有范围字段修改后必须重新预览，第二页阅卷员可分�
   await selectReviewer(page, drawer, "指定回标阅卷员", "第二页", "第二页阅卷员（账号：grader-last）");
   await preview.click();
   await expect(create).toBeEnabled();
+  await expect(drawer.getByText("完成时间（学校时区）", { exact: true })).toBeVisible();
+  await expect(drawer.getByText(/09:00:00 至 .*09:00:00/)).toBeVisible();
   await create.click();
   await expect.poll(() => state.creates).toHaveLength(1);
-  const timeRange = await page.evaluate(() => ({ from: new Date(2026, 8, 1).toISOString(), to: new Date(2026, 8, 15, 23, 59, 59, 999).toISOString() }));
-  expect(state.creates[0]).toMatchObject({ source_incident_id: "incident-2", reassigned_to: "grader-last", selector_hash: "a".repeat(64), selector: { score_band: { min: 80, max: 100 }, grader_id: "grader-0", time_range: timeRange } });
+  // 模拟学校位于上海、操作者浏览器位于洛杉矶。发送和展示的日期都应与学校日期一致。
+  expect(state.creates[0]).toMatchObject({ source_incident_id: "incident-2", reassigned_to: "grader-last", selector_hash: "a".repeat(64), selector: { score_band: { min: 80, max: 100 }, grader_id: "grader-0", school_date_range: { from: "2026-09-01", to: "2026-09-15" } } });
+  expect(state.creates[0].selector.time_range).toBeUndefined();
   expect(state.previewRequests.at(-1)).toMatchObject({ questionID: "question-2", selector: state.creates[0].selector });
 });
 

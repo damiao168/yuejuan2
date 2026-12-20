@@ -5,7 +5,7 @@ import threading
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
-from grading_agent.model import LocalLlamaCppAdapter
+from grading_agent.model import OpenAICompatibleAdapter
 from helpers import ROOT, settings, valid_request
 
 
@@ -17,7 +17,7 @@ def test_system_stub_supplies_a_completed_provider_envelope():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        model = LocalLlamaCppAdapter(settings(
+        model = OpenAICompatibleAdapter(settings(
             model_base_url=f"http://127.0.0.1:{server.server_port}/v1",
             model_api_key="protocol-fixture-key",
         ))

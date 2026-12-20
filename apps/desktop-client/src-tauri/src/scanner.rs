@@ -130,8 +130,11 @@ pub struct ScannerIntegrationStatus {
 }
 
 #[tauri::command]
-pub fn list_scanner_devices() -> Result<Vec<ScannerDevice>, String> {
-    SystemWiaInventoryBridge.inventory()
+pub async fn list_scanner_devices() -> Result<Vec<ScannerDevice>, String> {
+    // 驱动枚举可能等到超时，在阻塞线程上等待，避免拖住窗口的命令处理。
+    tauri::async_runtime::spawn_blocking(|| SystemWiaInventoryBridge.inventory())
+        .await
+        .map_err(|error| format!("cannot complete scanner inventory: {error}"))?
 }
 
 #[tauri::command]
@@ -172,12 +175,19 @@ pub fn delete_scanner_profile(
 }
 
 #[tauri::command]
-pub fn run_scanner_preflight(
+pub async fn run_scanner_preflight(
     app: AppHandle,
     session_id: String,
     request: ScannerPreflightRequest,
 ) -> Result<ScannerPreflightResult, String> {
-    crate::durable_store::with_session(&session_id, || run_scanner_preflight_scoped(app, request))
+    // 预检也会等待驱动枚举。由阻塞线程在实际执行前校验并持有账号租约。
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::durable_store::with_session(&session_id, || {
+            run_scanner_preflight_scoped(app, request)
+        })
+    })
+    .await
+    .map_err(|error| format!("cannot complete scanner preflight: {error}"))?
 }
 
 fn run_scanner_preflight_scoped(

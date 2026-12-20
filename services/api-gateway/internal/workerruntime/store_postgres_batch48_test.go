@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -140,6 +142,46 @@ func TestBatch48RuntimeHeartbeatKeepsTaskQueueProgressAndAtomicFailure(t *testin
 	}
 }
 
+func TestPostgresHeartbeatRejectsInvalidProgressBeforeUpdatingLease(t *testing.T) {
+	dbNow := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{name: "cannot encode", value: math.NaN()},
+		{name: "cannot read back", value: json.Number("1e999")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &batch48RuntimeSQL{steps: []batch48RuntimeStep{
+				{kind: "query", fragment: "FOR UPDATE", args: []driver.Value{"tenant", "task"}, columns: 35, rows: [][]driver.Value{batch48RuntimeTaskRow(StatusLeased, dbNow, dbNow.Add(time.Minute))}},
+				{kind: "query", fragment: "SELECT clock_timestamp()", args: []driver.Value{}, columns: 1, rows: [][]driver.Value{{dbNow}}},
+			}}
+			got, err := NewPostgresStore(batch48RuntimeDB(t, state)).Heartbeat(t.Context(), "tenant", "task", HeartbeatInput{
+				LeaseToken: "lease", WorkerService: "worker", WorkerInstanceID: "instance",
+				Progress: map[string]any{"processed": tc.value},
+			})
+			wantEvents := []string{"begin", "query", "query", "rollback"}
+			if !errors.Is(err, ErrInvalidInput) || !reflect.DeepEqual(got, Task{}) || !reflect.DeepEqual(state.events, wantEvents) {
+				t.Fatalf("invalid progress changed lease: task=%#v events=%#v err=%v", got, state.events, err)
+			}
+		})
+	}
+}
+
+func TestPostgresMetricsDoesNotReturnPartialSnapshotForInvalidHeartbeat(t *testing.T) {
+	state := &batch48RuntimeSQL{steps: []batch48RuntimeStep{
+		{kind: "query", fragment: "FROM depths", args: []driver.Value{"tenant", false}, columns: 11,
+			rows: [][]driver.Value{{"queue", int64(1), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)}}},
+		{kind: "query", fragment: "FROM agent_worker_heartbeat", args: []driver.Value{"tenant", false}, columns: 6,
+			rows: [][]driver.Value{{"tenant", "worker", "instance", "queue", time.Time{}, []byte(`[1]`)}}},
+	}}
+	got, err := NewPostgresStore(batch48RuntimeDB(t, state)).Metrics(t.Context(), "tenant")
+	var decodeErr *json.UnmarshalTypeError
+	if !errors.As(err, &decodeErr) || !reflect.DeepEqual(got, Metrics{}) || state.next != len(state.steps) {
+		t.Fatalf("malformed heartbeat exposed partial metrics: got=%#v steps=%d err=%v", got, state.next, err)
+	}
+}
+
 type workerPollingIdentityCase struct {
 	name, tenant string
 	across       bool
@@ -154,7 +196,7 @@ func assertWorkerPollingDatabaseClock(t *testing.T, scenario workerPollingIdenti
 	} else {
 		tenantScope = nil
 	}
-	queryArgs := []driver.Value{tenantScope, "queue", int64(2), dbNow, scenario.across}
+	queryArgs := []driver.Value{tenantScope, "queue", int64(2), dbNow, scenario.across, RubricDraftTaskType, RubricDraftSourceType}
 	state.steps = append(state.steps,
 		batch48RuntimeStep{kind: "query", fragment: "attempt_count >= max_attempts", args: queryArgs, columns: 3},
 		batch48RuntimeStep{kind: "query", fragment: "attempt_count < max_attempts", args: queryArgs, columns: 3},

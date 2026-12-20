@@ -1,6 +1,7 @@
 package scorerelease
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,7 +15,9 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/binaryresource"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 )
 
@@ -35,6 +38,7 @@ func publicationTestMux(h *Handler) http.Handler {
 
 func requestPublication(h http.Handler, user *auth.User, method, path, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request = request.WithContext(logger.WithRequestID(request.Context(), "req-publication"))
 	if user != nil {
 		request = request.WithContext(auth.WithUser(request.Context(), *user))
 	}
@@ -253,17 +257,18 @@ type publicationImageReader struct {
 
 func (r *publicationImageReader) ReadCropImage(_ context.Context, tenantID, segmentID string) (binaryresource.Resource, error) {
 	r.cropID = tenantID + "/" + segmentID
-	return publicationTestImage("crop"), r.err
+	return publicationTestImage("crop", "answer_segment", segmentID), r.err
 }
 
 func (r *publicationImageReader) ReadPageImage(_ context.Context, tenantID, segmentID string) (binaryresource.Resource, error) {
 	r.pageID = tenantID + "/" + segmentID
-	return publicationTestImage("page"), r.err
+	return publicationTestImage("page", "submission_page", "page-for-"+segmentID), r.err
 }
 
-func publicationTestImage(data string) binaryresource.Resource {
+func publicationTestImage(data, targetType, targetID string) binaryresource.Resource {
 	return binaryresource.Resource{
 		ContentType: "image/png", Size: int64(len(data)), CacheControl: "private, no-store",
+		AuditAction: targetType + ".image_viewed", AuditTargetType: targetType, AuditTargetID: targetID,
 		Open: func(context.Context) (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader(data)), nil
 		},
@@ -285,14 +290,16 @@ func TestPublishedStudentImageRoutesOnlyReadActiveScopedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := NewHandler(service, nil)
+	audit := auth.NewMemoryStore()
+	handler := NewHandler(service, audit)
 	reader := &publicationImageReader{}
 	student := &auth.User{ID: "student-account", TenantID: tenant, Permissions: []string{"student:grade:read"}, DataScope: map[string]any{"student_id": "student-1"}}
 	studentScopeMissing := &auth.User{ID: student.ID, TenantID: tenant, Permissions: student.Permissions}
 	question := releaseTestStudent + "/questions/question-1"
 	cropPath := question + "/answer-image"
 	pagePath := question + "/page-image"
-	mux := publicationTestMux(handler)
+	var logs bytes.Buffer
+	mux := binaryresourcehttp.WithRoutineAccessLog(publicationTestMux(handler), logger.New(&logs, "error"))
 
 	requirePublicationStatus(t, requestPublication(mux, nil, http.MethodGet, question, ""), http.StatusUnauthorized, "unauthenticated")
 	requirePublicationStatus(t, requestPublication(mux, studentScopeMissing, http.MethodGet, cropPath, ""), http.StatusForbidden, "student_score_scope_required")
@@ -306,7 +313,7 @@ func TestPublishedStudentImageRoutesOnlyReadActiveScopedEvidence(t *testing.T) {
 	other := *student
 	other.DataScope = map[string]any{"student_id": "another-student"}
 	requirePublicationStatus(t, requestPublication(mux, &other, http.MethodGet, pagePath, ""), http.StatusNotFound, "score_release_not_found")
-	if reader.cropID != "" || reader.pageID != "" {
+	if reader.cropID != "" || reader.pageID != "" || logs.Len() != 0 || len(audit.Audits()) != 0 {
 		t.Fatalf("rejected request reached the image reader: %+v", reader)
 	}
 
@@ -323,6 +330,11 @@ func TestPublishedStudentImageRoutesOnlyReadActiveScopedEvidence(t *testing.T) {
 	reader.err = segment.ErrEvidenceUnavailable
 	for _, path := range []string{cropPath, pagePath} {
 		requirePublicationStatus(t, requestPublication(mux, student, http.MethodGet, path, ""), http.StatusConflict, "answer_segment_evidence_unavailable")
+	}
+	if strings.Count(logs.String(), `"event":"binary_resource_access"`) != 2 ||
+		!strings.Contains(logs.String(), `"target_id":"frozen-segment"`) ||
+		!strings.Contains(logs.String(), `"target_id":"page-for-frozen-segment"`) || len(audit.Audits()) != 0 {
+		t.Fatalf("published evidence strong audits=%+v, access logs=%q", audit.Audits(), logs.String())
 	}
 }
 
@@ -349,7 +361,7 @@ func (*publicationAnonymousPaperManager) Prepare(context.Context, string, string
 
 func (m *publicationAnonymousPaperManager) ReadAnonymousPage(_ context.Context, tenantID, releaseID, pageID, assetID string) (binaryresource.Resource, error) {
 	m.read = []string{tenantID, releaseID, pageID, assetID}
-	return publicationTestImage("anonymous page"), m.readErr
+	return publicationTestImage("anonymous page", "score_release_anonymous_page", pageID), m.readErr
 }
 
 func (m *publicationAnonymousPaperManager) Revoke(_ context.Context, tenantID, releaseID, actorID string) error {
@@ -362,7 +374,8 @@ func TestSelectedAnonymousPaperRouteUsesOnlyTheAnonymizedAsset(t *testing.T) {
 	manager := &publicationAnonymousPaperManager{}
 	audit := &formalAuditSink{}
 	service := NewService(store).WithHighScorePaper(manager)
-	mux := publicationTestMux(NewHandler(service, audit).WithHighScorePaper(manager))
+	var logs bytes.Buffer
+	mux := binaryresourcehttp.WithRoutineAccessLog(publicationTestMux(NewHandler(service, audit).WithHighScorePaper(manager)), logger.New(&logs, "error"))
 	student := &auth.User{ID: "student-account", TenantID: tenant, Permissions: []string{"student:grade:read"}, DataScope: map[string]any{"student_id": "student-1"}}
 	const paperID = "55d17814-6c50-4a4a-a8fd-d9d85243c252"
 	const releaseID = "current-release"
@@ -391,6 +404,9 @@ func TestSelectedAnonymousPaperRouteUsesOnlyTheAnonymizedAsset(t *testing.T) {
 		strings.Join(store.requested, "/") != tenant+"/"+exam+"/student-1/question-1/"+paperID+"/"+releaseID ||
 		strings.Join(manager.read, "/") != tenant+"/"+releaseID+"/public-page/public-asset" {
 		t.Fatalf("anonymous response fetched the wrong resource: selector=%v asset=%v response=%s", store.requested, manager.read, response.Body.String())
+	}
+	if audit.event.TargetID != "public-page" || audit.event.RequestID != "req-publication" || logs.Len() != 0 {
+		t.Fatalf("anonymous paper strong audit=%+v, access log=%q", audit.event, logs.String())
 	}
 
 	admin := &auth.User{ID: actor, TenantID: tenant}

@@ -3,6 +3,8 @@ package schoolassistant
 import (
 	"context"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
 
 const (
@@ -61,7 +63,15 @@ func (cache *publicWebPageCache) load(ctx context.Context, key [32]byte, fetch p
 		callCtx, cancel := context.WithTimeout(context.Background(), webPageReadTimeout)
 		flight = &publicWebPageFlight{ctx: callCtx, cancel: cancel, done: make(chan struct{}), waiters: 1}
 		cache.flights[key] = flight
-		go cache.fetch(key, flight, fetch)
+		var content WebPageContent
+		var ttl time.Duration
+		safego.Go(callCtx, cache.reportPanic, "school_public_page_fetch", func(ctx context.Context) error {
+			var err error
+			content, ttl, err = cache.fetchLimited(ctx, fetch)
+			return err
+		}, func(err error) {
+			cache.finishFetch(key, flight, content, ttl, err)
+		})
 	}
 	cache.mu.Unlock()
 	defer cache.leave(flight)
@@ -76,8 +86,7 @@ func (cache *publicWebPageCache) load(ctx context.Context, key [32]byte, fetch p
 	}
 }
 
-func (cache *publicWebPageCache) fetch(key [32]byte, flight *publicWebPageFlight, fetch publicWebPageFetch) {
-	content, ttl, err := cache.fetchLimited(flight.ctx, fetch)
+func (cache *publicWebPageCache) finishFetch(key [32]byte, flight *publicWebPageFlight, content WebPageContent, ttl time.Duration, err error) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if flight.ctx.Err() != nil {
@@ -122,7 +131,15 @@ func (cache *publicWebPageCache) fetchLimited(ctx context.Context, fetch publicW
 		cache.fetchSlots.Release(1)
 		cache.mu.Unlock()
 	}()
-	return fetch(callCtx)
+	// 合并读取的异常仍要唤醒全部等待者，释放并发名额，供后续请求重新读取。
+	var content WebPageContent
+	var ttl time.Duration
+	err := safego.Run(callCtx, cache.reportPanic, "school_public_page_fetch", func() error {
+		var err error
+		content, ttl, err = fetch(callCtx)
+		return err
+	})
+	return content, ttl, err
 }
 
 func (cache *publicWebPageCache) leave(flight *publicWebPageFlight) {

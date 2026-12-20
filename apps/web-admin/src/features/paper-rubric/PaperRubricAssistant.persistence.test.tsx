@@ -18,7 +18,7 @@ vi.mock("antd", async (original) => {
   return { ...withFixedTextAreaLayout(await original<typeof import("antd")>()),
     App: { useApp: () => ({ modal: { confirm: mocks.confirm }, message: mocks.message }) } };
 });
-vi.mock("../../components/MathMarkdown", () => ({
+vi.mock("../../components/common/MathMarkdown", () => ({
   MathMarkdown: ({ children }: { children: string }) => <div>{children}</div>
 }));
 

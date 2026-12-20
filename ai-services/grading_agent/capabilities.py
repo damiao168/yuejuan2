@@ -33,6 +33,12 @@ class CapabilityMatrix:
     def profile_id(self):
         return self.payload["profile_id"]
 
+    @property
+    def mode(self):
+        # 配置包含教师建议时报告受治理模式；具体题目的交付权限仍逐项判断。
+        deliveries = {item.get("delivery") for item in self.payload.get("capabilities", [])}
+        return "governed" if "teacher_suggestion" in deliveries else "shadow"
+
     def route(self, grade_level, subject, question_type, request_id=""):
         if grade_level not in self.payload["grade_levels"]:
             raise AgentError(
@@ -41,9 +47,17 @@ class CapabilityMatrix:
                 status=422,
                 request_id=request_id,
             )
+        wildcard = None
         for item in self.payload["capabilities"]:
-            if item["question_type"] == question_type and item["subject"] in {subject, "*"}:
+            if item["question_type"] != question_type:
+                continue
+            # 精确学科规则应优先于通配规则，避免配置条目排序改变批准的交付范围。
+            if item["subject"] == subject:
                 return dict(item)
+            if item["subject"] == "*" and wildcard is None:
+                wildcard = item
+        if wildcard is not None:
+            return dict(wildcard)
         raise AgentError(
             "capability_not_supported",
             "subject and question type are outside the approved grading-agent profile",

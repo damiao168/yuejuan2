@@ -64,13 +64,21 @@ WHERE t.code='demo' AND t.deleted_at IS NULL AND u.deleted_at IS NULL`).Scan(&te
 		ExpectedRevision: modelgovernance.ModelRoleBindingAbsent, EducationStage: "senior", SubjectCode: "mathematics", ArchetypeCode: "*",
 		AgentRole: modelgovernance.ModelRolePrimaryA, ManagedModelAPIConfigID: model.ID, PromptVersion: "panel-rls-v1", StrengthRank: 1, Status: "active",
 	}
-	// 原始平台上下文不能直接写学校绑定，避免测试因运行角色绕过 RLS 而假通过。
+	// 平台作用域在前置查询就看不到学校模型。另用合法数据直接写表，独立验证绑定表的写策略。
 	_, err = store.SaveModelRoleBinding(platformCtx, tenantID, actorID, input)
+	if !errors.Is(err, modelgovernance.ErrManagedCapabilityRequired) {
+		t.Fatalf("platform context must not read the school model: %v", err)
+	}
+	_, err = scopedDB.ExecContext(platformCtx, `INSERT INTO model_role_binding(
+  tenant_id,education_stage,subject_code,archetype_code,agent_role,managed_model_api_config_id,
+  prompt_version,strength_rank,status,created_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, tenantID, input.EducationStage, input.SubjectCode, input.ArchetypeCode,
+		input.AgentRole, model.ID, input.PromptVersion, input.StrengthRank, input.Status, actorID)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 		t.Fatalf("platform context must be rejected by school binding RLS: %v", err)
 	}
-	handler := modelgovernance.NewHandler(store, nil, nil, modelgovernance.LocalBaseline{})
+	handler := modelgovernance.NewHandler(store, nil, nil)
 	saved := savePanelRoleRLSRequest(t, handler, platformCtx, tenantID, input)
 	if saved.TenantID != tenantID || saved.CreatedBy != actorID || saved.Revision == "" {
 		t.Fatalf("school binding lost platform attribution: %+v", saved)
@@ -157,6 +165,16 @@ func savePanelRoleRLSRequest(t *testing.T, handler *modelgovernance.Handler, ctx
 // 登录只持有运行角色，测试结束先关连接再删除角色；数据库和业务记录由隔离数据库夹具统一回收。
 func panelRoleRLSPostgresDB(t *testing.T, adminDB *sql.DB, dsn string) *sql.DB {
 	t.Helper()
+	return openRLSFixturePool(t, adminDB, dsn, database.OpenPostgres)
+}
+
+func maintenanceRLSFixturePool(t *testing.T, adminDB *sql.DB, dsn string) *sql.DB {
+	t.Helper()
+	return openRLSFixturePool(t, adminDB, dsn, database.OpenMaintenancePostgres)
+}
+
+func openRLSFixturePool(t *testing.T, adminDB *sql.DB, dsn string, open func(config.PostgresConfig, ...database.QueryObserver) (*sql.DB, func() error, error)) *sql.DB {
+	t.Helper()
 	roleName := "e2e_panel_rls_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quotedRole := pgx.Identifier{roleName}.Sanitize()
 	password := "Rls" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -180,7 +198,7 @@ func panelRoleRLSPostgresDB(t *testing.T, adminDB *sql.DB, dsn string) *sql.DB {
 		t.Fatal("parse panel RLS test database URL")
 	}
 	parsed.Path, parsed.User = "/"+databaseName, url.UserPassword(roleName, password)
-	db, closeDB, err := database.OpenPostgres(config.PostgresConfig{
+	db, closeDB, err := open(config.PostgresConfig{
 		DSN: parsed.String(), TenantRLSEnabled: true, MaxOpenConns: 1, MaxIdleConns: 1,
 		StatementTimeout: 30 * time.Second, LockTimeout: 5 * time.Second,
 	})

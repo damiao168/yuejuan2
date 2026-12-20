@@ -1,0 +1,23 @@
+.settings { padding: 20px 0; border-bottom: 1px solid var(--border-color, #e5e7eb); }
+.settings > p, .summary p, .thresholds p { color: var(--text-secondary, #5b6575); line-height: 1.65; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; margin: 20px 0; }
+.fields label { display: flex; flex-direction: column; gap: 8px; font-weight: 500; }
+.fields :global(.ant-select), .fields :global(.ant-input-number-group-wrapper) { width: 100%; }
+.settings > small { display: block; margin-top: 10px; color: var(--text-secondary, #5b6575); }
+.thresholds { margin: 16px 0; }
+.probeList > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.probeList small { flex-basis: 100%; color: var(--text-secondary, #5b6575); }
+.thresholds summary, .record summary { cursor: pointer; padding: 8px 0; }
+.beforeStart { margin: 16px 0; padding: 16px; background: var(--bg-secondary, #f5f7fa); border-radius: 8px; }
+.record { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border-color, #e5e7eb); }
+.record h2 { font-size: 18px; margin: 0 0 16px; }
+.record h3 { font-size: 14px; margin: 18px 0 10px; }
+.recordHeading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.recordHeading > span { font-weight: 600; }
+.recordBody { display: grid; gap: 8px; }
+.recordBody > div, .recordPoints article { min-width: 0; }
+.recordPoints article { padding: 14px 0; border-bottom: 1px solid var(--border-color, #e5e7eb); }
+.recordPoints article > header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.pointTitle { flex: 1 1 220px; min-width: 0; font-weight: 600; }
+.recordPoints article > header > span { white-space: nowrap; color: var(--text-secondary, #5b6575); }
+.recordQuotes blockquote { margin: 10px 0; padding: 2px 12px; border-left: 3px solid #b7c4d5; color: var(--text-secondary, #5b6575); }

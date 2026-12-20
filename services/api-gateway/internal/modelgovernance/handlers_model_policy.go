@@ -45,11 +45,12 @@ func (h *Handler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusBadRequest, "mixed_model_policy_sources", "model config IDs and deployment keys cannot be mixed")
 		return
 	}
-	r = r.WithContext(database.WithTenant(r.Context(), tenantID))
-	if !h.validatePolicyModelSources(w, r, tenantID, input) {
+	// 代管时仅在目标学校校验和更新策略。操作人属于平台，后续审计须保留原请求的租户。
+	targetRequest := r.WithContext(database.WithTenant(r.Context(), tenantID))
+	if !h.validatePolicyModelSources(w, targetRequest, tenantID, input) {
 		return
 	}
-	item, err := h.store.UpdatePolicy(r.Context(), tenantID, mustUser(r).ID, input)
+	item, err := h.store.UpdatePolicy(targetRequest.Context(), tenantID, mustUser(r).ID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_policy_update_failed", "failed to update model policy")
 		return

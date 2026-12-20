@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 const maxDocumentParseResponseBytes = 4 << 20
@@ -52,7 +54,7 @@ func NewHTTPDocumentParser(baseURL, token string, timeout time.Duration) *HTTPDo
 		timeout = 5 * time.Minute
 	}
 	return &HTTPDocumentParser{
-		client: &http.Client{Timeout: timeout}, baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), token: token,
+		client: httpx.NewInternalServiceClient(timeout), baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), token: token,
 	}
 }
 
@@ -61,7 +63,7 @@ func (p *HTTPDocumentParser) Parse(ctx context.Context, input DocumentParseReque
 		return DocumentParseResponse{}, errors.New("AI service not configured")
 	}
 	body, _ := json.Marshal(input)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/paper/parse", bytes.NewReader(body))
+	req, err := httpx.NewInternalRequest(ctx, http.MethodPost, p.baseURL+"/paper/parse", bytes.NewReader(body))
 	if err != nil {
 		return DocumentParseResponse{}, err
 	}

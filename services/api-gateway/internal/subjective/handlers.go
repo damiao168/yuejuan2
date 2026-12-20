@@ -8,6 +8,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/gradingevaluation"
 	"edugrade-enterprise/services/api-gateway/internal/modelcalibration"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
@@ -36,11 +37,17 @@ type Handler struct {
 	mathAdapter                LLMGradingAdapter
 	mathEvidence               MathEvidenceSource
 	activeCrops                *ActiveCropResolver
+	reportPanic                safego.Reporter
 }
 
 func NewHandler(store Store, adapter LLMGradingAdapter, audit auth.AuditRecorder) *Handler {
 	return &Handler{store: store, adapter: adapter, audit: audit}
 }
+func (h *Handler) WithPanicReporter(report safego.Reporter) *Handler {
+	h.reportPanic = report
+	return h
+}
+
 func (h *Handler) WithReferenceMaterials(s *paper.ReferenceMaterialsService) *Handler {
 	if s == nil {
 		h.referenceMaterials = nil
@@ -83,6 +90,7 @@ func (h *Handler) NewShadowPanelOrchestrator(agents PanelAgents) (*PanelOrchestr
 	if err != nil {
 		return nil, err
 	}
+	panel.reportPanic = h.reportPanic
 	if h.mathV2Enabled {
 		panel.math = &panelMathRuntime{
 			prepare: h.prepareMathEvidence,
@@ -138,7 +146,13 @@ func (h *Handler) WithParserQuality(provider ParserQualityProvider) *Handler {
 }
 
 func (h *Handler) workerExecutionService() *WorkerExecutionService {
-	return NewWorkerExecutionService(h.store, h.runtime, h.prepareMathEvidence, h.decideEligibility)
+	service := NewWorkerExecutionService(h.store, h.runtime, h.prepareMathEvidence, h.decideEligibility)
+	service.model = workerModelOperations{
+		buildInput:  h.buildAdapterInput,
+		executePlan: h.executeImagePlan,
+		settleMath:  h.settleMathOutput,
+	}
+	return service
 }
 
 func (h *Handler) gradeSettlementPipeline() *GradeSettlementPipeline {
@@ -147,4 +161,11 @@ func (h *Handler) gradeSettlementPipeline() *GradeSettlementPipeline {
 
 func (h *Handler) workerCompletionService() *WorkerCompletionService {
 	return NewWorkerCompletionService(h.store, h.runtime)
+}
+
+func (h *Handler) workerResultService() *WorkerResultService {
+	return &WorkerResultService{
+		prepare: h.workerExecutionService(), completion: h.workerCompletionService(),
+		pipeline: h.gradeSettlementPipeline(), bindImage: h.bindWorkerImageGradeModel,
+	}
 }

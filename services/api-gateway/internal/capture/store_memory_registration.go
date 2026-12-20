@@ -2,7 +2,10 @@ package capture
 
 import (
 	"context"
+	"sort"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *MemoryStore) ConfirmRegistration(_ context.Context, tenantID, runID, actorID, reason string) (RegistrationRun, error) {
@@ -47,14 +50,32 @@ func (s *MemoryStore) GetRegistrationRun(_ context.Context, tenantID, runID stri
 	return item, nil
 }
 
-func (s *MemoryStore) ListRegistrationRuns(_ context.Context, tenantID, submissionPageID string) ([]RegistrationRun, error) {
+// ListRegistrationRuns 从关联采集页读取租户，因为内存中的运行结构只保存返回给客户端的字段。
+func (s *MemoryStore) ListRegistrationRuns(_ context.Context, tenantID, submissionPageID string, after pagination.Cursor, limit int) ([]RegistrationRun, error) {
+	if limit < 1 || limit > capturePageMaxLimit+1 {
+		return nil, ErrInvalidInput
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []RegistrationRun{}
 	for _, item := range s.registrations {
-		if item.SubmissionPageID == submissionPageID {
-			out = append(out, item)
+		page, ok := s.pages[item.CapturePageID]
+		if !ok || page.TenantID != tenantID || item.SubmissionPageID != submissionPageID {
+			continue
 		}
+		if after.ID != "" && (item.CreatedAt.After(after.CreatedAt) || (item.CreatedAt.Equal(after.CreatedAt) && item.ID >= after.ID)) {
+			continue
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -76,6 +97,12 @@ func (s *MemoryStore) ApplyTemplateMatchResult(_ context.Context, tenantID, runI
 	if !ok {
 		return TemplateMatchRun{}, nil, ErrNotFound
 	}
+	item = memoryTemplateMatchResult(item, input)
+	s.templateMatches[runID] = item
+	return item, []RegistrationRun{}, nil
+}
+
+func memoryTemplateMatchResult(item TemplateMatchRun, input TemplateMatchResultInput) TemplateMatchRun {
 	item.ProcessingStatus = "completed"
 	item.Decision = input.Decision
 	item.SelectedTemplateID = input.SelectedTemplateID
@@ -83,8 +110,8 @@ func (s *MemoryStore) ApplyTemplateMatchResult(_ context.Context, tenantID, runI
 	item.Score = input.Score
 	item.Margin = input.Margin
 	item.Candidates = input.Candidates
-	s.templateMatches[runID] = item
-	return item, []RegistrationRun{}, nil
+	item.ErrorCode = ""
+	return item
 }
 
 func (s *MemoryStore) ApplyTemplateMatchFailure(_ context.Context, tenantID, runID, errorCode string, _ map[string]any, retryable bool) (TemplateMatchRun, error) {
@@ -127,6 +154,10 @@ func (s *MemoryStore) applyRegistrationResultLocked(tenantID, runID string, inpu
 func (s *MemoryStore) ApplyRegistrationFailure(_ context.Context, tenantID, runID, errorCode string, errorDetail map[string]any, retryable bool) (RegistrationRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.applyRegistrationFailureLocked(runID, errorCode, retryable)
+}
+
+func (s *MemoryStore) applyRegistrationFailureLocked(runID, errorCode string, retryable bool) (RegistrationRun, error) {
 	item, ok := s.registrations[runID]
 	if !ok {
 		return RegistrationRun{}, ErrNotFound

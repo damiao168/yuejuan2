@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) CreatePaper(ctx context.Context, tenantID string, examID string, userID string, input CreatePaperInput) (Paper, error) {
@@ -29,11 +31,15 @@ func (s *PostgresStore) CreatePaper(ctx context.Context, tenantID string, examID
 	fileID := input.FileAssetID
 	fileInput := input.File
 	if fileID != "" {
+		// 已上传资产只匹配库中 UUID 的标准写法，避免重试时把旧的不匹配变为关联。
+		if !db.IsCanonicalUUID(fileID) {
+			return Paper{}, ErrNotFound
+		}
 		var linkedExamID string
 		err := tx.QueryRowContext(ctx, `
 SELECT id::text, COALESCE(exam_id::text, ''), original_name, content_type, size_bytes, hash_sha256, storage_bucket, storage_key
 FROM file_asset
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, fileID).Scan(&fileID, &linkedExamID, &fileInput.OriginalName, &fileInput.ContentType, &fileInput.SizeBytes, &fileInput.HashSHA256, &fileInput.StorageBucket, &fileInput.StorageKey)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -47,7 +53,7 @@ FOR UPDATE
 		}
 		// 上传成功后登记响应可能丢失；同一资产的重试返回原版本，不能重复登记或改作另一种用途。
 		var existing Paper
-		err = tx.QueryRowContext(ctx, `SELECT id::text, tenant_id::text, exam_id::text, file_asset_id::text, version_no, status, purpose FROM exam_paper WHERE tenant_id = $1 AND file_asset_id::text = $2 AND deleted_at IS NULL LIMIT 1`, tenantID, fileID).Scan(&existing.ID, &existing.TenantID, &existing.ExamID, &existing.FileAssetID, &existing.VersionNo, &existing.Status, &existing.Purpose)
+		err = tx.QueryRowContext(ctx, `SELECT id::text, tenant_id::text, exam_id::text, file_asset_id::text, version_no, status, purpose FROM exam_paper WHERE tenant_id = $1 AND file_asset_id = $2::uuid AND deleted_at IS NULL LIMIT 1`, tenantID, fileID).Scan(&existing.ID, &existing.TenantID, &existing.ExamID, &existing.FileAssetID, &existing.VersionNo, &existing.Status, &existing.Purpose)
 		if err == nil {
 			if existing.ExamID != examID || existing.Purpose != purpose {
 				return Paper{}, ErrInvalidInput
@@ -67,7 +73,7 @@ FOR UPDATE
 		if _, err := tx.ExecContext(ctx, `
 UPDATE file_asset
 SET exam_id = $3, owner_type = 'exam_paper', owner_id = $4::uuid
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, fileID, examID, paperID); err != nil {
 			return Paper{}, err
 		}

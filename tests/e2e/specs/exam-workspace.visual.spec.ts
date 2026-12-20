@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { installApiMocks } from "../fixtures/apiMocks";
+import { hasVisualSnapshotBaseline } from "../fixtures/visualSnapshots";
 
 const desktopViewports = [
   { name: "1366x768", width: 1366, height: 768 },
@@ -68,10 +69,7 @@ for (const viewport of desktopViewports) {
       body: image,
       contentType: "image/png"
     });
-    // 仓库中的 Windows 展示主机与 Linux CI 在字体和栅格化方面
-    // 存在像素渲染差异。CI 仍会执行上面的所有布局断言，
-    // 并发布实际截图附件。
-    if (process.platform === "win32") {
+    if (hasVisualSnapshotBaseline) {
       await expect(page).toHaveScreenshot(`exam-workspace-${viewport.name}.png`, {
         animations: "disabled",
         caret: "hide",
@@ -96,7 +94,7 @@ test("new exam opens a focused paper-upload first screen", async ({ page }, test
 
   const image = await page.screenshot({ fullPage: false, animations: "disabled", scale: "css" });
   await testInfo.attach("exam-paper-empty-1440x900", { body: image, contentType: "image/png" });
-  if (process.platform === "win32") {
+  if (hasVisualSnapshotBaseline) {
     await expect(page).toHaveScreenshot("exam-paper-empty-1440x900.png", { animations: "disabled", caret: "hide", scale: "css" });
   }
 });

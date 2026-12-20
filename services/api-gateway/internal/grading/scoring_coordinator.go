@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"github.com/google/uuid"
 )
@@ -17,11 +19,12 @@ const scoringEnqueueTimeout = 15 * time.Second
 // ScoringCoordinator 消费持久观察任务，并扫描已满足依赖的条目。浏览器退出不影响接续。
 // 租约保护来源提交；供应商若没有幂等回执，网络断开仍可能产生未知外部调用，不能承诺恰好调用一次。
 type ScoringCoordinator struct {
-	store      *PostgresStore
-	runtime    workerruntime.Store
-	images     ScoringImageExecutor
-	instanceID string
-	timeout    time.Duration
+	store       *PostgresStore
+	runtime     workerruntime.Store
+	images      ScoringImageExecutor
+	instanceID  string
+	timeout     time.Duration
+	reportPanic safego.Reporter
 }
 
 // NewScoringCoordinator 仅组装执行器；Run 需由维护上下文调用，单题来源操作仍限定任务租户。
@@ -32,29 +35,44 @@ func NewScoringCoordinator(store *PostgresStore, runtime workerruntime.Store, im
 	return &ScoringCoordinator{store: store, runtime: runtime, images: images, instanceID: uuid.NewString(), timeout: timeout}
 }
 
+func (c *ScoringCoordinator) WithPanicReporter(report safego.Reporter) *ScoringCoordinator {
+	c.reportPanic = report
+	return c
+}
+
 // Run 在进程生命周期内恢复队列和依赖，观察任务中等待模型时也能接续取消。
 func (c *ScoringCoordinator) Run(ctx context.Context, onError func(error)) {
 	// 模型调用可能持续数分钟。取消轮询独立于调用，才能及时撤销持久租约。
-	cancellationsDone := make(chan struct{})
-	go func() {
-		defer close(cancellationsDone)
+	ctx, stop := context.WithCancel(ctx)
+	cancellationsDone := safego.Go(ctx, c.reportPanic, "scoring_coordinator", func(ctx context.Context) error {
+		// 取消轮询若意外退出，评分轮询也必须停下，由外层工作进程恢复两个循环。
+		defer stop()
 		var after pendingScoringCancellation
-		pollScoring(ctx, func(ctx context.Context) error {
+		c.pollScoring(ctx, func(ctx context.Context) error {
 			next, err := c.resumeScoringCancellations(ctx, after)
 			after = next
 			return err
 		}, onError)
+		return nil
+	})
+	defer func() {
+		stop()
+		<-cancellationsDone
 	}()
-	defer func() { <-cancellationsDone }()
-	pollScoring(ctx, c.runScoringOnce, onError)
+	c.pollScoring(ctx, c.runScoringOnce, onError)
 }
 
-func pollScoring(ctx context.Context, run func(context.Context) error, onError func(error)) {
+func (c *ScoringCoordinator) pollScoring(ctx context.Context, run func(context.Context) error, onError func(error)) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		if err := run(ctx); err != nil && ctx.Err() == nil && onError != nil {
-			onError(err)
+		err := safego.Run(ctx, c.reportPanic, "scoring_coordinator", func() error { return run(ctx) })
+		if err != nil && ctx.Err() == nil && onError != nil {
+			// 报错回调自身出错时只记录异常，仍保留下一轮重试机会。
+			_ = safego.Run(ctx, c.reportPanic, "scoring_coordinator", func() error {
+				onError(err)
+				return nil
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -94,33 +112,13 @@ func (c *ScoringCoordinator) runScoringOnce(ctx context.Context) error {
 }
 
 func (c *ScoringCoordinator) observe(ctx context.Context, task workerruntime.Task) error {
+	// 跨校领取后，以持久任务所属租户读取输入、续租和提交成功或失败回执。
+	ctx = db.WithTenant(ctx, task.TenantID)
 	input, runID, actorID, err := c.store.loadScoringObservationInput(ctx, task)
 	if err != nil {
 		return c.fail(ctx, task, err)
 	}
-	executionCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	heartbeatCtx, stopHeartbeat := context.WithCancel(executionCtx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-heartbeatCtx.Done():
-				return
-			case <-ticker.C:
-				if _, beatErr := c.runtime.Heartbeat(heartbeatCtx, task.TenantID, task.ID, workerruntime.HeartbeatInput{LeaseToken: task.LeaseToken, WorkerService: "api-gateway-scoring", WorkerInstanceID: c.instanceID, State: workerruntime.StatusRunning, LeaseSeconds: int(c.timeout.Seconds()) + 60}); beatErr != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	raw, err := c.images.Observe(executionCtx, task.TenantID, input)
-	stopHeartbeat()
-	<-done
+	raw, err := c.observeImage(ctx, task, input)
 	// 心跳已停止后再提交，避免完成后续租触发伪失败；存储仍重新检查有效租约和输入版本。
 	if err == nil {
 		err = c.store.completeScoringObservation(ctx, task, input, runID, actorID, raw)
@@ -131,7 +129,53 @@ func (c *ScoringCoordinator) observe(ctx context.Context, task workerruntime.Tas
 	return nil
 }
 
+func (c *ScoringCoordinator) observeImage(ctx context.Context, task workerruntime.Task, input ScoringObservationInput) (json.RawMessage, error) {
+	executionCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	heartbeatCtx, stopHeartbeat := context.WithCancel(executionCtx)
+	done := safego.Go(heartbeatCtx, c.reportPanic, "scoring_coordinator", func(ctx context.Context) error {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				_, err := c.runtime.Heartbeat(ctx, task.TenantID, task.ID, workerruntime.HeartbeatInput{LeaseToken: task.LeaseToken, WorkerService: "api-gateway-scoring", WorkerInstanceID: c.instanceID, State: workerruntime.StatusRunning, LeaseSeconds: int(c.timeout.Seconds()) + 60})
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}, func(err error) {
+		if err != nil {
+			cancel()
+		}
+	})
+	stopAndWait := func() error {
+		stopHeartbeat()
+		return <-done
+	}
+	defer stopAndWait()
+	var raw json.RawMessage
+	err := safego.Run(executionCtx, c.reportPanic, "scoring_coordinator", func() error {
+		var observeErr error
+		raw, observeErr = c.images.Observe(executionCtx, task.TenantID, input)
+		return observeErr
+	})
+	heartbeatErr := stopAndWait()
+	// 等待心跳退出后才能读取原因；模型返回的取消错误不能掩盖可能已计费的 panic。
+	if errors.Is(heartbeatErr, safego.ErrPanic) {
+		err = errors.Join(err, heartbeatErr)
+	}
+	return raw, err
+}
+
 func scoringExecutionFailure(err error) (string, bool) {
+	// panic 优先于供应商的可重试分类，合并错误中的取消包装也不能触发自动重放。
+	if errors.Is(err, safego.ErrPanic) {
+		return "observation_execution_failed", false
+	}
 	var classified interface{ ScoringFailure() (string, bool) }
 	if errors.As(err, &classified) {
 		return classified.ScoringFailure()
@@ -210,6 +254,7 @@ func (c *ScoringCoordinator) resumePending(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	items := []pendingScoringItem{}
 	for rows.Next() {
 		var item pendingScoringItem
@@ -228,19 +273,26 @@ func (c *ScoringCoordinator) resumePending(ctx context.Context) error {
 	}
 	var first error
 	for _, item := range items {
-		if item.processingStatus == "blocked" {
-			// blocked 的自动工作仍保留原失败原因；补任务不能顺带调用配置尚未恢复的供应商。
-			err = nil
-		} else if item.route == scoringRouteImageAI && len(item.observation) > 0 {
-			err = c.scheduleAI(ctx, item)
-		} else if item.route == scoringRouteRuleInput || (item.route == scoringRouteObserveRule && len(item.observation) > 0) {
-			err = c.store.ProcessRuleCandidates(ctx, item.tenantID, item.runID, item.actorID, NewEngine())
+		// 仅候选扫描使用维护范围。本轮恢复及其入队事务不能看到其他学校的数据。
+		itemCtx := db.WithTenant(ctx, item.tenantID)
+		// 入队需独立读取模型配置并借用共享池。它依靠既有父运行、条目锁和任务回执去重。
+		// blocked 只补人工任务，保留原失败原因，不重新调用入队器。
+		if item.processingStatus != "blocked" && item.route == scoringRouteImageAI && len(item.observation) > 0 {
+			err = c.scheduleAI(itemCtx, item)
+			if err != nil && first == nil {
+				first = err
+			}
 		}
+		err = c.store.withScoringRecoveryLock(itemCtx, item.tenantID, item.runID, func(store *PostgresStore) error {
+			var processErr error
+			if item.processingStatus != "blocked" && (item.route == scoringRouteRuleInput || item.route == scoringRouteObserveRule && len(item.observation) > 0) {
+				processErr = store.ProcessRuleCandidates(itemCtx, item.tenantID, item.runID, item.actorID, NewEngine())
+			}
+			_, refreshErr := store.RefreshScoringRun(itemCtx, item.tenantID, item.runID)
+			return errors.Join(processErr, refreshErr)
+		})
 		if err != nil && first == nil {
 			first = err
-		}
-		if _, refreshErr := c.store.RefreshScoringRun(ctx, item.tenantID, item.runID); refreshErr != nil && first == nil {
-			first = refreshErr
 		}
 	}
 	return first
@@ -342,6 +394,7 @@ func (s *PostgresStore) ResumeScoringRun(ctx context.Context, tenantID, runID st
 		if queryErr != nil {
 			return run, 0, 0, queryErr
 		}
+		defer rows.Close()
 		ids := []string{}
 		for rows.Next() {
 			var id string

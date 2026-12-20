@@ -1,7 +1,7 @@
 {
   "schema_version": "grading-agent-contract-v2",
   "capability_profile": "internal-image-contract-v2",
-  "deployment_mode": "multimodal_compatibility_path_pending_native_validation",
+  "deployment_mode": "governed_math_teacher_suggestion",
   "request_schema": "request.schema.json",
   "response_schema": "response.schema.json",
   "error_schema": "error.schema.json",
@@ -54,8 +54,40 @@
     "primary",
     "arbiter"
   ],
-  "http_route_enabled": false,
-  "external_provider_enabled": false,
+  "http_route_enabled": true,
+  "http_route": {
+    "method": "POST",
+    "path": "/grading/grade-v2",
+    "authentication": "service_bearer_token",
+    "idempotency_header": "Idempotency-Key"
+  },
+  "gateway_activation": {
+    "feature_flag": "EDUGRADE_MATH_GRADING_V2_ENABLED",
+    "enabled_by_default": false,
+    "allowed_subjects": ["mathematics"],
+    "verified_effective_math_evidence_required": true,
+    "matching_active_crop_required": true,
+    "ai_eligibility_required": true
+  },
+  "external_provider_enabled": true,
+  "provider_policy": {
+    "selection": "deployment_configuration",
+    "default_adapter": "openai_compatible",
+    "external_provider_enabled_by_default": false,
+    "external_adapters": {
+      "openai_compatible": {
+        "base_url_env": "EDUGRADE_GRADING_MODEL_BASE_URL",
+        "required_scheme": "https",
+        "api_key_env": "EDUGRADE_GRADING_MODEL_API_KEY",
+        "allowed_media_count": 1
+      },
+      "dashscope_native": {
+        "base_url": "https://dashscope.aliyuncs.com/api/v1",
+        "api_key_env": "EDUGRADE_GRADING_MODEL_API_KEY",
+        "allowed_media_count": 1
+      }
+    }
+  },
   "forbidden_request_fields": [
     "tenant_id",
     "school_id",
@@ -86,6 +118,8 @@
       "maximum_provider_requests_per_permit": 1,
       "automatic_repair_allowed": false,
       "persistent_execution_permit_required": true,
+      "allowed_adapters": [],
+      "gateway_callback_required": true,
       "external_provider_enabled": false,
       "production_enablement_verified": false
     }

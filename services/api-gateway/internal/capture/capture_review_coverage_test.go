@@ -102,7 +102,7 @@ func TestCaptureRegistrationHTTPRecoversFailedRunAndRejectsUnverifiedCrop(t *tes
 		t.Fatalf("corrected registration result not retained: %+v", completed)
 	}
 	requireCaptureWorkflowError(t, captureWorkflowRequest(t, mux, "POST", retry, "", nil, nil), http.StatusConflict, "capture_worker_result_rejected")
-	listed := captureWorkflowJSON[map[string][]RegistrationRun](t, captureWorkflowRequest(t, mux, "GET", "/api/v1/submission-pages/page-result/registration-runs", "", nil, nil), http.StatusOK)["runs"]
+	listed := captureWorkflowJSON[struct{ Runs []RegistrationRun }](t, captureWorkflowRequest(t, mux, "GET", "/api/v1/submission-pages/page-result/registration-runs", "", nil, nil), http.StatusOK).Runs
 	if len(listed) != 1 || listed[0].ID != completed.ID || listed[0].ProcessingStatus != "completed" {
 		t.Fatalf("retry replaced or duplicated registration history: %+v", listed)
 	}

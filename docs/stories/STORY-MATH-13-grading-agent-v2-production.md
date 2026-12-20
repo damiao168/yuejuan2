@@ -15,6 +15,13 @@ Implemented / Feature Flag Off / Real-model Shadow and Teacher UI Pending
 - 启用 v2 后必须获取当前 crop metadata，并验证其 SHA256 与 artifact 的输入 hash 相同；新 crop 应用而数学 worker 尚未产出新工件时，旧工件和旧幂等建议不能继续消费。已解析 crop 在模型调用前再次核对，结算时重读 crop metadata；图片漂移返回 conflict，crop 不可用转人工，并终结相应 worker task。输入 hash 只用于内部校验，不增加模型上下文字段。
 - direct、batch enqueue、worker execute/complete 共用相同版本绑定和服务端重算。Worker execute 为兼容内部结果信封返回服务端结算分；complete 只消费无分值候选，丢弃信封中的分数、评分点、证据与 raw output，再次重算。伪造 `AdapterOutput.SuggestedScore=999` 不能改变评分；Mock/非 teacher_suggestion 模式、非法候选会失败关闭，替代解风险转人工。v1 worker/result schema 保持兼容。
 
+## HTTP 与供应商策略
+
+- Python 服务注册内部 `POST /grading/grade-v2`，使用服务 Bearer token，要求 `Idempotency-Key` 与请求的 `request_id` 相等。网关另由默认关闭的 `EDUGRADE_MATH_GRADING_V2_ENABLED` 控制选路。生产选路只覆盖具备有效数学证据和匹配裁剪图、并通过 AI 评分准入的数学请求。请求 Schema 保留继承自 v1 的学科枚举，用于兼容既有请求结构。
+- 基础请求携带单张作答裁剪 PNG。服务默认使用 `local_llama_cpp`。部署可显式配置 `dashscope_native`，使用 `https://dashscope.aliyuncs.com/api/v1` 和配置的 API 密钥提交单图。网关核对响应中的模型、提示词、能力配置及供应商部署身份。部署配置负责选择适配器，调用请求只提供评分所需数据。
+- `material-input-v1` 仅在受支持的本地适配器和网关回调已配置时通告能力。参考图请求需要冻结清单、独立的图像准入和一次性持久执行许可。任一步不可用即拒绝该请求。已消费许可若缺少可靠结果需核对原记录。同一许可最多发起一次模型请求。
+- 契约中的 `capability_profile` 对应合成夹具，实际响应使用部署配置的能力标识。版本化路由、字段和部署条件见 [v2 契约](../../contracts/grading-agent/v2/contract.json)。
+
 ## 版本、持久化与契约
 
 - `subjective_grading_run` 和 `ai_grade` 增加 `math_artifact_id / math_artifact_version / math_correction_revision / math_scoring_version`。复合外键检查 tenant、artifact、version、answer_segment 的精确组合，check constraint 保证绑定同时为空或同时有效。数学迁移为 `000148_story_math13_grading_bindings.sql`；工作树另有 auth `000149`，公共 schema metadata 已随最新迁移同步。

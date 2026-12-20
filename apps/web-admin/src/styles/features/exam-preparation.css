@@ -410,7 +410,7 @@
 .template-candidate-actions { padding: 7px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: #795722; background: #fffaf0; }
 
 
-.readiness-advisory .ant-alert-message small {
+.readiness-advisory .ant-alert-title small {
   margin-left: 8px;
   color: var(--text-muted);
   font-weight: 400;

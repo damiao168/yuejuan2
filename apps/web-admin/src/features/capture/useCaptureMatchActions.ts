@@ -1,17 +1,17 @@
 import { App } from "antd";
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
-import { confirmStudentMatch, markStudentUnknown, confirmPageMatch, deleteCapturePage, restoreCapturePage, splitCaptureSubmission, mergeCaptureSubmissions, type CapturePage, type MatchingQueue } from "../../api/capture";
+import { confirmStudentMatch, markStudentUnknown, confirmPageMatch, deleteCapturePage, restoreCapturePage, splitCaptureSubmission, mergeCaptureSubmissions, type CapturePage, type MatchingOrganizationResult } from "../../api/capture";
 import { getUserErrorMessage } from "../../api/client";
 
 interface CaptureMatchActionsOptions {
   selectedId: string;
-  loadMatching: (batchId: string) => Promise<void>;
+  loadMatching: (batchId: string, affectedSubmissionId?: string) => Promise<void>;
   loadDetail: (batchId: string, quiet?: boolean) => Promise<void>;
-  setMatching: Dispatch<SetStateAction<MatchingQueue | undefined>>;
+  applyMatchingOrganization: (batchId: string, result: MatchingOrganizationResult) => Promise<void>;
   setActioning: Dispatch<SetStateAction<boolean>>;
 }
 
-export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, setMatching, setActioning }: CaptureMatchActionsOptions) {
+export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, applyMatchingOrganization, setActioning }: CaptureMatchActionsOptions) {
   const { message } = App.useApp();
   const currentBatch = useRef(selectedId);
   currentBatch.current = selectedId;
@@ -43,7 +43,7 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
       await confirmStudentMatch(submissionId, studentId, revision);
       if (!isCurrent()) return;
       await Promise.all([
-        loadMatching(selectedId),
+        loadMatching(selectedId, submissionId),
         loadDetail(selectedId, true),
       ]);
       if (isCurrent()) message.success("学生匹配已确认");
@@ -65,7 +65,7 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
       );
       if (!isCurrent()) return;
       await Promise.all([
-        loadMatching(selectedId),
+        loadMatching(selectedId, submissionId),
         loadDetail(selectedId, true),
       ]);
       if (isCurrent()) message.warning("已标记为未知答卷");
@@ -83,7 +83,7 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
       await confirmPageMatch(page.id, pageNo, page.revision);
       if (!isCurrent()) return;
       await Promise.all([
-        loadMatching(selectedId),
+        loadMatching(selectedId, page.submission_id),
         loadDetail(selectedId, true),
       ]);
       if (isCurrent()) message.success(`第 ${pageNo} 页页码已保存`);
@@ -103,7 +103,7 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
       else await deleteCapturePage(page.id, page.revision, "移除非答卷页面");
       if (!isCurrent()) return;
       await Promise.all([
-        loadMatching(selectedId),
+        loadMatching(selectedId, page.submission_id),
         loadDetail(selectedId, true),
       ]);
       if (isCurrent()) message.success(page.status === "deleted" ? "页面已恢复" : "页面已删除");
@@ -124,8 +124,7 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
           "人工拆分混扫答卷",
         );
       if (!isCurrent()) return;
-      setMatching(queue);
-      await loadDetail(selectedId, true);
+      await Promise.all([applyMatchingOrganization(selectedId, queue), loadDetail(selectedId, true)]);
       if (isCurrent()) message.success("已拆分为新答卷");
     } catch (currentError) {
       if (isCurrent()) message.error(getUserErrorMessage(currentError, "操作失败，请重试"));
@@ -144,10 +143,9 @@ export function useCaptureMatchActions({ selectedId, loadMatching, loadDetail, s
           "人工合并散页答卷",
         );
       if (!isCurrent()) return;
-      setMatching(queue);
-      // 页面刷新失败不能把已保存的合并说成失败，返回的新队列仍可供面板核对目标。
+      // 页面刷新失败不能把已保存的合并说成失败。合并响应已包含目标答卷和移出的来源。
       try {
-        await loadDetail(selectedId, true);
+        await Promise.all([applyMatchingOrganization(selectedId, queue), loadDetail(selectedId, true)]);
         if (isCurrent()) message.success("答卷已合并");
       } catch (refreshError) {
         if (isCurrent()) message.warning(`答卷已合并；批次刷新失败，请刷新查看最新页面。${getUserErrorMessage(refreshError, "暂时无法读取最新批次")}`);

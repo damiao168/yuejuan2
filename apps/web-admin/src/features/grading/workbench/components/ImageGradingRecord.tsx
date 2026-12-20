@@ -5,6 +5,7 @@ import { listAiGrades, type ScoringRunItem } from "../../../../api/review";
 import { formatAnswer, formatError } from "../gradingWorkbench.model";
 import { gradingAIModeLabels } from "./GradingAIPlanSettings";
 import { GradingMathMarkdown } from "./GradingMathMarkdown";
+import styles from "./gradingAI.module.css";
 
 type RecordValue = Record<string, unknown>;
 export interface ImageGradeRecordData {
@@ -43,18 +44,18 @@ function JudgmentRecord({ raw, questionId, basis }: Readonly<{ raw: RecordValue;
   const points = records(basis.rubric_points);
   const judgments = records(raw.judgments);
   const evidence = records(member?.evidence);
-  return <div className="grading-record-body">
+  return <div className={styles.recordBody}>
     <div><h3>模型识别的作答</h3>{answerValue ? <GradingMathMarkdown>{answerValue}</GradingMathMarkdown> : <p>{member?.presence === "blank" ? "识别为空白作答" : "未保留可展示的转写，请查看原图。"}</p>}</div>
     <div><h3>逐项评分依据</h3>
-      {judgments.length ? <div className="grading-record-points">{judgments.map((judgment, index) => {
+      {judgments.length ? <div className={styles.recordPoints}>{judgments.map((judgment, index) => {
         const point = points.find(value => value.id === judgment.criterion_id);
         const supported = judgment.status === "supported";
         const evidenceIDs = Array.isArray(judgment.evidence_ids) ? judgment.evidence_ids : [];
         const snippets = evidence.filter(value => evidenceIDs.includes(value.evidence_id));
         return <article key={text(judgment.criterion_id) || index}>
-          <header><GradingMathMarkdown className="grading-record-point-title">{text(point?.description) || `采分点 ${index + 1}`}</GradingMathMarkdown><span>{supported ? `命中${score(point?.score) === undefined ? "" : ` · ${point?.score} 分`}` : judgment.status === "uncertain" ? "无法确定" : "未命中"}</span></header>
+          <header><GradingMathMarkdown className={styles.pointTitle}>{text(point?.description) || `采分点 ${index + 1}`}</GradingMathMarkdown><span>{supported ? `命中${score(point?.score) === undefined ? "" : ` · ${point?.score} 分`}` : judgment.status === "uncertain" ? "无法确定" : "未命中"}</span></header>
           <GradingMathMarkdown>{text(judgment.reason) || "未保留具体理由"}</GradingMathMarkdown>
-          {snippets.length ? <div className="grading-record-quotes">{snippets.map((snippet, position) => <blockquote key={text(snippet.evidence_id) || position}><GradingMathMarkdown>{text(snippet.text)}</GradingMathMarkdown></blockquote>)}</div> : null}
+          {snippets.length ? <div className={styles.recordQuotes}>{snippets.map((snippet, position) => <blockquote key={text(snippet.evidence_id) || position}><GradingMathMarkdown>{text(snippet.text)}</GradingMathMarkdown></blockquote>)}</div> : null}
         </article>;
       })}</div> : <p>这条历史记录未保留逐项判断。</p>}
     </div>
@@ -72,9 +73,9 @@ export function ImageGradingRecord({ grade }: Readonly<{ grade: ImageGradeRecord
   const noFinal = imagePanelHasNoFinalScore(raw);
   const reasons = Array.isArray(panel.reason_codes) ? panel.reason_codes.filter(value => typeof value === "string") as string[] : [];
   const successful = roles.filter(role => role.status === "succeeded");
-  return <section className="grading-ai-record" aria-label="AI 评分记录">
+  return <section className={styles.record} aria-label="AI 评分记录">
     <h2>AI 评分记录</h2>
-    <div className="grading-record-heading"><strong>{gradingAIModeLabels[mode] ?? "AI 评分"}</strong><span>{noFinal ? "未汇总，需教师处理" : `建议分 ${finalScore ?? grade.suggested_score} / ${grade.max_score}`}</span></div>
+    <div className={styles.recordHeading}><strong>{gradingAIModeLabels[mode] ?? "AI 评分"}</strong><span>{noFinal ? "未汇总，需教师处理" : `建议分 ${finalScore ?? grade.suggested_score} / ${grade.max_score}`}</span></div>
     {roles.length ? <p>{roles.map(role => `${roleLabels[text(role.role)] || "评分模型"}：${text(record(role.model).display_name) || text(record(role.model).model_name) || "已配置模型"} ${role.status === "succeeded" ? `${score(role.score) ?? "—"} 分` : "评分失败"}`).join("；")}</p> : <p>使用模型：{grade.model_version || text(raw.model_version) || "历史记录未保留模型名称"}</p>}
     {panel.decision === "primary_consensus" ? <p>前两模型分差未超过允许的 {score(panel.primary_threshold) ?? "—"} 分，未调用第三模型。取 A、B 均分后向上取整。</p> : null}
     {panel.decision === "arbiter_weighted" || (panel.decision === "teacher_review" && roles.some(role => role.role === "arbiter")) ? <p>已调用第三模型，汇总权重为 A 25%、B 25%、第三模型 50%。{score(panel.raw_score) !== undefined ? `取整前 ${panel.raw_score} 分。` : ""}</p> : null}
@@ -86,24 +87,52 @@ export function ImageGradingRecord({ grade }: Readonly<{ grade: ImageGradeRecord
 }
 
 export function ImageGradingRecordLoader({ item }: Readonly<{ item: ScoringRunItem }>) {
+  if (item.route !== "image_ai" && !item.input_version_id) return null;
+  // 同一份作答和量规可以多次评分；旧任务缺少关联时，无法从历史顺序确定本次评分。
+  if (!item.scoring_run_item_id) return <p>这项任务缺少评分关联，无法核对 AI 评分记录。</p>;
+  const key = JSON.stringify([item.scoring_run_item_id, item.answer_segment_id, item.question_id, item.input_version_id, item.assessment_snapshot_id]);
+  return <ImageGradingRecordRequest key={key} item={item} scoringRunItemId={item.scoring_run_item_id} />;
+}
+
+function ImageGradingRecordRequest({ item, scoringRunItemId }: Readonly<{ item: ScoringRunItem; scoringRunItemId: string }>) {
   const [grade, setGrade] = useState<ImageGradeRecordData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (item.route !== "image_ai" && !item.input_version_id) return;
-    let disposed = false;
+    const controller = new AbortController();
     const session = getBusinessCommandSession();
-    setGrade(null); setError(""); setLoading(true);
-    void listAiGrades(item.answer_segment_id).then(result => {
-      if (disposed || session !== getBusinessCommandSession()) return;
-      // 同一片段可能保留旧图像和旧量规建议；只展示当前结果绑定，不能拿最新一条凑数。
-      setGrade(result.grades.find(value => value.question_id === item.question_id && value.raw_output?.schema_version === "grading-image-v3"
-        && value.raw_output?.input_version_id === item.input_version_id
-        && (!item.assessment_snapshot_id || value.raw_output?.assessment_snapshot_id === item.assessment_snapshot_id)) ?? null);
-    }).catch(reason => { if (!disposed && session === getBusinessCommandSession()) setError(formatError(reason)); })
-      .finally(() => { if (!disposed && session === getBusinessCommandSession()) setLoading(false); });
-    return () => { disposed = true; };
-  }, [item.answer_segment_id, item.question_id, item.input_version_id, item.assessment_snapshot_id, item.route]);
-  if (item.route !== "image_ai" && !item.input_version_id) return null;
+    const current = () => !controller.signal.aborted && session === getBusinessCommandSession();
+    const abortSession = () => {
+      controller.abort();
+      setGrade(null);
+      setError("");
+      setLoading(false);
+    };
+    window.addEventListener("business-command-scope-changed", abortSession);
+    setGrade(null);
+    setError("");
+    setLoading(true);
+    const load = async () => {
+      const result = await listAiGrades(item.answer_segment_id, { scoring_run_item_id: scoringRunItemId }, controller.signal);
+      if (!current()) return;
+      const selected = result.grades[0];
+      // 旧网关可能忽略选择条件。展示前核对任务回显和列表持有的冻结版本。
+      if (result.scoring_run_item_id !== scoringRunItemId || result.grades.length > 1 || (selected && (
+        selected.answer_segment_id !== item.answer_segment_id || selected.question_id !== item.question_id
+        || selected.raw_output?.schema_version !== "grading-image-v3"
+        || (item.input_version_id && selected.raw_output.input_version_id !== item.input_version_id)
+        || (item.assessment_snapshot_id && selected.raw_output.assessment_snapshot_id !== item.assessment_snapshot_id)
+      ))) {
+        throw new Error("暂时无法核对这次评分任务的记录");
+      }
+      setGrade(selected ?? null);
+    };
+    void load().catch(reason => { if (current()) setError(formatError(reason)); })
+      .finally(() => { if (current()) setLoading(false); });
+    return () => {
+      window.removeEventListener("business-command-scope-changed", abortSession);
+      controller.abort();
+    };
+  }, [item.answer_segment_id, item.question_id, item.input_version_id, item.assessment_snapshot_id, scoringRunItemId]);
   return loading ? <Spin /> : error ? <Alert type="warning" message="评分依据暂未读到" description={error} /> : grade ? <ImageGradingRecord grade={grade} /> : <p>当前作答尚无对应的 AI 评分记录。</p>;
 }

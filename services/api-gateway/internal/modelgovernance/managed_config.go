@@ -2,13 +2,8 @@ package modelgovernance
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -254,55 +249,6 @@ func ResolveDefaultManagedAPI(ctx context.Context, store ManagedAPIConfigStore, 
 		return &connection, nil
 	}
 	return nil, nil
-}
-
-type CredentialCipher struct {
-	aead cipher.AEAD
-}
-
-func NewCredentialCipher(masterKey string) (*CredentialCipher, error) {
-	if len(strings.TrimSpace(masterKey)) < 32 {
-		return nil, ErrManagedConfigUnavailable
-	}
-	key := sha256.Sum256([]byte(masterKey))
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	return &CredentialCipher{aead: aead}, nil
-}
-
-// 密钥密文绑定租户和配置 ID；即使密文被挪到别的配置，AAD 不匹配也无法解密。
-func (c *CredentialCipher) Encrypt(plaintext, tenantID, configID string) ([]byte, []byte, error) {
-	if c == nil || strings.TrimSpace(plaintext) == "" {
-		return nil, nil, ErrInvalidManagedConfig
-	}
-	nonce := make([]byte, c.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, nil, err
-	}
-	ciphertext := c.aead.Seal(nil, nonce, []byte(plaintext), managedCredentialAAD(tenantID, configID))
-	return ciphertext, nonce, nil
-}
-
-// 解密失败统一返回不可用，避免向调用方暴露认证标签或密文格式细节。
-func (c *CredentialCipher) Decrypt(ciphertext, nonce []byte, tenantID, configID string) (string, error) {
-	if c == nil || len(nonce) != c.aead.NonceSize() || len(ciphertext) < c.aead.Overhead() {
-		return "", ErrManagedConfigUnavailable
-	}
-	plaintext, err := c.aead.Open(nil, nonce, ciphertext, managedCredentialAAD(tenantID, configID))
-	if err != nil {
-		return "", ErrManagedConfigUnavailable
-	}
-	return string(plaintext), nil
-}
-
-func managedCredentialAAD(tenantID, configID string) []byte {
-	return []byte("edugrade:model-api:v1:" + tenantID + ":" + configID)
 }
 
 func normalizeManagedAPIInput(input ManagedAPIConfigInput, requireKey bool) (ManagedAPIConfigInput, error) {

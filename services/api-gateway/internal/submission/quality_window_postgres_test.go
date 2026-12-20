@@ -52,6 +52,20 @@ func TestQualityCheckWaitsForReplacementBeforeReadingPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("lookup preserves UUID text and tenant boundaries", func(t *testing.T) {
+		found, err := store.getSubmission(ctx, tenant, item.ID)
+		if err != nil || found.ID != item.ID || found.TenantID != tenant {
+			t.Fatalf("lookup returned wrong submission: %+v %v", found, err)
+		}
+		for _, id := range []string{"", "invalid", "urn:uuid:" + item.ID, strings.ReplaceAll(item.ID, "-", "")} {
+			if _, err := store.getSubmission(ctx, tenant, id); !errors.Is(err, ErrNotFound) {
+				t.Errorf("noncanonical ID %q: want not found, got %v", id, err)
+			}
+		}
+		if _, err := store.getSubmission(ctx, uuid.NewString(), item.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("other tenant got submission: %v", err)
+		}
+	})
 	page, err := store.AddPage(ctx, tenant, item.ID, actor, AddPageInput{FileAssetID: file, PageNo: 1})
 	if err != nil {
 		t.Fatal(err)

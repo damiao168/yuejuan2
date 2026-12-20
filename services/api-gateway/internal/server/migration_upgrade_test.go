@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
 	"github.com/google/uuid"
 )
@@ -115,7 +116,7 @@ FROM managed_model_api_config WHERE tenant_id=$1::uuid AND id=$2::uuid AND delet
 			modelName != fixture.modelNames[index] || testStatus != "success" || !lastSuccessful.Valid {
 			t.Fatalf("model %d metadata or ciphertext changed during upgrade", index)
 		}
-		plaintext, err := fixture.cipher.Decrypt(ciphertext, nonce, fixture.tenantID, configID)
+		plaintext, err := fixture.cipher.Decrypt(config.LegacyModelCredentialKeyID, ciphertext, nonce, fixture.tenantID, configID)
 		if err != nil || plaintext != fixture.apiKeys[index] {
 			t.Fatalf("model %d credential cannot be decrypted after upgrade: %v", index, err)
 		}
@@ -164,7 +165,7 @@ FROM managed_model_api_config WHERE tenant_id=$1::uuid AND id=$2::uuid AND delet
 		!bytes.Equal(archivedNonce, fixture.nonces[3]) {
 		t.Fatal("soft deletion lost the historical credential or cross-tenant actor attribution")
 	}
-	if plaintext, err := fixture.cipher.Decrypt(archivedCiphertext, archivedNonce, fixture.tenantID, archivedID); err != nil || plaintext != fixture.apiKeys[3] {
+	if plaintext, err := fixture.cipher.Decrypt(config.LegacyModelCredentialKeyID, archivedCiphertext, archivedNonce, fixture.tenantID, archivedID); err != nil || plaintext != fixture.apiKeys[3] {
 		t.Fatalf("soft-deleted model credential cannot be read for audit: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM model_role_binding WHERE tenant_id=$1::uuid`, fixture.tenantID).Scan(&bindingCount); err != nil || bindingCount != 3 {

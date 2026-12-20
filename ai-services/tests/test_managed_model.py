@@ -3,12 +3,13 @@ import json
 import socket
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from grading_agent.errors import AgentError
 from grading_agent.managed_model import paper_model, public_json_transport
 from grading_agent.model import _decode_structured_content
 from helpers import settings
+from provider_stream import provider_stream, request_body
 
 
 def config(name="school-a"):
@@ -161,25 +162,18 @@ class ManagedPaperModelTests(unittest.TestCase):
             self.assertTrue(send.call_args.args[0].endswith("/services/aigc/text-generation/generation"))
 
     def test_private_or_mixed_dns_is_rejected_before_any_connection(self):
-        for addresses in [["127.0.0.1"], ["169.254.169.254"], ["10.0.0.1"], ["8.8.8.8", "::1"]]:
+        for addresses in [[], ["127.0.0.1"], ["169.254.169.254"], ["10.0.0.1"], ["224.0.0.1"], ["8.8.8.8", "::1"]]:
             resolved = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in addresses]
-            with patch("socket.getaddrinfo", return_value=resolved), patch("http.client.HTTPSConnection") as connect:
+            with patch("anyio.getaddrinfo", return_value=resolved), patch("httpcore.AnyIOBackend.connect_tcp") as connect:
                 with self.assertRaises(AgentError):
                     public_json_transport("https://example.test/v1", {}, {}, 1)
                 connect.assert_not_called()
 
     # DNS 和连接均为替身；此处验证固定解析地址与禁止重定向的调用边界。
     def test_public_transport_pins_ip_and_never_follows_redirect(self):
-        response = Mock(status=302)
-        connection = Mock()
-        connection.getresponse.return_value = response
-        resolved = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
-        with patch("socket.getaddrinfo", return_value=resolved), patch("http.client.HTTPSConnection", return_value=connection) as factory:
+        with provider_stream(302, headers=b"Location: https://other.test/redirect\r\n") as stream:
             with self.assertRaises(AgentError):
                 public_json_transport("https://example.test/v1", {}, {}, 1)
-            self.assertEqual(factory.call_args.args[0], "example.test")
-            with patch("socket.create_connection") as connect:
-                connection._create_connection(("example.test", 443), 1)
-                self.assertEqual(connect.call_args.args[0], ("8.8.8.8", 443))
-            connection.request.assert_called_once()
-            connection.close.assert_called_once()
+            self.assertEqual(stream.start_tls.await_args.kwargs["server_hostname"], "example.test")
+            self.assertIn(b"Host: example.test\r\n", stream.write.await_args_list[0].args[0])
+            self.assertEqual(request_body(stream), b"{}")

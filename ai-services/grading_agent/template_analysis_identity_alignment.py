@@ -1,13 +1,8 @@
 """用静态身份标签和完整填写结构校准已有字段，不识别或记录学生填写值。"""
 
 import copy
-import csv
-import io
 import math
-import os
 import re
-import shutil
-import subprocess
 import time
 from itertools import pairwise
 from statistics import median
@@ -76,7 +71,7 @@ def align_identity_fields(rows, image, page, *, tokens=(), measurement_bbox=None
                     try:
                         context = {"label": label} if label_context else {}
                         found, _reason = reader(crop[y0:y1, x0:x1], timeout=remaining, **context)
-                    except (OSError, ValueError, subprocess.TimeoutExpired, cv2.error):
+                    except (OSError, ValueError, TimeoutError, cv2.error):
                         continue
                     candidates.extend({**token, "x": token["x"] + x0, "y": token["y"] + y0}
                                       for token in found)
@@ -334,42 +329,15 @@ def _label_windows(ink, band):
     return windows[:4]
 
 
-def _read_static_labels(image, *, timeout, scales=(2, 3, 4)):
-    executable = shutil.which("tesseract")
-    if executable is None:
-        return [], "LOCAL_IDENTITY_OCR_UNAVAILABLE"
-    deadline, tokens = time.monotonic() + min(timeout, _SECONDS), []
-    # 整数倍率只补同一静态印刷字的互补证据；保留实际字框且不降低原有置信阈值。
-    for scale in scales:
-        remaining = deadline - time.monotonic()
-        if remaining <= .01:
-            break
-        resized = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        data = cv2.imencode(".png", cv2.cvtColor(resized, cv2.COLOR_RGB2BGR))[1].tobytes()
-        process = subprocess.run([executable, "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "6", "tsv"],
-                                 input=data, capture_output=True, timeout=remaining, check=False,
-                                 env={**os.environ, "OMP_THREAD_LIMIT": "1"})
-        if process.returncode or len(process.stdout) > 1024 * 1024:
-            continue
-        reader = csv.DictReader(io.StringIO(process.stdout.decode("utf8", errors="replace")), delimiter="\t", quoting=csv.QUOTE_NONE)
-        for row in reader:
-            try:
-                text, confidence = row["text"].strip(), float(row["conf"])
-                if row["level"] != "5" or confidence < 45 or text not in _STATIC_PARTS:
-                    continue
-                token = {"text": text, "confidence": confidence, **{key: int(row[column]) / scale
-                         for key, column in (("x", "left"), ("y", "top"), ("width", "width"), ("height", "height"))}}
-            except (KeyError, TypeError, ValueError, AttributeError):
-                return [], "LOCAL_IDENTITY_OCR_INVALID"
-            if not any(old["text"] == text and max(abs(old[key] - token[key]) for key in _KEYS) <= 2 for old in tokens):
-                tokens.append(token)
-    return tokens, None
+def _read_static_labels(_image, *, timeout, scales=(2, 3, 4)):
+    # 默认没有局部文字证据；身份区域仍需复用已有模型证据或经人工核对。
+    return [], "LOCAL_IDENTITY_OCR_UNAVAILABLE"
 
 
 def _read_initial_static_labels(image, *, timeout, label=None):
     deadline = time.monotonic() + min(timeout, _SECONDS)
     tokens, reason = _read_static_labels(image, timeout=max(.01, deadline - time.monotonic()), scales=(2, 4))
-    if deadline - time.monotonic() <= .01:
+    if reason or deadline - time.monotonic() <= .01:
         return tokens, reason
     parts = {token["text"] for token in tokens}
     expected = [label] if label in _LABELS else _LABELS

@@ -8,20 +8,21 @@ use tauri::AppHandle;
 use uuid::Uuid;
 
 use super::{
-    connection::{now_rfc3339, open_connection_at, sql_error},
-    crypto::{decrypt_bytes, decrypt_json, encrypt_bytes, encrypt_json, master_key, sha256_hex},
+    connection::{now_rfc3339, sql_error, with_database, SessionStore},
+    crypto::{decrypt_bytes, decrypt_json, encrypt_bytes, encrypt_json, sha256_hex},
     paths::{
-        ensure_controlled_path, reject_symbolic_path, spool_path, store_root,
+        ensure_controlled_path, reject_symbolic_path, spool_path, with_store,
         write_new_private_file,
     },
     queue::{existing_queue_item_for_import, read_queue_item},
-    schema::initialize_schema,
     types::{DurableQueueItem, DurableSpoolFile, SpoolAssetInput, SpoolAssetSession},
 };
 
 const MAX_SPOOL_ASSET_BYTES: usize = 110 * 1024 * 1024;
-pub(crate) const SPOOL_CHUNK_BYTES: usize = 1024 * 1024;
-const MAX_READ_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+// 写片上限从本地会话返回。读取以已确认的字节范围为准，兼容旧版的 1 MiB 密文块。
+const MAX_WRITE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+// 网关原生分片为 5 MiB。恢复上传时一次 IPC 读取可覆盖一个完整的服务端分片。
+const MAX_READ_CHUNK_BYTES: usize = 5 * 1024 * 1024;
 pub(crate) const CHUNKED_FILE_NONCE: &str = "chunked-aes-gcm-v1";
 
 pub fn begin_spool_local_asset(
@@ -29,11 +30,17 @@ pub fn begin_spool_local_asset(
     input: SpoolAssetInput,
 ) -> Result<SpoolAssetSession, String> {
     validate_spool_input(&input)?;
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
+    with_database(&app, |root, key, conn| {
+        begin_spool_local_asset_at(root, key, conn, input)
+    })
+}
 
+fn begin_spool_local_asset_at(
+    root: &Path,
+    key: &[u8; 32],
+    conn: &Connection,
+    input: SpoolAssetInput,
+) -> Result<SpoolAssetSession, String> {
     // 同一文件只有在业务归属和页码也相同时才复用，不能只按摘要合并不同答卷。
     let idempotency_key = format!(
         "scan-upload-v1:{}:{}:{}:{}:{}",
@@ -54,9 +61,9 @@ pub fn begin_spool_local_asset(
     {
         return Ok(SpoolAssetSession {
             local_asset_id: existing_id.clone(),
-            chunk_size: SPOOL_CHUNK_BYTES,
+            chunk_size: MAX_WRITE_CHUNK_BYTES,
             confirmed_offset: input.size,
-            item: Some(existing_queue_item_for_import(&conn, &key, &existing_id)?),
+            item: Some(existing_queue_item_for_import(conn, key, &existing_id)?),
         });
     }
 
@@ -71,14 +78,14 @@ pub fn begin_spool_local_asset(
     {
         return Ok(SpoolAssetSession {
             local_asset_id: existing_id,
-            chunk_size: SPOOL_CHUNK_BYTES,
+            chunk_size: MAX_WRITE_CHUNK_BYTES,
             confirmed_offset: received_size,
             item: None,
         });
     }
 
     let id = Uuid::new_v4().to_string();
-    let file_path = spool_path(&root).join(&id);
+    let file_path = spool_path(root).join(&id);
     fs::create_dir(&file_path).map_err(|error| error.to_string())?;
     reject_symbolic_path(&file_path)?;
     let file_path_text = file_path.to_string_lossy().into_owned();
@@ -111,7 +118,7 @@ pub fn begin_spool_local_asset(
         confirmed_offset: Some(0),
         remote_upload_id: None,
     };
-    let (payload_ciphertext, payload_nonce) = encrypt_json(&key, &item)?;
+    let (payload_ciphertext, payload_nonce) = encrypt_json(key, &item)?;
     let transaction = conn.unchecked_transaction().map_err(sql_error)?;
     transaction
         .execute(
@@ -138,7 +145,7 @@ pub fn begin_spool_local_asset(
     transaction.commit().map_err(sql_error)?;
     Ok(SpoolAssetSession {
         local_asset_id: id,
-        chunk_size: SPOOL_CHUNK_BYTES,
+        chunk_size: MAX_WRITE_CHUNK_BYTES,
         confirmed_offset: 0,
         item: None,
     })
@@ -146,29 +153,33 @@ pub fn begin_spool_local_asset(
 
 pub fn write_spool_local_asset_chunk(
     app: AppHandle,
-    local_asset_id: String,
+    local_asset_id: &str,
     offset: i64,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) -> Result<i64, String> {
-    if offset < 0 || bytes.is_empty() || bytes.len() > SPOOL_CHUNK_BYTES {
+    if !(0..MAX_SPOOL_ASSET_BYTES as i64).contains(&offset)
+        || bytes.is_empty()
+        || bytes.len() > MAX_WRITE_CHUNK_BYTES
+    {
         return Err("local spool chunk boundary is invalid".into());
     }
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    write_spool_local_asset_chunk_at(&root, &key, &conn, local_asset_id, offset, bytes)
+    with_store(&app, |store| {
+        write_spool_local_asset_chunk_at(store, local_asset_id, offset, bytes)
+    })
 }
 
 fn write_spool_local_asset_chunk_at(
-    root: &Path,
-    key: &[u8; 32],
-    conn: &Connection,
-    local_asset_id: String,
+    store: &SessionStore,
+    local_asset_id: &str,
     offset: i64,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) -> Result<i64, String> {
-    let (expected_size, received_size, local_path): (i64, i64, String) = conn
+    let _files = store
+        .spool_files
+        .read()
+        .map_err(|_| "spool files lock failed")?;
+    let (expected_size, received_size, local_path): (i64, i64, String) = store
+        .database()?
         .query_row(
             "SELECT i.expected_size,i.received_size,a.local_path
              FROM local_asset_ingest i JOIN local_asset a ON a.id=i.local_asset_id
@@ -186,15 +197,17 @@ fn write_spool_local_asset_chunk_at(
         ));
     }
     let directory = PathBuf::from(local_path);
-    ensure_controlled_path(root, &directory)?;
+    ensure_controlled_path(&store.root, &directory)?;
     // 两个进程可能读到相同旧偏移。每次尝试独占文件名，数据库只确认胜出路径；
     // 失败只能删除本次文件，不能覆盖或清理另一进程已经确认的原件分块。
     let path = directory.join(format!("{offset:012}-{}.chunk", Uuid::new_v4()));
-    let plaintext_sha256 = sha256_hex(&bytes);
-    let (encrypted, nonce) = encrypt_bytes(key, &bytes)?;
+    let plaintext_sha256 = sha256_hex(bytes);
+    // 加密和磁盘刷新期间归还数据库锁，队列查询可以继续；确认时仍以持久偏移判定胜者。
+    let (encrypted, nonce) = encrypt_bytes(&store.key, bytes)?;
     write_new_private_file(&path, &encrypted)?;
-    let transaction = conn.unchecked_transaction().map_err(sql_error)?;
     let result = (|| -> Result<(), String> {
+        let conn = store.database()?;
+        let transaction = conn.unchecked_transaction().map_err(sql_error)?;
         transaction
             .execute(
                 "INSERT INTO local_asset_chunk (local_asset_id,chunk_offset,size_bytes,sha256,local_path,nonce)
@@ -228,11 +241,20 @@ pub fn complete_spool_local_asset(
     app: AppHandle,
     local_asset_id: String,
 ) -> Result<DurableQueueItem, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    let (expected_size, received_size, payload, payload_nonce, idempotency_key, expected_sha): (i64, i64, String, String, String, String) = conn
+    with_store(&app, |store| {
+        complete_spool_local_asset_at(store, &local_asset_id)
+    })
+}
+
+fn complete_spool_local_asset_at(
+    store: &SessionStore,
+    local_asset_id: &str,
+) -> Result<DurableQueueItem, String> {
+    let _files = store
+        .spool_files
+        .read()
+        .map_err(|_| "spool files lock failed")?;
+    let (expected_size, received_size, payload, payload_nonce, idempotency_key, expected_sha): (i64, i64, String, String, String, String) = store.database()?
         .query_row(
             "SELECT i.expected_size,i.received_size,i.payload_ciphertext,i.payload_nonce,i.idempotency_key,a.sha256
              FROM local_asset_ingest i JOIN local_asset a ON a.id=i.local_asset_id
@@ -247,18 +269,22 @@ pub fn complete_spool_local_asset(
         ));
     }
     // 入队前重新校验分块连续性、总长度和整体摘要，避免把缺块原件交给上传流程。
-    verify_chunked_asset(
-        &conn,
-        &root,
-        &key,
-        &local_asset_id,
+    let chunks = {
+        let conn = store.database()?;
+        all_chunks(&conn, local_asset_id)?
+    };
+    verify_chunks(
+        &store.root,
+        &store.key,
+        chunks,
         expected_size,
         &expected_sha,
     )?;
-    let mut item: DurableQueueItem = decrypt_json(&key, &payload, &payload_nonce)?;
+    let mut item: DurableQueueItem = decrypt_json(&store.key, &payload, &payload_nonce)?;
     let now = now_rfc3339();
     item.updated_at = now.clone();
-    let (queue_payload, queue_nonce) = encrypt_json(&key, &item)?;
+    let (queue_payload, queue_nonce) = encrypt_json(&store.key, &item)?;
+    let conn = store.database()?;
     let transaction = conn.unchecked_transaction().map_err(sql_error)?;
     transaction
         .execute(
@@ -287,18 +313,26 @@ pub fn read_durable_local_asset(
     app: AppHandle,
     local_asset_id: String,
 ) -> Result<DurableSpoolFile, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    read_durable_local_asset_at(&root, &key, &local_asset_id)
+    with_database(&app, |_, key, conn| {
+        read_durable_local_asset_from(conn, key, &local_asset_id)
+    })
 }
 
+#[cfg(test)]
 pub(crate) fn read_durable_local_asset_at(
     root: &std::path::Path,
     key: &[u8; 32],
     local_asset_id: &str,
 ) -> Result<DurableSpoolFile, String> {
-    let conn = open_connection_at(root)?;
-    initialize_schema(&conn)?;
+    let conn = super::connection::open_connection_at(root)?;
+    read_durable_local_asset_from(&conn, key, local_asset_id)
+}
+
+fn read_durable_local_asset_from(
+    conn: &Connection,
+    key: &[u8; 32],
+    local_asset_id: &str,
+) -> Result<DurableSpoolFile, String> {
     let (sha256, mime, size_bytes) = conn
         .query_row(
             "SELECT sha256, mime, size_bytes FROM local_asset WHERE id = ?1 AND state NOT IN ('ingesting','purging','purged')",
@@ -312,13 +346,13 @@ pub(crate) fn read_durable_local_asset_at(
             },
         )
         .map_err(sql_error)?;
-    let item = read_queue_item(&conn, key, local_asset_id)?;
+    let item = read_queue_item(conn, key, local_asset_id)?;
     Ok(DurableSpoolFile {
         filename: item.file_name.unwrap_or(item.title),
         mime,
         size: size_bytes,
         sha256,
-        chunk_size: SPOOL_CHUNK_BYTES,
+        chunk_size: MAX_READ_CHUNK_BYTES,
     })
 }
 
@@ -331,11 +365,22 @@ pub fn read_durable_local_asset_chunk(
     if offset < 0 || length == 0 || length > MAX_READ_CHUNK_BYTES {
         return Err("durable read chunk boundary is invalid".into());
     }
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    let (size_bytes, local_path, file_nonce): (i64, String, String) = conn
+    with_store(&app, |store| {
+        read_durable_local_asset_chunk_at(store, &local_asset_id, offset, length)
+    })
+}
+
+fn read_durable_local_asset_chunk_at(
+    store: &SessionStore,
+    local_asset_id: &str,
+    offset: i64,
+    length: usize,
+) -> Result<Vec<u8>, String> {
+    let _files = store
+        .spool_files
+        .read()
+        .map_err(|_| "spool files lock failed")?;
+    let (size_bytes, local_path, file_nonce): (i64, String, String) = store.database()?
         .query_row(
             "SELECT size_bytes,local_path,file_nonce FROM local_asset WHERE id=?1 AND state NOT IN ('ingesting','purging','purged')",
             params![local_asset_id],
@@ -350,53 +395,56 @@ pub fn read_durable_local_asset_chunk(
         .ok_or("durable read chunk offset overflow")?;
     let end = requested_end.min(size_bytes);
     let path = PathBuf::from(local_path);
-    ensure_controlled_path(&root, &path)?;
+    ensure_controlled_path(&store.root, &path)?;
     if file_nonce != CHUNKED_FILE_NONCE {
         // 桌面端逐步升级期间仍可读取旧版整文件记录；
         // 新写入的暂存文件一律使用大小受限的分块。
         let encrypted = fs::read(&path).map_err(|error| error.to_string())?;
-        let bytes = decrypt_bytes(&key, &file_nonce, &encrypted)?;
-        return Ok(bytes[offset as usize..end as usize].to_vec());
+        let bytes = decrypt_bytes(&store.key, &file_nonce, &encrypted)?;
+        return bytes
+            .get(offset as usize..end as usize)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| "legacy spool file size does not match its durable record".into());
     }
 
-    let mut statement = conn
-        .prepare(
-            "SELECT chunk_offset,size_bytes,sha256,local_path,nonce
-             FROM local_asset_chunk
-             WHERE local_asset_id=?1 AND chunk_offset < ?3 AND chunk_offset + size_bytes > ?2
-             ORDER BY chunk_offset",
-        )
-        .map_err(sql_error)?;
-    let chunks = statement
-        .query_map(params![local_asset_id, offset, end], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(sql_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_error)?;
+    // 拷贝 SQLite 中的分块路径后释放连接，解密期间只需持有原件读锁。
+    let chunks = {
+        let conn = store.database()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT chunk_offset,size_bytes,sha256,local_path,nonce
+                 FROM local_asset_chunk
+                 WHERE local_asset_id=?1 AND chunk_offset < ?3 AND chunk_offset + size_bytes > ?2
+                 ORDER BY chunk_offset",
+            )
+            .map_err(sql_error)?;
+        let chunks = statement
+            .query_map(params![local_asset_id, offset, end], Chunk::from_row)
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?;
+        chunks
+    };
     let mut result = Vec::with_capacity((end - offset) as usize);
-    for (chunk_offset, chunk_size, expected_hash, chunk_path, nonce) in chunks {
-        let chunk_path = PathBuf::from(chunk_path);
-        ensure_controlled_path(&root, &chunk_path)?;
-        let encrypted = fs::read(chunk_path).map_err(|error| error.to_string())?;
-        let plaintext = decrypt_bytes(&key, &nonce, &encrypted)?;
-        if plaintext.len() != chunk_size as usize || sha256_hex(&plaintext) != expected_hash {
-            return Err(
-                "local spool chunk integrity check failed; source file is retained for recovery"
-                    .into(),
-            );
+    let mut next_offset = offset;
+    for chunk in chunks {
+        let chunk_end = chunk
+            .offset
+            .checked_add(chunk.size)
+            .ok_or("local spool chunk boundary is invalid")?;
+        let copy_start = offset.max(chunk.offset);
+        let copy_end = end.min(chunk_end);
+        // 逐段核对偏移，防止重叠与缺口的长度互相抵消后通过总长度检查。
+        if chunk.offset < 0 || copy_start != next_offset || copy_end <= copy_start {
+            return Err("local spool chunk sequence is incomplete".into());
         }
-        let copy_start = offset.max(chunk_offset) - chunk_offset;
-        let copy_end = end.min(chunk_offset + chunk_size) - chunk_offset;
-        result.extend_from_slice(&plaintext[copy_start as usize..copy_end as usize]);
+        let plaintext = chunk.read(&store.root, &store.key)?;
+        result.extend_from_slice(
+            &plaintext[(copy_start - chunk.offset) as usize..(copy_end - chunk.offset) as usize],
+        );
+        next_offset = copy_end;
     }
-    if result.len() != (end - offset) as usize {
+    if next_offset != end {
         return Err("local spool chunk sequence is incomplete".into());
     }
     Ok(result)
@@ -421,6 +469,40 @@ fn validate_spool_input(input: &SpoolAssetInput) -> Result<(), String> {
     Ok(())
 }
 
+struct Chunk {
+    offset: i64,
+    size: i64,
+    sha256: String,
+    path: PathBuf,
+    nonce: String,
+}
+
+impl Chunk {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            offset: row.get(0)?,
+            size: row.get(1)?,
+            sha256: row.get(2)?,
+            path: PathBuf::from(row.get::<_, String>(3)?),
+            nonce: row.get(4)?,
+        })
+    }
+
+    fn read(&self, root: &Path, key: &[u8; 32]) -> Result<Vec<u8>, String> {
+        ensure_controlled_path(root, &self.path)?;
+        let encrypted = fs::read(&self.path).map_err(|error| error.to_string())?;
+        let plaintext = decrypt_bytes(key, &self.nonce, &encrypted)?;
+        if plaintext.len() != self.size as usize || sha256_hex(&plaintext) != self.sha256 {
+            return Err(
+                "local spool chunk integrity check failed; source file is retained for recovery"
+                    .into(),
+            );
+        }
+        Ok(plaintext)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn verify_chunked_asset(
     conn: &Connection,
     root: &Path,
@@ -429,6 +511,16 @@ pub(crate) fn verify_chunked_asset(
     expected_size: i64,
     expected_sha: &str,
 ) -> Result<(), String> {
+    verify_chunks(
+        root,
+        key,
+        all_chunks(conn, local_asset_id)?,
+        expected_size,
+        expected_sha,
+    )
+}
+
+fn all_chunks(conn: &Connection, local_asset_id: &str) -> Result<Vec<Chunk>, String> {
     let mut statement = conn
         .prepare(
             "SELECT chunk_offset,size_bytes,sha256,local_path,nonce
@@ -436,33 +528,28 @@ pub(crate) fn verify_chunked_asset(
         )
         .map_err(sql_error)?;
     let chunks = statement
-        .query_map(params![local_asset_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
+        .query_map(params![local_asset_id], Chunk::from_row)
         .map_err(sql_error)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_error)?;
+        .map_err(sql_error);
+    chunks
+}
+
+fn verify_chunks(
+    root: &Path,
+    key: &[u8; 32],
+    chunks: Vec<Chunk>,
+    expected_size: i64,
+    expected_sha: &str,
+) -> Result<(), String> {
     let mut next_offset = 0_i64;
     let mut digest = Sha256::new();
-    for (offset, size, expected_chunk_sha, path, nonce) in chunks {
-        if offset != next_offset {
+    for chunk in chunks {
+        if chunk.offset != next_offset {
             return Err("local spool chunk sequence is incomplete".into());
         }
-        let path = PathBuf::from(path);
-        ensure_controlled_path(root, &path)?;
-        let encrypted = fs::read(path).map_err(|error| error.to_string())?;
-        let plaintext = decrypt_bytes(key, &nonce, &encrypted)?;
-        if plaintext.len() != size as usize || sha256_hex(&plaintext) != expected_chunk_sha {
-            return Err("local spool chunk integrity check failed".into());
-        }
-        digest.update(&plaintext);
-        next_offset += size;
+        digest.update(chunk.read(root, key)?);
+        next_offset += chunk.size;
     }
     let actual_sha: String = digest
         .finalize()

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 func (s *PostgresStore) AddPage(ctx context.Context, tenantID string, submissionID string, _ string, input AddPageInput) (SubmissionPage, error) {
@@ -225,10 +226,14 @@ func scanPage(row submissionScanner, out *SubmissionPage) error {
 		}
 		return err
 	}
-	_ = json.Unmarshal(override, &out.QualityOverride)
+	if err := json.Unmarshal(override, &out.QualityOverride); err != nil {
+		return fmt.Errorf("decode page quality override: %w", err)
+	}
 	if out.QualityOverride == nil {
 		out.QualityOverride = map[string]any{}
 	}
-	_ = json.Unmarshal(issues, &out.QualityIssues)
+	if err := json.Unmarshal(issues, &out.QualityIssues); err != nil {
+		return fmt.Errorf("decode page quality issues: %w", err)
+	}
 	return nil
 }

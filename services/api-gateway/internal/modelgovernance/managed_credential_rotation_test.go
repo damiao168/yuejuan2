@@ -62,7 +62,7 @@ func TestCredentialOnlyRotationUsesCurrentFieldsAndRejectsStaleVersions(t *testi
 					}
 				}
 			}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(prober)
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(prober)
 			body, _ := json.Marshal(input)
 			request := httptest.NewRequest(http.MethodPatch, "/api/v1/platform/model-api-configs/"+source.ID+"?tenant_id="+tenantID, strings.NewReader(string(body)))
 			request.SetPathValue("id", source.ID)

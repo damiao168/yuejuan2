@@ -63,4 +63,16 @@ describe("模型编辑侧栏的页面滚动锁", () => {
     expect(document.body.contains(portal)).toBe(false);
     expect(scrollTo).not.toHaveBeenCalled();
   });
+
+  it("合并普通或动态语义样式，并阻止侧栏滚动传给页面", async () => {
+    const supplied = { header: { padding: 12 }, body: { padding: 4, overscrollBehavior: "auto" } };
+    const dynamic = vi.fn(() => supplied);
+    for (const styles of [supplied, dynamic]) {
+      await act(async () => root.render(<ModelConfigDrawer open styles={styles} />));
+      const props = captured.props;
+      if (!props || typeof props.styles !== "function") throw new Error("missing Drawer styles callback");
+      expect(props.styles({ props })).toEqual({ header: { padding: 12 }, body: { padding: 4, overscrollBehavior: "contain" } });
+    }
+    expect(dynamic).toHaveBeenCalledWith({ props: captured.props });
+  });
 });

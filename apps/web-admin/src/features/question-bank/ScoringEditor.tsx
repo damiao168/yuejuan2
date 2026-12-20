@@ -20,10 +20,11 @@ import type {
 import { questionBankApi } from "../../api/questionBank";
 import { getUserErrorMessage } from "../../api/client";
 import { uploadFile } from "../../api/files";
-import { createScoringExample, StructuredAnswerEditor, StructuredListEditor } from "../../components/StructuredTeacherFields";
-import { newRubricPointId, rubricPointIdentityError } from "../paper-rubric/rubricPointIdentity";
+import { createScoringExample, StructuredAnswerEditor, StructuredListEditor } from "../shared/StructuredTeacherFields";
+import { newRubricPointId, rubricPointIdentityError } from "../shared/rubricPointIdentity";
 import { QuestionBankReferenceImages } from "./QuestionBankReferenceImages";
 import type { ScoringDraftSnapshot } from "./questionBankDraftMerge";
+import featureStyles from "./question-bank.module.css";
 
 const initial: QuestionBankScoring = {
 	answer: null,
@@ -266,7 +267,7 @@ export function ScoringEditor({
 			onFinish={save}
 			onValuesChange={() => { onDirty(true); onDraftSnapshot?.({ fields: form.getFieldsValue(true), assets, answerBaseline: restoredDraft?.answerBaseline ?? version.scoring.answer?.standard_answer }); }}
 			disabled={disabled || saving}
-			className="question-bank-scoring"
+			className={featureStyles.scoring}
 		>
 			<h3>答案与解析</h3>
 			<Form.Item
@@ -338,7 +339,7 @@ export function ScoringEditor({
 						{(fields, { add, remove }) => (
 							<>
 								{fields.map(({ key, name, ...field }) => (
-									<div key={key} className="question-bank-rubric-point">
+									<div key={key} className={featureStyles.rubricPoint}>
 										<Space wrap>
 											<Form.Item
 												{...field}

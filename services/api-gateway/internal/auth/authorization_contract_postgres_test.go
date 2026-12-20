@@ -63,6 +63,7 @@ func TestAuthorizationContractPostgres(t *testing.T) {
 	defer db.Close(context.Background())
 
 	applyAuthorizationContractMigrations(t, ctx, db)
+	assertWorkerRoleSplitBackfill(t, ctx, db)
 
 	contractRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "authorization", "role-matrix.json"))
 	if err != nil {
@@ -162,12 +163,64 @@ func applyAuthorizationContractMigrations(t *testing.T, ctx context.Context, db 
 	}
 	slices.Sort(migrationFiles)
 	for _, file := range migrationFiles {
+		if filepath.Base(file) == "000234_split_worker_service_roles.sql" {
+			seedWorkerRoleSplitBackfill(t, ctx, db)
+		}
 		sqlText, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read migration %s: %v", file, err)
 		}
 		if _, err := db.Exec(ctx, string(sqlText)); err != nil {
 			t.Fatalf("apply migration %s: %v", filepath.Base(file), err)
+		}
+	}
+}
+
+// 升级前的账号全用旧处理角色。默认平台账号可自动识别，自定义账号和学校账号继续沿用旧角色。
+func seedWorkerRoleSplitBackfill(t *testing.T, ctx context.Context, db *pgx.Conn) {
+	t.Helper()
+	if _, err := db.Exec(ctx, `
+WITH accounts AS (
+  INSERT INTO app_user (tenant_id, username, display_name, password_hash, status)
+  SELECT t.id, fixture.username, fixture.username, 'fixture-only', 'active'
+  FROM tenant t
+  JOIN (VALUES ('platform','ocr_worker'), ('platform','image_quality_worker'),
+               ('platform','custom_ocr_fixture'), ('demo','ocr_worker')) fixture(tenant_code, username)
+    ON fixture.tenant_code = t.code
+  RETURNING id, tenant_id
+)
+INSERT INTO user_role (tenant_id, user_id, role_id, data_scope)
+SELECT a.tenant_id, a.id, r.id, '{"scope":"service"}'::jsonb
+FROM accounts a JOIN role r ON r.tenant_id = a.tenant_id AND r.code = 'page_processing_worker'
+`); err != nil {
+		t.Fatalf("seed legacy worker accounts: %v", err)
+	}
+}
+
+func assertWorkerRoleSplitBackfill(t *testing.T, ctx context.Context, db *pgx.Conn) {
+	t.Helper()
+	for _, tc := range []struct {
+		tenant, username, role string
+		epoch                  int
+	}{
+		{"platform", "ocr_worker", "ocr_worker", 2},
+		{"platform", "image_quality_worker", "image_quality_worker", 2},
+		{"platform", "custom_ocr_fixture", "page_processing_worker", 1},
+		{"demo", "ocr_worker", "page_processing_worker", 1},
+	} {
+		var roles []string
+		var epoch int
+		err := db.QueryRow(ctx, `
+SELECT array_agg(r.code), u.security_epoch
+FROM app_user u
+JOIN tenant t ON t.id = u.tenant_id
+JOIN user_role ur ON ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND ur.deleted_at IS NULL
+JOIN role r ON r.tenant_id = ur.tenant_id AND r.id = ur.role_id AND r.deleted_at IS NULL
+WHERE t.code = $1 AND u.username = $2
+GROUP BY u.security_epoch
+`, tc.tenant, tc.username).Scan(&roles, &epoch)
+		if err != nil || !slices.Equal(roles, []string{tc.role}) || epoch != tc.epoch {
+			t.Errorf("%s/%s roles=%v epoch=%d, want [%s] epoch=%d: %v", tc.tenant, tc.username, roles, epoch, tc.role, tc.epoch, err)
 		}
 	}
 }

@@ -7,6 +7,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func TestDefaultProfilesCoverNineSubjectsAcrossBothStages(t *testing.T) {
@@ -139,9 +142,33 @@ func TestMemoryStoreRevisionSnapshotAndEvidenceLifecycle(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("disallowed evidence error=%v", err)
 	}
-	items, err := store.ListScoringEvidence(ctx, "tenant-a", "submission-a", "question-a")
-	if err != nil || len(items) != 1 {
-		t.Fatalf("evidence list=(%d,%v)", len(items), err)
+	page, err := store.ListScoringEvidence(ctx, "tenant-a", "submission-a", "question-a", pagination.Cursor{}, 0)
+	if err != nil || len(page.Items) != 1 || page.Next.ID != "" {
+		t.Fatalf("evidence list=(%+v,%v)", page, err)
+	}
+}
+
+func TestScoringEvidenceCursorContinuesAcrossEqualTimestamps(t *testing.T) {
+	store := NewMemoryStore()
+	stamp := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	key := evidenceKey("tenant", "submission", "question")
+	store.evidence[key] = []ScoringEvidence{
+		{ID: "b", CreatedAt: stamp},
+		{ID: "a", CreatedAt: stamp, Payload: map[string]any{"text": "recorded"}},
+		{ID: "c", CreatedAt: stamp.Add(time.Second)},
+	}
+	store.evidence[evidenceKey("other-tenant", "submission", "question")] = []ScoringEvidence{{ID: "hidden"}}
+	first, err := store.ListScoringEvidence(t.Context(), "tenant", "submission", "question", pagination.Cursor{}, 1)
+	if err != nil || len(first.Items) != 1 || first.Items[0].ID != "a" || first.Next.ID != "a" {
+		t.Fatalf("unexpected first evidence page: %+v %v", first, err)
+	}
+	first.Items[0].Payload["text"] = "changed"
+	second, err := store.ListScoringEvidence(t.Context(), "tenant", "submission", "question", first.Next, 2)
+	if err != nil || len(second.Items) != 2 || second.Items[0].ID != "b" || second.Items[1].ID != "c" || second.Next.ID != "" {
+		t.Fatalf("unexpected continuation: %+v %v", second, err)
+	}
+	if store.evidence[key][1].Payload["text"] != "recorded" || evidencePageLimit(0) != 100 || evidencePageLimit(501) != 500 {
+		t.Fatal("evidence cursor violated the immutable payload or page limits")
 	}
 }
 

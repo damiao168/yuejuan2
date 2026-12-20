@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, queryAllByRole, queryByText } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Exam } from "../../api/exams";
 import type { Question } from "../../api/papers";
@@ -11,7 +11,7 @@ import { questionEditingAccess } from "./paperQuestionPresentation";
 import type { PaperRubricViewContext } from "./paperRubricViewTypes";
 
 // 渲染真实主界面与 AntD，只替换会读取远端配置的高级编辑器；抽屉保存和后端路由另有专项验收。
-vi.mock("../../components/features/assessment/AssessmentProfileEditor", () => ({
+vi.mock("../assessment/AssessmentProfileEditor", () => ({
   AssessmentProfileEditor: ({ question }: Readonly<{ question: Question | null }>) => <div data-testid="advanced-editor" data-question-type={question?.question_type}>高级配置编辑器</div>
 }));
 
@@ -67,7 +67,7 @@ describe("paper scoring capability presentation", () => {
   }
 
   function manualNotice() {
-    return Array.from(host.querySelectorAll(".ant-alert")).find((alert) => alert.querySelector(".ant-alert-message")?.textContent === "本题需要教师人工评分");
+    return queryAllByRole(host, "alert").find((alert) => queryByText(alert, "本题需要教师人工评分"));
   }
 
   it.each(["math", "physics", "chemistry"])("keeps %s formula manual scoring visible while advanced configuration is closed", async (subject) => {
@@ -174,9 +174,10 @@ describe("paper scoring capability presentation", () => {
     const context = makeContext("math", "calculation");
     context.state = { [flag]: true } as unknown as PaperRubricViewContext["state"];
     await render(context);
-    const selector = host.querySelector<HTMLInputElement>('.paper-rubric-assistant input[type="radio"]');
+    const assistant = host.querySelector('[aria-label="快捷设置评分细则"]');
+    const selector = assistant?.querySelector<HTMLInputElement>('input[type="radio"]');
     expect(selector?.disabled).toBe(true);
-    expect(host.querySelector<HTMLInputElement>('.paper-rubric-assistant input[type="checkbox"]')?.disabled).toBe(true);
+    expect(assistant?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
   });
 
   it("removes formula capability text after selecting a short answer without inferring its scoring mode", async () => {

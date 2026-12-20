@@ -69,7 +69,7 @@ export function useTemplateEditor({
     selectedQuestionId: region.selectedQuestionId, pageNo, questions,
     readonly: editingReadonly, dispatchLayout });
   const objectiveGrid = useObjectiveGrid({ selectedTemplate, revision: lifecycle.revision, selectedPaper, pageNo,
-    imageURL: preview.imageUrl, readonly: editingReadonly, layout, questions, pdfRef, dispatchLayout,
+    imageURL: preview.imageUrl, readonly: editingReadonly, layout, questions, pdfRef, dispatchLayout, analyzePage,
     onApplied: (block, appliedPageNo) => {
       for (const candidate of suggestion.unassignedRegions.get(appliedPageNo) ?? []) {
         if (containsObjectiveBox(block, candidate)) suggestion.discardSuggestedRegion(candidate.id);

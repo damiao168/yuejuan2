@@ -5,9 +5,6 @@ import type { SchoolConversationProps } from './conversationTypes';
 import { useAccountConversation } from './useAccountConversation';
 import { AccountConversationView } from './AccountConversationView';
 
-import '../../pages/school-ai-chat.css';
-import './school-conversation.css';
-
 export type { SchoolConversationProps } from './conversationTypes';
 
 function AccountConversation(props: SchoolConversationProps) {

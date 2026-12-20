@@ -1,0 +1,15 @@
+.loading { display: flex; align-items: center; gap: 10px; padding: 24px 0; color: var(--color-text-secondary, #64748b); }
+.controls { display: grid; grid-template-columns: 1.1fr 1fr 0.8fr; gap: 14px; margin: 18px 0; }
+.controls label, .row label, .options { display: grid; gap: 6px; min-width: 0; }
+.controls label > span, .row label > span, .options > span { color: var(--color-text-secondary, #64748b); font-size: 13px; }
+.selector { display: grid; gap: 10px; margin: 18px 0; }
+.selector :global(.ant-checkbox-group) { display: grid; max-height: 220px; overflow: auto; gap: 8px; padding: 12px; border: 1px solid var(--color-border, #e2e8f0); border-radius: 10px; }
+.selector :global(.ant-checkbox-wrapper) { min-width: 0; overflow-wrap: anywhere; }
+.previews { margin-top: 14px; }
+.preview { width: 100%; min-width: 0; }
+.previewHeading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.preview > p { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; margin: 12px 0; }
+.options { margin: 12px 0; }
+.issues { margin: 10px 0; color: var(--color-warning-text, #92400e); }
+@media (max-width: 760px) { .controls, .row { grid-template-columns: 1fr; } }

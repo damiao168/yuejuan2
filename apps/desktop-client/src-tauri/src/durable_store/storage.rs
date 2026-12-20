@@ -1,9 +1,7 @@
 use super::{
-    connection::{open_connection_at, sql_error},
-    crypto::master_key,
-    paths::{db_path, ensure_controlled_path, reject_symbolic_path, spool_path, store_root},
+    connection::{sql_error, with_database},
+    paths::{db_path, ensure_controlled_path, reject_symbolic_path, spool_path, with_store},
     queue::read_queue_item,
-    schema::initialize_schema,
 };
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -39,10 +37,7 @@ pub struct CleanupResult {
 }
 
 pub fn storage_usage(app: AppHandle) -> Result<StorageUsage, String> {
-    let root = store_root(&app)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    usage_at(&root, &conn)
+    with_database(&app, |root, _, conn| usage_at(root, conn))
 }
 
 pub(crate) fn usage_at(root: &Path, conn: &Connection) -> Result<StorageUsage, String> {
@@ -123,11 +118,7 @@ pub fn cleanup_candidates(
     app: AppHandle,
     retain_days: i64,
 ) -> Result<Vec<CleanupCandidate>, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    candidates_at(&conn, &key, retain_days)
+    with_database(&app, |_, key, conn| candidates_at(conn, key, retain_days))
 }
 
 pub(crate) fn candidates_at(
@@ -183,11 +174,15 @@ pub fn cleanup_archived(
     retain_days: i64,
     ids: Vec<String>,
 ) -> Result<CleanupResult, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    cleanup_at(&root, &conn, &key, retain_days, ids)
+    with_store(&app, |store| {
+        // 删除分块前先等进程内已读取路径的命令完成，数据库仍单独串行保存状态。
+        let _files = store
+            .spool_files
+            .write()
+            .map_err(|_| "spool files lock failed")?;
+        let conn = store.database()?;
+        cleanup_at(&store.root, &conn, &store.key, retain_days, ids)
+    })
 }
 
 pub(crate) fn cleanup_at(
@@ -304,7 +299,7 @@ mod tests {
             std::env::temp_dir().join(format!("edugrade-storage-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(spool_path(&root)).unwrap();
         let conn = Connection::open_in_memory().unwrap();
-        initialize_schema(&conn).unwrap();
+        crate::durable_store::schema::initialize_schema(&conn).unwrap();
         (root, conn, [61_u8; 32])
     }
     fn asset(

@@ -4,9 +4,11 @@ package review
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) SubmitGrade(ctx context.Context, tenantID string, id string, reviewerID string, input SubmitGradeInput) (SubmitResult, error) {
@@ -29,7 +31,7 @@ func (s *PostgresStore) SubmitGrade(ctx context.Context, tenantID string, id str
 	task, err := scanTask(tx.QueryRowContext(ctx, `
 	SELECT `+reviewTaskColumns+`
 FROM review_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -139,7 +141,7 @@ RETURNING id::text`, tenantID, task.ID, input.Score, taskContext.Question.Score,
 UPDATE review_task
 SET status = 'submitted', current_grade_id = NULLIF($3,'')::uuid,
   claim_expires_at = NULL, revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4
 RETURNING `+reviewTaskColumns+`
 `, tenantID, id, questionGradeID, input.ExpectedRevision))
 	if err != nil {
@@ -200,7 +202,11 @@ FROM review_task rt WHERE rt.tenant_id=$1::uuid AND rt.id=$2::uuid AND rt.scorin
 // 已完成父运行只允许自动请求读回已提交分数，调用方必须在锁住任务后再次核对终态。
 func lockScoringRunForGradeSubmissionTx(ctx context.Context, tx *sql.Tx, tenantID, id string, autoSubmit bool) (sql.NullString, bool, error) {
 	var runID sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT scoring_run_id::text FROM review_task WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL`, tenantID, id).Scan(&runID); err != nil {
+	// 回执检查在调用方先执行；新提交的非规范任务编号仍视为未找到。
+	if !db.IsCanonicalUUID(id) {
+		return runID, false, ErrNotFound
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT scoring_run_id::text FROM review_task WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, id).Scan(&runID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return runID, false, ErrNotFound
 		}

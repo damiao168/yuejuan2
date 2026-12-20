@@ -4,7 +4,7 @@ import { Check, Clock3, LoaderCircle, TriangleAlert } from "lucide-react";
 import { cancelQuestionRubricDraftJob, createQuestionRubricDraftJob, getQuestionRubricDraftJob, listQuestionRubricDraftJobs, type Question, type QuestionRubricSegment, type RubricDraftJob } from "../../api/papers";
 import { getUserErrorMessage } from "../../api/client";
 import type { PaperRubricViewContext } from "./paperRubricViewTypes";
-import "./paper-rubric-jobs.css";
+import styles from "./paper-rubric-jobs.module.css";
 
 export const rubricJobActive = (job?: RubricDraftJob) => Boolean(job && ["queued", "running", "cancelling"].includes(job.status));
 export const rubricJobLabel: Record<RubricDraftJob["status"], string> = { queued: "排队中", running: "生成中", cancelling: "取消中", cancelled: "已取消", succeeded: "建议已就绪", failed: "生成失败", stale: "建议已失效" };
@@ -15,7 +15,7 @@ function canonical(value: unknown): unknown {
   return value;
 }
 // 与后台来源快照比较同一组业务字段，忽略展示顺序及 JSON 对象属性顺序。
-export function rubricJobQuestionVersion(question: Question) {
+export function rubricJobQuestionVersion(question: RubricDraftJob["input"]["expected_question"]) {
   return JSON.stringify(canonical({ id: question.id, tenant_id: question.tenant_id, exam_id: question.exam_id, question_no: question.question_no,
     question_type: question.question_type, score: question.score, stem: question.stem ?? "", options: question.options, knowledge_points: question.knowledge_points,
     paper_import_source_refs: question.paper_import_source_refs?.length ? question.paper_import_source_refs : undefined,
@@ -127,7 +127,7 @@ function PaperRubricJobsSession({ examId, context, children }: Readonly<{ examId
       <p className="muted">同时生成最多 5 题，超出后排队。切换题目或刷新页面可继续；建议须核对后采用。</p>
       {error && <Alert type="warning" showIcon message={error} />}
       {!jobs.length && <Empty description="暂无生成任务" />}
-      <div className="rubric-job-list">{jobs.map(job => <RubricJobRow key={job.id} job={job} onJump={() => jump(job)} onCancel={() => cancel(job.id)} />)}</div>
+      <div className={styles.list}>{jobs.map(job => <RubricJobRow key={job.id} job={job} onJump={() => jump(job)} onCancel={() => cancel(job.id)} />)}</div>
     </Drawer>
   </Context.Provider>;
 }
@@ -135,7 +135,7 @@ function PaperRubricJobsSession({ examId, context, children }: Readonly<{ examId
 function RubricJobRow({ job, onJump, onCancel }: Readonly<{ job: RubricDraftJob; onJump: () => void; onCancel: () => Promise<void> }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  return <section className="rubric-job-row"><div><strong>第 {job.question_no} 题</strong><Tag>{rubricJobLabel[job.status]}</Tag></div>
+  return <section className={styles.row}><div><strong>第 {job.question_no} 题</strong><Tag>{rubricJobLabel[job.status]}</Tag></div>
     <small className="muted">{job.model_name} · {new Date(job.created_at).toLocaleString()}</small>
     {job.error && <p>{job.error}</p>}{job.status === "cancelling" && <p>结果将丢弃，调用结束后取消完成；本次调用可能计费。</p>}
     <Space><Button size="small" onClick={onJump}>查看题目</Button>
@@ -155,5 +155,5 @@ export function PaperRubricJobMarker({ questionId }: Readonly<{ questionId: stri
   const job = usePaperRubricJobs()?.latest.get(questionId);
   if (!job || job.status === "cancelled") return null;
   const Icon = job.status === "queued" ? Clock3 : job.status === "running" || job.status === "cancelling" ? LoaderCircle : job.status === "succeeded" ? Check : TriangleAlert;
-  return <span className={`rubric-job-marker is-${job.status}`} title={`AI ${rubricJobLabel[job.status]}`} aria-label={`AI ${rubricJobLabel[job.status]}`}><Icon size={11} /></span>;
+  return <span className={`${styles.marker} is-${job.status}`} title={`AI ${rubricJobLabel[job.status]}`} aria-label={`AI ${rubricJobLabel[job.status]}`}><Icon size={11} /></span>;
 }

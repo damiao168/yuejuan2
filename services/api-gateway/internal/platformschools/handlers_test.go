@@ -86,6 +86,28 @@ func TestPlatformSchoolHandlersRejectBadQueriesAndUnknownSchool(t *testing.T) {
 	}
 }
 
+func TestPlatformUsageRangeFollowsUTCLedgerDays(t *testing.T) {
+	// 当地已进入次日，但账本在 UTC 午夜才切换日期。
+	local := time.FixedZone("east", 8*60*60)
+	for _, tc := range []struct {
+		query              string
+		now                time.Time
+		wantStart, wantEnd string
+		wantDays           int
+	}{
+		{"window=today", time.Date(2026, 10, 2, 7, 59, 59, 0, local), "2026-10-01", "2026-10-01", 1},
+		{"window=7d", time.Date(2026, 10, 2, 8, 0, 0, 0, local), "2026-09-26", "2026-10-02", 7},
+		{"start_date=2026-03-08&end_date=2026-03-09", time.Time{}, "2026-03-08", "2026-03-09", 2},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/usage?"+tc.query, nil)
+		value, err := parseUsageRange(request, tc.now)
+		if err != nil || value.Start.Location() != time.UTC || value.End.Location() != time.UTC ||
+			value.Start.Format(time.DateOnly) != tc.wantStart || value.End.Format(time.DateOnly) != tc.wantEnd || value.Days != tc.wantDays {
+			t.Errorf("%s: range %+v, error %v", tc.query, value, err)
+		}
+	}
+}
+
 type platformSchoolReadModelCase struct {
 	path string
 	keys []string

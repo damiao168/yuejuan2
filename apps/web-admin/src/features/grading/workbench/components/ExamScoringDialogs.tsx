@@ -2,9 +2,9 @@ import { Alert, Button, Drawer, Input, Modal, Segmented, Select, Tooltip } from 
 import { useState } from "react";
 import { Eye, Search } from "lucide-react";
 import type { ScoringRunItem } from "../../../../api/review";
-import { ResponsiveTable } from "../../../../components/ResponsiveTable";
-import { ScoringPaperMonitor } from "../../../../components/ScoringPaperMonitor";
-import { StatusTag } from "../../../../components/StatusTag";
+import { ResponsiveTable } from "../../../../components/common/ResponsiveTable";
+import { ScoringPaperMonitor } from "./ScoringPaperMonitor";
+import { StatusTag } from "../../../../components/common/StatusTag";
 import { imageRecognitionSummary, scoringProgressLabel } from "../scoringProgress";
 import { confidenceTone, formatAnswer, gradingConclusion, questionTypeLabels, reasonLabels, recognitionDecisionLabels, recognitionSourceLabels, resultState, scoringItemStateLabels, taskStatusLabels } from "../gradingWorkbench.model";
 import type { ScoringResultState, ScoringResultType } from "../gradingWorkbench.types";
@@ -14,6 +14,7 @@ import { scoringReviewCategory, type ScoringReviewFilter } from "../scoringRevie
 import { GradingAIPlanSummary } from "./GradingAIPlanSettings";
 import { ImageGradingRecordLoader } from "./ImageGradingRecord";
 import { GradingMathMarkdown } from "./GradingMathMarkdown";
+import managementStyles from "../grading-management.module.css";
 
 interface ControllerProps { scoring: ExamScoringController; }
 
@@ -67,7 +68,7 @@ function ExamScoringResultsContent({ scoring }: Readonly<ControllerProps>) {
   const hasFilters = scoring.resultType !== "all" || scoring.resultState !== "all" || (scoring.resultReviewFilter ?? "all") !== "all" || Boolean(scoring.resultKeyword.trim());
   const clearFilters = () => { scoring.setResultType("all"); scoring.setResultState("all"); scoring.setResultReviewFilter("all"); scoring.setResultKeyword(""); };
   return <div className="automation-results">
-      <header className="grading-results-heading"><div><h1>答卷结果</h1><p>{papers.length} 份答卷 · {items.length} 道题 · 已确认 {confirmed}</p></div>
+      <header className={managementStyles.resultsHeading}><div><h1>答卷结果</h1><p>{papers.length} 份答卷 · {items.length} 道题 · 已确认 {confirmed}</p></div>
         <Button loading={scoring.actioning === "scoring-detail"} onClick={() => void scoring.showDetail()}>刷新结果</Button>
       </header>
       {scoring.detailError ? <Alert type="warning" showIcon message="答卷结果暂未更新" description={scoring.detailError} /> : null}
@@ -78,7 +79,7 @@ function ExamScoringResultsContent({ scoring }: Readonly<ControllerProps>) {
         <Input aria-label="搜索答卷结果" allowClear prefix={<Search size={15} />} value={scoring.resultKeyword} placeholder="搜索题号、答案或匿名码" onChange={(event) => scoring.setResultKeyword(event.target.value)} />
         {hasFilters ? <Button type="link" onClick={clearFilters}>清除筛选</Button> : null}
       </div>
-      <div className="grading-results-tools"><span>当前 {scoring.filteredItems.length} 道题</span><div>
+      <div className={managementStyles.resultsTools}><span>当前 {scoring.filteredItems.length} 道题</span><div>
         <Button type="text" aria-expanded={previewOpen} onClick={() => setPreviewOpen(open => !open)}>{previewOpen ? "收起整卷预览" : "查看整卷与评分标记"}</Button>
         <Button type="text" aria-pressed={recognitionDetails} onClick={() => setRecognitionDetails(open => !open)}>{recognitionDetails ? "收起识别详情" : "显示识别详情"}</Button>
       </div></div>
@@ -92,13 +93,13 @@ function ExamScoringResultsContent({ scoring }: Readonly<ControllerProps>) {
         ...(recognitionDetails ? [{ title: "识别置信度", width: 104, render: (_: unknown, item: ScoringRunItem) => typeof item.recognition_confidence === "number" ? <StatusTag tone={confidenceTone(item.recognition_confidence)}>{`${Math.round(item.recognition_confidence * 100)}%`}</StatusTag> : "—" }] : []),
         { title: "得分", width: 110, render: (_, item) => <div className="automation-result-cell"><strong>{typeof item.score === "number" ? `${item.score} / ${item.max_score ?? "—"}` : "—"}</strong><span>{item.grade_source === "ai_suggestion" ? "AI 建议分" : gradingConclusion(item)}</span></div> },
         { title: "处理结果", width: 190, render: (_, item) => { const state = resultState(item); return <div className="automation-result-cell"><StatusTag tone={state.tone}>{state.label}</StatusTag><span>{scoringItemExplanation(item)}</span></div>; } },
-        { title: "操作", width: 142, fixed: "right", render: (_, item) => <Button className="grading-view-answer" type="link" size="small" icon={<Eye size={14} />} loading={scoring.imageLoading === item.answer_segment_id} onClick={() => void scoring.showImage(item)}>查看作答与评分</Button> }
+        { title: "操作", width: 142, fixed: "right", render: (_, item) => <Button className={managementStyles.viewAnswer} type="link" size="small" icon={<Eye size={14} />} loading={scoring.imageLoading === item.answer_segment_id} onClick={() => void scoring.showImage(item)}>查看作答与评分</Button> }
       ]} />
     </div>;
 }
 
 export function ExamScoringResultsView(props: Readonly<ControllerProps>) {
-  return <section className="grading-results-workspace" aria-label="答卷结果"><ExamScoringResultsContent {...props} /></section>;
+  return <section className={managementStyles.resultsWorkspace} aria-label="答卷结果"><ExamScoringResultsContent {...props} /></section>;
 }
 
 export function ExamScoringResultsDrawer({ scoring }: Readonly<ControllerProps>) {
@@ -108,7 +109,7 @@ export function ExamScoringResultsDrawer({ scoring }: Readonly<ControllerProps>)
 export function ExamScoringImageDialog({ scoring }: Readonly<ControllerProps>) {
   const item = scoring.image?.item;
   return <Drawer title={scoring.image?.title ?? "作答详情"} open={Boolean(scoring.image)} width="min(1040px, 90vw)" onClose={scoring.closeImage} destroyOnHidden>
-    {item ? <div className="grading-answer-detail"><div><strong>识别结果</strong>{scoringRecognizedAnswer(item)}</div><div><strong>标准答案</strong>{scoringStandardAnswer(item)}</div><div><strong>处理说明</strong><p>{scoringItemExplanation(item)}</p></div></div> : null}
+    {item ? <div className={managementStyles.answerDetail}><div><strong>识别结果</strong>{scoringRecognizedAnswer(item)}</div><div><strong>标准答案</strong>{scoringStandardAnswer(item)}</div><div><strong>处理说明</strong><p>{scoringItemExplanation(item)}</p></div></div> : null}
     {scoring.image ? scoring.image.contentType.startsWith("image/") ? <div className="automation-image-preview"><img src={scoring.image.url} alt={scoring.image.title} /></div> : <Alert type="warning" showIcon message="该答题片段不是可直接预览的图片格式" /> : null}
     {item ? <ImageGradingRecordLoader key={`${item.answer_segment_id}:${item.input_version_id}`} item={item} /> : null}
   </Drawer>;

@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
 
 func waitPublicPageState(t *testing.T, cache *publicWebPageCache, matches func(publicWebPageCacheStats) bool) {
@@ -27,6 +29,64 @@ func waitPublicPageState(t *testing.T, cache *publicWebPageCache, matches func(p
 		case <-deadline.C:
 			t.Fatalf("shared reader did not reach expected state: %+v", cache.snapshot())
 		}
+	}
+}
+
+func TestPublicPageSharedPanicWakesWaitersAndAllowsRetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cache := newPublicWebPageCache()
+	var reports atomic.Int32
+	cache.reportPanic = func(_ context.Context, name, stack string) {
+		reports.Add(1)
+		if name != "school_public_page_fetch" || stack == "" || strings.Contains(stack, "synthetic private text") {
+			t.Errorf("unexpected cache panic report: worker=%s", name)
+		}
+	}
+	start, release := make(chan struct{}), make(chan struct{})
+	var started sync.Once
+	key := testPublicWebPageCacheKey(t, "https://example.test/page")
+	fetch := func(ctx context.Context) (WebPageContent, time.Duration, error) {
+		started.Do(func() { close(start) })
+		select {
+		case <-release:
+			panic("synthetic private text")
+		case <-ctx.Done():
+			return WebPageContent{}, 0, ctx.Err()
+		}
+	}
+	responses := make(chan error, 2)
+	read := func() {
+		_, _, _, err := cache.load(ctx, key, fetch)
+		responses <- err
+	}
+	go read()
+	select {
+	case <-start:
+	case <-ctx.Done():
+		t.Fatal("first read did not start")
+	}
+	go read()
+	waitPublicPageState(t, cache, func(stats publicWebPageCacheStats) bool { return stats.Fetching == 1 && stats.Waiters == 2 })
+	close(release)
+	for range 2 {
+		select {
+		case err := <-responses:
+			if !errors.Is(err, safego.ErrPanic) {
+				t.Fatalf("waiter received %v, want shared fetch failure", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("panicked fetch did not release its waiters")
+		}
+	}
+	if stats := cache.snapshot(); reports.Load() != 1 || stats.Active != 0 || stats.Fetching != 0 || stats.Waiters != 0 || stats.Items != 0 {
+		t.Fatalf("panicked fetch leaked state: reports=%d stats=%+v", reports.Load(), stats)
+	}
+	page, _, _, err := cache.load(ctx, key, func(context.Context) (WebPageContent, time.Duration, error) {
+		return WebPageContent{Text: "recovered"}, time.Second, nil
+	})
+	if err != nil || page.Text != "recovered" {
+		t.Fatalf("fresh read after panic: page=%+v error=%v", page, err)
 	}
 }
 
@@ -81,16 +141,16 @@ func TestPublicPageCoalescingBoundsTasksAndWaiters(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			cache.load(ctx, publicWebPageCacheKey(fmt.Sprintf("https://example.org/%d", index)), fetch)
+			cache.load(ctx, testPublicWebPageCacheKey(t, fmt.Sprintf("https://example.org/%d", index)), fetch)
 		}()
 	}
 	waitPublicPageState(t, cache, func(stats publicWebPageCacheStats) bool {
 		return stats.Active == publicWebPageMaxFlights && stats.Fetching == publicWebPageMaxFlights
 	})
-	if _, _, _, err := cache.load(t.Context(), publicWebPageCacheKey("https://example.org/overflow"), fetch); err == nil || !strings.Contains(err.Error(), "busy") {
+	if _, _, _, err := cache.load(t.Context(), testPublicWebPageCacheKey(t, "https://example.org/overflow"), fetch); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("new key exceeded active task limit: %v", err)
 	}
-	key := publicWebPageCacheKey("https://example.org/0")
+	key := testPublicWebPageCacheKey(t, "https://example.org/0")
 	for range publicWebPageMaxWaiters - 1 {
 		group.Add(1)
 		go func() { defer group.Done(); cache.load(ctx, key, fetch) }()
@@ -277,7 +337,7 @@ func BenchmarkPublicPageCacheLoad(b *testing.B) {
 	for _, mode := range []string{"cold", "hot", "burst"} {
 		b.Run(mode, func(b *testing.B) {
 			cache := newPublicWebPageCache()
-			key := publicWebPageCacheKey("https://example.org/page")
+			key := testPublicWebPageCacheKey(b, "https://example.org/page")
 			content := WebPageContent{Text: publicPageCacheBody, URL: "https://example.org/page", ReadAt: time.Now()}
 			fetch := func(context.Context) (WebPageContent, time.Duration, error) {
 				if mode == "burst" {
@@ -298,7 +358,7 @@ func BenchmarkPublicPageCacheLoad(b *testing.B) {
 			} else {
 				for index := 0; index < b.N; index++ {
 					if mode == "cold" {
-						key = publicWebPageCacheKey(fmt.Sprintf("https://example.org/%d", index))
+						key = testPublicWebPageCacheKey(b, fmt.Sprintf("https://example.org/%d", index))
 					}
 					cache.load(b.Context(), key, fetch)
 				}

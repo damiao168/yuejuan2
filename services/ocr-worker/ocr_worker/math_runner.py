@@ -4,21 +4,34 @@ import hashlib
 import json
 import math
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib import error, request
 
-from edugrade_worker_runtime import ResponseValidationError, read_json_response
+from edugrade_worker_runtime import (
+    ResponseValidationError,
+    TaskLeaseContext,
+    read_json_response,
+)
+from edugrade_worker_runtime.gateway import open_gateway_request as _open_request
+from edugrade_worker_runtime.tracing import internal_request_headers
 
-from .api import APIError, _open_request
+from .api import APIError, AuthenticationError
 from .recognition_router import RecognitionRouter, RegionKind
-from .runner import WorkerConfig, _LeaseHeartbeat
+from .runner import WorkerConfig, _api_retryable, _LeaseHeartbeat, _task_lease
 
 
+@dataclass(frozen=True)
 class MathVerificationClient:
-    def __init__(self, base_url: str, token: str, timeout: float = 5.0) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.token = token
-        self.timeout = timeout
+    base_url: str
+    token: str = field(repr=False)
+    timeout: float = 5.0
+    trace_id: str | None = None
+
+    def with_trace(self, trace_id: str | None) -> MathVerificationClient:
+        # 同一实例可能服务并行任务。每次生成独立的请求上下文，只传追踪信息给数学核验服务。
+        return replace(self, trace_id=trace_id)
 
     def normalize(self, latex: str) -> dict[str, Any]:
         return self._post("normalize", {"latex": latex, "domain": {"domain": "real"}})
@@ -34,15 +47,20 @@ class MathVerificationClient:
     def _post(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(payload).encode()
         req = request.Request(
-            f"{self.base_url}/internal/math/{operation}",
+            f"{self.base_url.rstrip('/')}/internal/math/{operation}",
             data=body,
-            headers={"Content-Type": "application/json", "X-EduGrade-Internal-Token": self.token},
+            headers={
+                "Content-Type": "application/json",
+                "X-EduGrade-Internal-Token": self.token,
+                **internal_request_headers(self.trace_id),
+            },
             method="POST",
         )
         try:
             with _open_request(req, timeout=self.timeout) as response:
                 return json.loads(read_json_response(response).decode())
         except error.HTTPError as exc:
+            exc.close()
             if exc.code == 422:
                 return {"status": "uncertain", "reason_code": "unsupported_expression"}
             raise APIError("math verification request failed") from exc
@@ -57,12 +75,16 @@ class MathUnderstandingRunner:
         self,
         *,
         api: Any,
-        router: RecognitionRouter,
         verifier: MathVerificationClient,
         config: WorkerConfig,
+        router: RecognitionRouter | None = None,
+        router_for_task: Callable[[TaskLeaseContext], RecognitionRouter] | None = None,
     ) -> None:
+        if (router is None) == (router_for_task is None):
+            raise ValueError("configure exactly one math recognition router or task factory")
         self.api = api
         self.router = router
+        self.router_for_task = router_for_task
         self.verifier = verifier
         self.config = config
 
@@ -74,49 +96,53 @@ class MathUnderstandingRunner:
 
     def _process(self, runtime_task: dict[str, Any]) -> None:
         started = time.monotonic()
-        runtime_id = str(runtime_task.get("id", ""))
-        lease = str(runtime_task.get("lease_token", ""))
-        self.api.activate_task(runtime_task, self.config.worker_id)
-        if runtime_task.get("source_type") != "answer_segment" or not runtime_id or not lease:
-            self.api.fail_runtime_task(runtime_id, lease, "invalid_math_runtime_payload", False, 0)
+        lease = _task_lease(runtime_task, self.config.worker_id)
+        if runtime_task.get("source_type") != "answer_segment":
+            self.api.fail_runtime_task(lease, "invalid_math_runtime_payload", False, 0)
             return
         with _LeaseHeartbeat(
             api=self.api,
-            runtime_task_id=runtime_id,
-            lease_token=lease,
-            worker_id=self.config.worker_id,
+            lease=lease,
             interval=self.config.heartbeat_interval,
             lease_seconds=self.config.lease_seconds,
             request_timeout=self.config.heartbeat_timeout,
         ) as heartbeat:
             try:
-                task_input = self.api.get_math_task_input(runtime_id)
+                task_input = self.api.get_math_task_input(lease)
                 task = task_input["task"]
                 subject = str(task["subject_code"])
                 if subject not in {"mathematics", "physics", "chemistry"}:
                     raise ValueError("formula recognition is not enabled for this subject")
-                image = self.api.download(str(task_input["image_url"]))
+                image = self.api.download(str(task_input["image_url"]), lease)
                 # 下载与领取之间可能已重新裁切；字节必须对应任务记录的输入，不能用新图标旧哈希。
                 expected_hash = str(task["input_hash"]).removeprefix("sha256:").lower()
                 if hashlib.sha256(image).hexdigest() != expected_hash:
                     raise ValueError("math_input_hash_changed")
                 kind = RegionKind(str(task.get("region_kind", "unknown")))
-                routed = self.router.recognize(subject, kind, image)
-                artifact = _build_artifact(task, routed, self.verifier)
+                router = self.router_for_task(lease) if self.router_for_task is not None else self.router
+                assert router is not None
+                routed = router.recognize(subject, kind, image)
+                if self.router_for_task is not None:
+                    # 新模型给出的分数未经数学准入校准，候选和符号核验仍需人工确认。
+                    routed = replace(
+                        routed, requires_human_review=True,
+                        text_engine=router.text_engine.engine_name, text_engine_version=router.text_engine.model_version,
+                    )
+                artifact = _build_artifact(task, routed, self.verifier.with_trace(lease.trace_id))
                 heartbeat.stop()
                 self.api.complete_math_task(
-                    runtime_id,
                     lease,
                     artifact,
                     int((time.monotonic() - started) * 1000),
                 )
-            except (APIError, KeyError, TypeError, ValueError):
+            except AuthenticationError:
+                raise
+            except (APIError, KeyError, TypeError, ValueError) as exc:
                 heartbeat.stop()
                 self.api.fail_runtime_task(
-                    runtime_id,
                     lease,
                     "math_understanding_failed",
-                    True,
+                    not isinstance(exc, APIError) or _api_retryable(exc),
                     int((time.monotonic() - started) * 1000),
                 )
 
@@ -188,8 +214,8 @@ def _text_artifact_blocks(routed: Any, input_hash: str, image_size: tuple[int, i
                 "bbox": _box(text_block.bbox, image_size),
                 "text": text_block.text,
                 "normalized": " ".join(text_block.text.split()),
-                "recognition_engine": "paddleocr",
-                "recognition_version": "pp-ocrv5",
+                "recognition_engine": routed.text_engine or "paddleocr",
+                "recognition_version": routed.text_engine_version or "pp-ocrv5",
                 "recognition_confidence": _confidence(text_block.confidence),
                 "structure_confidence": _confidence(text_block.confidence),
                 "source_image_hash": input_hash,

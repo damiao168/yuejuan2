@@ -1,3 +1,4 @@
+import type { SubjectCode } from "@edugrade/sdk";
 import { examSubjectLabel, examSubjectOptions } from "./examStatus";
 
 export function normalizeTeachingSubject(subject: string): string {
@@ -17,7 +18,14 @@ export function normalizeTeachingSubjects(subjects: readonly string[] = []): str
 export const teachingSubjectOptions = examSubjectOptions.map(option => ({
   ...option, value: normalizeTeachingSubject(option.value)
 }));
-const knownSubjects = new Set(teachingSubjectOptions.map(option => option.value));
+const knownSubjects: Record<SubjectCode, true> = {
+  chinese: true, mathematics: true, english: true, physics: true, chemistry: true,
+  biology: true, history: true, geography: true, ethics_politics: true,
+};
+
+export function isTeachingSubjectCode(code: string): code is SubjectCode {
+  return Object.prototype.hasOwnProperty.call(knownSubjects, code);
+}
 
 export function isSubjectManagedTeacher(roles: readonly string[]): boolean {
   // 管理员的学校管理范围不由任教学科决定，兼任教师时也不在资料表单中改写其授权。
@@ -36,7 +44,7 @@ export function canTeachSubjects(user: { roles: string[]; teaching_subjects?: st
   // 一次分配可能跨题、跨考试，教师必须能任教本次所有学科；未知学科不能推测为可分配。
   return subjects.length > 0 && subjects.every(subject => {
     const code = normalizeTeachingSubject(subject);
-    return knownSubjects.has(code) && teaching.has(code);
+    return isTeachingSubjectCode(code) && teaching.has(code);
   });
 }
 

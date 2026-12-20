@@ -27,7 +27,7 @@ func NewHandler(store Store, audit auth.Store) *Handler {
 	return &Handler{store: store, audit: audit}
 }
 
-// 租户创建只允许平台管理员；后续写入都沿用当前用户的租户和资源范围。
+// 平台管理员在本租户读取开户模板，学校及首位管理员只写入服务端新建的租户。
 func (h *Handler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 	if !isPlatformTenant(r) {
 		httpx.Error(w, r, http.StatusForbidden, "platform_tenant_required", "tenant administration requires the platform tenant")

@@ -2,11 +2,52 @@ package exam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 )
+
+func TestExamSessionCommandRequestHashUsesClientCreationRules(t *testing.T) {
+	const key = "synthetic-session-command"
+	input := CreateSessionInput{
+		SchoolID: "school", GradeID: "grade", Name: "Synthetic session", ExamType: "quiz",
+		GradingMode: "human_review_required", PublishPolicy: "manual_after_confirmation", ClassIDs: []string{"class"},
+		Subjects: []SessionSubjectInput{{Subject: "physics", TotalScore: 10, DurationMinutes: 30}},
+	}
+	for _, mode := range []string{"quick", "materials", "template"} {
+		t.Run(mode, func(t *testing.T) {
+			wire := input
+			wire.Subjects = append([]SessionSubjectInput(nil), input.Subjects...)
+			wire.CreationMode, wire.TemplateID = mode, "synthetic-template"
+			wire.Subjects[0].Sections = []BlueprintSectionInput{{Title: "Synthetic section", QuestionType: "short_answer", QuestionCount: 1, ScorePerQuestion: 10}}
+			body, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "template" {
+				wire.TemplateID = ""
+				wire.Subjects[0].Sections = nil
+			}
+			want, err := examSessionCommandHash(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ExamSessionCommandRequestHash(key, body); err != nil || got != want {
+				t.Fatalf("business hash=%s want=%s err=%v", got, want, err)
+			}
+			wire.CommandID = "different-command-key"
+			invalid, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ExamSessionCommandRequestHash(key, invalid); err == nil {
+				t.Fatal("another body command key was accepted")
+			}
+		})
+	}
+}
 
 func TestExamSessionCommandReplayAndRecovery(t *testing.T) {
 	store := NewMemoryStore()

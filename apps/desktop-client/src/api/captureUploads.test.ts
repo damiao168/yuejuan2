@@ -22,16 +22,25 @@ describe("resumable capture upload", () => {
     const sha256 = await sha256ForFile(file);
     const upload = {remote_upload_id:"saved-upload", exam:"exam", batch:"batch", sha256,
       size:file.size, mime:file.type, chunk_size:4, confirmed_offset:file.size, status:"finalizing"};
-    const fetchMock = vi.fn()
+    const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(response({command_id:"stable-command", status:"processing", upload}))
       .mockResolvedValueOnce(response({...upload, status:"completed", capture_file_id:"capture"}));
     vi.stubGlobal("fetch", fetchMock);
+    const { signal } = new AbortController();
     const completed = await resumeCaptureUpload(new DesktopApiClient({baseUrl:"https://grading.example.edu"}), {
       file, exam:"exam", batch:"batch", idempotency_key:"stable-command", remoteUploadId:"saved-upload"
-    }, () => {});
+    }, () => {}, signal);
     expect(completed.status).toBe("completed");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1][0]).toContain("/saved-upload/complete");
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "https://grading.example.edu/api/v1/capture/uploads/saved-upload", expect.objectContaining({
+      method: "GET"
+    }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "https://grading.example.edu/api/v1/capture/uploads/saved-upload/complete", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ sha256 })
+    }));
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(signal);
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(signal);
   });
   it("recovers a completed durable upload without init or byte transfer", async () => {
     const file = scanFile([1,2,3]);
@@ -102,6 +111,7 @@ describe("resumable capture upload", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const progress: number[] = [];
+    const { signal } = new AbortController();
     const completed = await resumeCaptureUpload(
       new DesktopApiClient({ baseUrl: "https://grading.example.edu", getToken: () => "test-token" }),
       {
@@ -112,12 +122,21 @@ describe("resumable capture upload", () => {
       },
       (update) => {
         progress.push(update.confirmedOffset);
-      }
+      },
+      signal
     );
 
     expect(completed.status).toBe("completed");
     expect(progress).toEqual([3, 6, 8, 8]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    const [initUrl, initOptions] = fetchMock.mock.calls[0];
+    const initHeaders = new Headers(initOptions?.headers);
+    expect(initUrl).toBe("https://grading.example.edu/api/v1/capture/uploads:init");
+    expect(initOptions?.method).toBe("POST");
+    expect(initOptions?.signal).toBe(signal);
+    expect(initHeaders.get("Authorization")).toBe("Bearer test-token");
+    expect(initHeaders.get("Idempotency-Key")).toBeTruthy();
+    expect(JSON.parse(String(initOptions?.body))).toMatchObject({ idempotency_key: "stable-spool-key" });
     expect(fetchMock.mock.calls.slice(1, 3).map(([url, init]) => ({
       url: String(url),
       offset: new Headers(init?.headers).get("Upload-Offset")

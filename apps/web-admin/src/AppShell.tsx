@@ -1,20 +1,22 @@
-import { PendingBusinessCommands } from "./components/PendingBusinessCommands";
+import { PendingBusinessCommands } from "./features/business-commands/PendingBusinessCommands";
 import { setBusinessCommandScope } from "./api/businessCommand";
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter, useRouterState } from "@tanstack/react-router";
-import { App as AntApp, ConfigProvider } from "antd";
+import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { App as AntApp } from "antd";
 import "antd/dist/reset.css";
 import { changePassword, getCurrentUser, lockCurrentSession, login as loginWithPassword, logout as logoutSession, reauthenticate as reauthenticateSession, type LoginResponse } from "./api/auth";
+import { apiClient, SESSION_EXPIRED_EVENT } from "./api/client";
 import { listSchools } from "./api/org";
-import { sessionFromAuthUser, type SessionUser } from "./auth/session";
+import { displayNameOrUsername, normalizeDisplayName, sessionFromAuthUser, type SessionUser } from "./auth/session";
+import { AuthProvider } from "./auth/AuthContext";
 import { createSessionLifecycle } from "./auth/sessionLifecycle";
 import { loginErrorMessage } from "./auth/loginError";
 import { clearAllReviewDraftFallbacks, clearReviewDraftFallbacks } from "./auth/reviewDraftFallback";
 import { clearLegacyRememberedLogin, clearPublicComputerData, passwordMinimumForRoles } from "./auth/loginSecurity";
 import { StepUpProvider } from "./auth/stepUpContext";
-import { AppLayout } from "./components/AppLayout";
-import { LoadingState } from "./components/PageState";
+import { AppLayout } from "./router/layout/AppLayout";
+import { LoadingState } from "./components/common/PageState";
 import { LoginPage } from "./pages/LoginPage";
 import { ActivationPage } from "./pages/ActivationPage";
 import { RecoveryPage } from "./pages/RecoveryPage";
@@ -31,8 +33,7 @@ import {
 import type { LoginFormValues } from "./pages/LoginPage";
 import { legacyRedirectForPath, normalizeEntryPath } from "./router/navigation";
 import { OnboardingGate } from "./features/onboarding/OnboardingGate";
-import { renderAppRouteContent } from "./router/pageRendering";
-import { RouteContent } from "./router/RouteContent";
+import { AppRouteParamsContext } from "./router/AuthenticatedRouteContent";
 import "./router/route-content.css";
 import { SchoolAssistantProvider } from "./features/school-assistant/SchoolAssistantProvider";
 import { clearConversationRefresh } from "./features/school-assistant/conversationRefresh";
@@ -50,17 +51,25 @@ export function AppShell() {
     publishUser: setUser,
     bindCommandScope: setBusinessCommandScope,
     onTransition: () => refreshSession(),
+    onSessionChange: (active, locked) => apiClient.setSession(active, locked),
   }));
   const sessionGeneration = session.generation;
   const [authLoading, setAuthLoading] = useState(true);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | undefined>();
+  const [loginNotice, setLoginNotice] = useState<string>();
   const [loginSchoolCode, setLoginSchoolCode] = useState("");
   const [logoutState, setLogoutState] = useState<"idle" | "pending" | "failed">(() => hasPendingLogout() ? "pending" : "idle");
   const routerPath = useRouterState({
-    select: (state) => `${state.location.pathname}${state.location.searchStr}`
+    select: (state) => state.matches[0]?.context.appRoutePath ?? `${state.location.pathname}${state.location.searchStr}`
   });
   const path = normalizeEntryPath(routerPath);
+  const routeSession = router.options.context.routeSession;
+  useLayoutEffect(() => {
+    // 路由只借用已提交的身份作预检查，恢复和认证写请求仍由 AppShell 的会话队列管理。
+    routeSession.user = user;
+    return () => { routeSession.user = null; };
+  }, [routeSession, user]);
   const revokeSession = useCallback(async () => {
     clearConversationRefresh();
     setLogoutState("pending");
@@ -74,6 +83,33 @@ export function AppShell() {
     }
   }, [session]);
 
+  const clearLocalSession = useCallback(() => {
+    const previousUser = session.user;
+    // 先使业务命令失效，再取消读请求与清缓存；已发出的远端写入仍需按原命令查询回执。
+    session.begin();
+    clearConversationRefresh();
+    if (previousUser?.id) {
+      clearReviewDraftFallbacks(previousUser.id);
+      if (previousUser.publicComputer) clearPublicComputerData(previousUser.tenant, previousUser.id);
+    }
+    void queryClient.cancelQueries();
+    queryClient.clear();
+    setAuthLoading(false);
+    setLoginLoading(false);
+    setLoginError(undefined);
+  }, [queryClient, session]);
+
+  useEffect(() => {
+    const expireSession = () => {
+      if (!session.user) return;
+      // 网关已拒绝当前会话，直接清除本机状态，避免排队的退出请求影响下一次登录。
+      clearLocalSession();
+      setLoginNotice("登录状态已失效，请重新登录");
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, expireSession);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, expireSession);
+  }, [clearLocalSession, session]);
+
   useEffect(() => {
     if (user?.mustChangePassword || !user?.permissions.includes("org:manage") || user.school !== user.tenant) {
       return;
@@ -83,8 +119,8 @@ export function AppShell() {
     listSchools()
       .then((response) => {
         const school = response.schools[0];
-        if (active && school && session.isCurrent(generation)) {
-          session.updateUser(generation, { ...user, school: school.name });
+        if (active && school && session.user && session.isCurrent(generation)) {
+          session.updateUser(generation, { ...session.user, school: school.name });
         }
       })
       .catch(() => undefined);
@@ -181,8 +217,10 @@ export function AppShell() {
     clearConversationRefresh();
     setLoginSchoolCode(schoolCode);
     session.commit(generation, nextUser);
-    if (defaultExperience(nextUser) !== "student") router.history.push(nextPath);
-  }, [router, session]);
+    // 过期时登录表单留在原地址，重新认证后沿用该深链和路由权限检查。
+    if (defaultExperience(nextUser) !== "student" && !loginNotice) router.history.push(nextPath);
+    setLoginNotice(undefined);
+  }, [router, session, loginNotice]);
 
   const authenticateWechat = useCallback(async (authenticate: () => Promise<LoginResponse | undefined>) => {
     const generation = session.begin();
@@ -213,25 +251,25 @@ export function AppShell() {
     }
   };
 
-  const logout = () => {
+  const logout = useCallback(() => {
     if (!session.isCurrent(sessionGeneration)) return;
-    const previousUser = session.user;
-    // 退出意图先清当前标签页的聊天检查点；普通卸载不能清，否则刷新仍会丢对话。
-    clearConversationRefresh();
-    session.begin();
-    setAuthLoading(false);
-    setLoginLoading(false);
-    setLoginError(undefined);
-    if (previousUser?.id) {
-      clearReviewDraftFallbacks(previousUser.id);
-      if (previousUser.publicComputer) clearPublicComputerData(previousUser.tenant, previousUser.id);
-    }
-    // 先使业务命令失效，再取消读请求与清缓存；已经发出的远端写入仍需按原命令查询回执。
-    void queryClient.cancelQueries();
-    queryClient.clear();
+    clearLocalSession();
     rememberPendingLogout(true);
     void revokeSession();
-  };
+  }, [clearLocalSession, revokeSession, session, sessionGeneration]);
+
+  const onProfileSaved = useCallback((displayName: string, loginIdentityChanged: boolean) => {
+    // 只处理提交时的会话。姓名更新不能覆盖期间补齐的学校信息，也不能让旧响应退出新账号。
+    const current = session.user;
+    if (!current || !session.isCurrent(sessionGeneration)) return;
+    if (loginIdentityChanged) {
+      // 网关已撤销旧凭据，无需再向可能已切换账号的浏览器发送退出请求。
+      clearLocalSession();
+      setLoginNotice("资料已保存，登录信息已变更，请重新登录。");
+      return;
+    }
+    session.updateUser(sessionGeneration, { ...current, displayName: normalizeDisplayName(displayName), name: displayNameOrUsername(displayName, current.username) });
+  }, [clearLocalSession, session, sessionGeneration]);
 
   const reauthenticate = useCallback(async (password: string) => {
     session.assertCurrent(sessionGeneration);
@@ -274,21 +312,19 @@ export function AppShell() {
 
   if (authLoading) {
     return (
-      <ConfigProvider>
-        <AntApp>
-          <LoadingState label="正在恢复登录状态" />
-        </AntApp>
-      </ConfigProvider>
+      <AntApp>
+        <LoadingState label="正在恢复登录状态" />
+      </AntApp>
     );
   }
 
   if (user && defaultExperience(user) === "student") {
-    return <ConfigProvider><AntApp><LoadingState label="正在进入学生成绩页" /></AntApp></ConfigProvider>;
+    return <AntApp><LoadingState label="正在进入学生成绩页" /></AntApp>;
   }
 
   // 放在激活/恢复和业务路由之前；改URL也不能挂载初始密码会话的业务内容。
   if (user?.mustChangePassword) {
-    return <ConfigProvider><AntApp><FirstPasswordChange key={`${user.tenant}:${user.id}:${sessionGeneration}`} minimumPasswordLength={passwordMinimumForRoles(user.roles)} onChangePassword={changeInitialPassword} onLogout={logout} /></AntApp></ConfigProvider>;
+    return <AntApp><FirstPasswordChange key={`${user.tenant}:${user.id}:${sessionGeneration}`} minimumPasswordLength={passwordMinimumForRoles(user.roles)} onChangePassword={changeInitialPassword} onLogout={logout} /></AntApp>;
   }
 
   const activationPath = window.location.pathname === "/activate";
@@ -301,61 +337,51 @@ export function AppShell() {
       router.history.replace(loginPath);
     };
     return (
-      <ConfigProvider>
-        <AntApp>
-          {activationPath ? <ActivationPage onComplete={returnToLogin} /> : <RecoveryPage onComplete={returnToLogin} />}
-        </AntApp>
-      </ConfigProvider>
+      <AntApp>
+        {activationPath ? <ActivationPage onComplete={returnToLogin} /> : <RecoveryPage onComplete={returnToLogin} />}
+      </AntApp>
     );
   }
 
   if (!user) {
     return (
-      <ConfigProvider>
-        <AntApp>
-          <LoginPage
-            onLogin={login}
-            onWechatAuthenticate={authenticateWechat}
-            loading={loginLoading}
-            error={loginError}
-          />
-        </AntApp>
-      </ConfigProvider>
+      <AntApp>
+        <LoginPage
+          onLogin={login}
+          onWechatAuthenticate={authenticateWechat}
+          loading={loginLoading}
+          error={loginError}
+          notice={loginNotice ?? (new URLSearchParams(window.location.search).get("session_expired") === "1" ? "登录状态已失效，请重新登录" : undefined)}
+        />
+      </AntApp>
     );
   }
 
-  // 普通导航只在新模块加载期间保留旧画面，取数由目标页展示；账户、身份或授权变化时立即清除旧范围内容。
-  const routeScopeKey = JSON.stringify([user.tenant, user.id, experience,
-    [...user.roles].sort(), [...user.permissions].sort(), user.organizationScope, user.publicComputer]);
-  const content = renderAppRouteContent({
-    user, route, path, experience, navigationExperience, examWorkspace, queryClient, navigate, logout
-  });
-
   return (
     <AntApp>
-      <StepUpProvider onReauthenticate={reauthenticate}>
-        <AppLayout
-          user={user}
-          currentRoute={route}
-          examWorkspaceSection={examWorkspace?.section}
-          experience={navigationExperience}
-          availableExperiences={availableExperiences(user)}
-          onNavigate={navigate}
-          onExperienceChange={changeExperience}
-          onLogout={logout}
-          onLockSession={lockSession}
-          onReauthenticate={reauthenticate}
-          shellMode={experience === "teacher" && (route.path === "/grading" || examWorkspace?.section === "grading") ? "grading" : "standard"}
-        >
-          <SchoolAssistantProvider user={user} onNavigate={navigate} locationKey={`${navigationExperience}:${canonicalPath}`}>
-            <OnboardingGate user={user} currentPath={canonicalPath} navigate={navigate} />
-            <PendingBusinessCommands key={`${user.tenant}:${user.id}`} tenant={user.tenant} actor={user.id} onNavigate={navigate} />
-            <RouteContent scopeKey={routeScopeKey} locationKey={`${navigationExperience}:${path}`} title={route.title}>
-              {content}
-            </RouteContent>
-          </SchoolAssistantProvider>
-        </AppLayout>
-      </StepUpProvider>
+      <AuthProvider user={user} logout={logout} onProfileSaved={onProfileSaved}>
+        <StepUpProvider onReauthenticate={reauthenticate}>
+          <AppLayout
+            currentRoute={route}
+            examWorkspaceSection={examWorkspace?.section}
+            experience={navigationExperience}
+            availableExperiences={availableExperiences(user)}
+            onNavigate={navigate}
+            onExperienceChange={changeExperience}
+            onLockSession={lockSession}
+            onReauthenticate={reauthenticate}
+            shellMode={experience === "teacher" && (route.path === "/grading" || examWorkspace?.section === "grading") ? "grading" : "standard"}
+          >
+            <SchoolAssistantProvider user={user} onNavigate={navigate} locationKey={`${navigationExperience}:${canonicalPath}`}>
+              <OnboardingGate user={user} currentPath={canonicalPath} navigate={navigate} />
+              <PendingBusinessCommands key={`${user.tenant}:${user.id}`} tenant={user.tenant} actor={user.id} onNavigate={navigate} />
+              <AppRouteParamsContext.Provider value={{ route, path, experience, navigationExperience, examWorkspace, navigate }}>
+                <Outlet />
+              </AppRouteParamsContext.Provider>
+            </SchoolAssistantProvider>
+          </AppLayout>
+        </StepUpProvider>
+      </AuthProvider>
     </AntApp>
   );
 }

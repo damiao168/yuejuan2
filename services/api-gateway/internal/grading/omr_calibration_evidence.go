@@ -4,18 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"encoding/hex"
 	"encoding/json"
 	"sort"
 	"strings"
+
+	database "edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
 func (s *PostgresStore) populateOMRCalibrationCasesTx(ctx context.Context, tx *sql.Tx, tenantID string, session OMRCalibrationSession, questions []calibrationQuestion) error {
-	questionIDsRaw, err := json.Marshal(session.QuestionIDs)
-	if err != nil {
-		return ErrInvalidInput
-	}
+	// 冻结题目 ID 按原文本规则匹配。旧数据中的非规范写法不能选中实际题块。
+	questionIDs := database.CanonicalUUIDFilters(session.QuestionIDs)
 	// 先取每题块最新的同配置结果，再按固定种子分层抽样；样本写入后不随后续识别更新。
 	// 优先抽取稀缺选项和结果层不等于保证覆盖，审批前仍须检查实际样本分布。
 	rows, err := tx.QueryContext(ctx, `
@@ -32,7 +32,7 @@ WITH latest_by_segment AS (
   LEFT JOIN agent_worker_task task ON task.tenant_id=o.tenant_id AND task.id=o.runtime_task_id
     AND task.source_type='omr_run' AND task.source_id=o.id
   WHERE o.tenant_id=$1::uuid AND o.template_id=$2::uuid AND o.template_content_hash=$3
-    AND seg.question_id::text IN (SELECT jsonb_array_elements_text($4::jsonb))
+    AND seg.question_id=ANY($4::uuid[])
     AND o.profile_version=$5 AND o.profile_hash=$6
     AND o.reference_file_asset_id=$7::uuid AND o.reference_sha256=$8
     AND o.status='completed' AND o.decision IS NOT NULL AND o.confidence IS NOT NULL
@@ -76,13 +76,14 @@ ORDER BY
     ELSE 1
   END,
   bucket_rank,md5(id || $10)
-LIMIT $13`, tenantID, session.TemplateID, session.TemplateContentHash, questionIDsRaw,
+LIMIT $13`, tenantID, session.TemplateID, session.TemplateContentHash, questionIDs,
 		session.ProfileVersion, session.ProfileHash, session.ReferenceFileAssetID, session.ReferenceSHA256,
 		session.MinimumConfidence, session.SampleSeed, session.MinimumSamplesPerOption,
 		session.MinimumSamplesPerStratum, session.MinimumSamples)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	type candidate struct {
 		runID, segmentID, questionID, questionNo string
 		cropSHA256, decision, sampleStratum      string

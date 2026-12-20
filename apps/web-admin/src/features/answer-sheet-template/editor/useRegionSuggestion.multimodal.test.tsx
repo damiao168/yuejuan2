@@ -11,11 +11,11 @@ import { useRegionSuggestion } from "./useRegionSuggestion";
 
 const mocks = vi.hoisted(() => ({
   message: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
-  render: vi.fn(), frames: vi.fn(), createOCR: vi.fn(), dispatch: vi.fn()
+  render: vi.fn(), frames: vi.fn(), dispatch: vi.fn()
 }));
 vi.mock("antd", () => ({ App: { useApp: () => ({ message: mocks.message }) } }));
 vi.mock("../../../api/client", () => ({ getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
-vi.mock("./answerSheetOCR", () => ({ renderAnswerSheetPage: mocks.render, createAnswerSheetOCR: mocks.createOCR }));
+vi.mock("./renderAnswerSheetPage", () => ({ renderAnswerSheetPage: mocks.render }));
 vi.mock("./answerSheetImageRegions", () => ({ detectAnswerSheetFrames: mocks.frames }));
 
 type HookInput = Parameters<typeof useRegionSuggestion>[0];
@@ -84,7 +84,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     expect(analyze.mock.calls.map(([input]) => input.pageNo)).toEqual([1, 2]);
     expect(analyze.mock.calls[0][0].frames).toEqual(frames);
     expect(source.pages[0].getTextContent).not.toHaveBeenCalled();
-    expect(mocks.createOCR).not.toHaveBeenCalled();
     expect(action().pages.get(1)?.map(item => item.question_id)).toEqual(["q1", "q2"]);
     expect(current.suggestionProgress).toEqual({ completed: 2, total: 2 });
     expect(current.suggestionModel).toBe("vision-model");
@@ -97,7 +96,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     await mount({ pdfRef: { current: source.document } });
     await act(async () => current.suggestQuestionRegions());
     expect(action().pages.get(1)).toMatchObject([{ question_id: "q2", x: .05 }, { question_id: "q1", x: .55 }]);
-    expect(mocks.createOCR).not.toHaveBeenCalled();
   });
 
   it("keeps only unassociated geometry when the model fails rather than applying perfect-looking local associations", async () => {
@@ -107,10 +105,9 @@ describe("multimodal-first answer-sheet suggestions", () => {
     await act(async () => current.suggestQuestionRegions());
     expect(analyze).toHaveBeenCalledOnce();
     expect(mocks.dispatch).not.toHaveBeenCalled();
-    expect(mocks.createOCR).not.toHaveBeenCalled();
     expect(current.unassignedRegions.get(1)).toHaveLength(2);
     expect(current.unassignedRegions.get(1)?.every(item => !item.question_id)).toBe(true);
-    expect(current.suggestionError).toContain("未使用本地 OCR 自动关联");
+    expect(current.suggestionError).toContain("多模态后台分析未完成");
     expect(current.suggestionTone).toBe("warning");
     expect(mocks.message.success).not.toHaveBeenCalled();
     expect(current.suggestionModel).toBeUndefined();
@@ -137,7 +134,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     await act(async () => current.suggestQuestionRegions());
     expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ frames: [], pageNo: 1 }));
     expect(action().pages.get(1)).toHaveLength(2);
-    expect(mocks.createOCR).not.toHaveBeenCalled();
   });
 
   it("retains identity-only recognition without exposing those frames as unassociated questions", async () => {
@@ -150,7 +146,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     expect(mocks.dispatch).toHaveBeenCalledWith({ type: "suggestIdentityRegions", pages: new Map([[1, [identity]]]) });
     expect(current.unassignedRegions.size).toBe(0);
     expect(mocks.message.success).toHaveBeenCalledWith(expect.stringContaining("已自动对应 0 道题及 1 个身份信息区域"));
-    expect(mocks.createOCR).not.toHaveBeenCalled();
   });
 
   it("retains identity geometry alongside questions without changing question coverage", async () => {
@@ -280,7 +275,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     expect(layout.editor_state?.candidates).toEqual([]);
     expect(current.unassignedRegions.size).toBe(0);
     expect(current.objectiveGroups.size).toBe(0);
-    expect(mocks.createOCR).not.toHaveBeenCalled();
   });
 
   it("preserves pending choice blocks during temporary readonly but invalidates them with question types and source versions", async () => {
@@ -334,7 +328,6 @@ describe("multimodal-first answer-sheet suggestions", () => {
     expect(mocks.dispatch).not.toHaveBeenCalled();
     expect(current.unassignedRegions.get(1)).toHaveLength(2);
     expect(current.suggestionError).toContain("尚未配置");
-    expect(mocks.createOCR).not.toHaveBeenCalled();
   });
 
   it("retains an existing manual region and keeps a second model ROI for that question unassigned", async () => {

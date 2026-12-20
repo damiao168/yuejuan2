@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { movedProductionRouteFailures, personalGradingQueueFailures } from "./production-route-contracts.mjs";
+import { appealEndpointFailures, movedProductionRouteFailures, personalGradingQueueFailures } from "./production-route-contracts.mjs";
 
 const root = process.cwd();
 
@@ -9,29 +9,33 @@ function read(path) {
 }
 
 const routes = read("src/router/routes.tsx");
-const dashboard = read("src/pages/DashboardPage.tsx");
+const dashboard = read("src/features/dashboard/DashboardPage.tsx");
 const schoolDashboardView = read("src/features/dashboard/SchoolDashboard.tsx");
 const schoolDashboardModel = read("src/features/dashboard/schoolDashboard.model.ts");
-const appLayout = read("src/components/AppLayout.tsx");
+const appLayout = read("src/router/layout/AppLayout.tsx");
 const appEntry = read("src/App.tsx");
 const main = read("src/main.tsx");
 const appShell = read("src/AppShell.tsx");
+const authenticatedRouteContent = read("src/router/AuthenticatedRouteContent.tsx");
 const routeStaging = read("src/router/RouteContent.tsx");
 const pageRendering = read("src/router/pageRendering.tsx");
-const layoutPresentation = read("src/components/appLayoutPresentation.tsx");
+const layoutPresentation = read("src/router/layout/appLayoutPresentation.tsx");
 const managementOverview = read("src/features/exams/management/ManagementExamOverviewPage.tsx");
 const appRouter = read("src/router/appRouter.tsx");
-const login = read("src/pages/LoginPage.tsx");
+const dashboardRoute = read("src/router/dashboardRoute.tsx");
+const examListRoute = read("src/router/examListRoute.tsx");
+const login = read("src/features/sign-in/LoginPage.tsx");
 const grading = read("src/features/grading/workbench/GradingWorkbench.tsx");
 const gradingQueue = read("src/features/grading/workbench/hooks/useGradingQueue.ts");
 const gradingQueuePages = read("src/features/grading/workbench/hooks/useGradingQueuePages.ts");
 const gradingStyleEntry = read("src/features/grading/workbench/grading-workbench.css");
 const gradingImmersiveStyles = read("src/features/grading/workbench/grading-immersive.css");
 const experience = read("src/router/experience.ts");
-const teacherDashboard = read("src/pages/TeacherDashboardPage.tsx");
-const responsiveTable = read("src/components/ResponsiveTable.tsx");
-const examManagement = read("src/pages/ExamManagementPage.tsx");
+const teacherDashboard = read("src/features/dashboard/TeacherDashboardPage.tsx");
+const responsiveTable = read("src/components/common/ResponsiveTable.tsx");
+const examManagement = read("src/features/exams/management/ExamManagementPage.tsx");
 const appealApi = read("src/api/appeals.ts");
+const sdkClient = read("../../packages/sdk/src/generated/client.ts");
 const apiClient = read("src/api/client.ts");
 const viteConfig = read("vite.config.ts");
 
@@ -153,10 +157,7 @@ assert(
 
 failures.push(...personalGradingQueueFailures({ grading, gradingQueue, gradingQueuePages }));
 
-assert(
-  /\/assign/.test(appealApi) && /\/recommendation/.test(appealApi),
-  "Appeal API client must expose assignment and teacher recommendation endpoints."
-);
+failures.push(...appealEndpointFailures(appealApi, sdkClient));
 
 assert(
   /responsive-record-list/.test(responsiveTable)
@@ -201,7 +202,7 @@ assert(
   "AppLayout must not expose top-bar controls without implemented behavior."
 );
 
-failures.push(...movedProductionRouteFailures({ routes, appLayout, layoutPresentation, appShell, routeStaging, pageRendering, examManagement, managementOverview, gradingFeature }));
+failures.push(...movedProductionRouteFailures({ routes, appLayout, layoutPresentation, appShell, appRouter, authenticatedRouteContent, routeStaging, pageRendering, dashboardRoute, examListRoute, examManagement, managementOverview, gradingFeature }));
 assert(
   !/Demo 教育集团|平台租户/.test(login) && /name="tenant_code"/.test(login),
   "Login must accept real tenant codes instead of a fixed demo tenant list."

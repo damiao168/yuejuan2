@@ -3,6 +3,93 @@
 import type { ApiBlobResponse, ApiTransport } from "../runtime";
 import { appendQuery, fillPath } from "../runtime";
 import type {
+  UpdateTenantModelPolicyInput,
+  TenantModelPolicyResponse,
+  RuntimePromptResponse,
+  CreateModelEvaluationRunInput,
+  AddModelEvaluationCandidateInput,
+  ModelEvaluationTransitionInput,
+  ModelEvaluationRunPage,
+  ModelEvaluationRunResponse,
+  ModelEvaluationCandidateResponse,
+  CreateModelApprovalInput,
+  RevokeModelApprovalInput,
+  ModelApprovalList,
+  ModelApprovalResponse,
+  ReviewWorkspaceResponse,
+  ReviewDraftResponse,
+  SaveReviewDraftRequest,
+  SaveReviewDraftResponse,
+  ArbitrationTaskPage,
+  EvidenceJobResponse,
+  ExamAutomationResults,
+  ReprocessSegmentScoreRequest,
+  EditableAnswerSheetTemplateList,
+  EditableAnswerSheetTemplateResponse,
+  CreateAnswerSheetTemplateRequest,
+  UpdateAnswerSheetTemplateRequest,
+  OMRCalibrationListResponse,
+  LabelOMRCalibrationCaseRequest,
+  ApproveOMRCalibrationRequest,
+  EndOMRCalibrationRequest,
+  ManagedAPIProbeMode,
+  ResolveManagedModelAPIProviderInput,
+  AutoManagedModelAPIConfigInput,
+  ManagedModelAPIConfigList,
+  ManagedModelAPICreated,
+  ResolvedManagedModelAPIProvider,
+  ManagedModelAPIValidation,
+  ManagedModelDiscoveryResult,
+  ManagedModelAPIProbeResponse,
+  CreateExamQuestionRequest,
+  UpdateExamQuestionRequest,
+  ExamPaperQuestionListResponse,
+  ExamPaperQuestionResponse,
+  DeleteExamQuestionResponse,
+  CreateExamQuestionRubricRequest,
+  ExamPaperRubricResponse,
+  CreateSubmissionRequest,
+  AddSubmissionPageRequest,
+  UpdateSubmissionStatusRequest,
+  CreateSubmissionOcrTaskRequest,
+  SubmissionOcrTaskResponse,
+  CaptureMatchingQueue,
+  CaptureMatchingQueueResponse,
+  CaptureStudentMatchRequest,
+  CaptureStudentUnknownRequest,
+  CaptureStudentMatchResponse,
+  CaptureSubmissionSplitRequest,
+  CaptureSubmissionsMergeRequest,
+  CaptureSubmissionSplitChanges,
+  CaptureSubmissionsMergeChanges,
+  LegacyAppealCloseRequest,
+  ScoreFinalizeResult,
+  ScoreGradePage,
+  ScoreGradeQualityCheckResult,
+  CreateOrganizationTenantRequest,
+  OrganizationTenantResponse,
+  UpdateOrganizationTenantStatusRequest,
+  CreateOrganizationSchoolRequest,
+  OrganizationSchoolResponse,
+  OrganizationStudentImportResponse,
+  DeviceSessionListResponse,
+  RevokeSessionResponse,
+  LogoutAllResponse,
+  AssignableRoleListResponse,
+  OrganizationTenantPage,
+  OrganizationSchoolListResponse,
+  OrganizationAcademicYearListResponse,
+  OrganizationGradeCohortListResponse,
+  OrganizationStudentEnrollmentListResponse,
+  OcrAvailability,
+  AIGradingStatusResponse,
+  SingleExamStatusRequest,
+  CreateManagedModelAPIInput,
+  AutoManagedModelAPIInput,
+  ReportOverviewResponse,
+  ReportClassListResponse,
+  ReportQuestionListResponse,
+  ReportGradingQualityResponse,
   ScoreRosterResponse,
   DashboardSummary,
   GradingAIPlanInput,
@@ -42,6 +129,7 @@ import type {
   ManagedChatModelResponse,
   ManagedChatCompletionResponse,
   OnboardingReadiness,
+  AuthUser,
   AuthLoginRequest,
   AuthLoginResponse,
   WechatLoginStartRequest,
@@ -63,9 +151,26 @@ import type {
   SecurityEventListResponse,
   CaptureUploadRecoveryResponse,
   CaptureBatchCommandResponse,
+  CaptureBatchListResponse,
   CaptureBatchResponse,
   CaptureBatchCreateRequest,
   MathRubricScoreResponse,
+  WorkerTaskFailureRequest,
+  CaptureDecodeUploadRequest,
+  CaptureDecodeUploadCommitRequest,
+  CaptureDecodeUploadVerified,
+  CaptureDecodeUploadPrepared,
+  CaptureFileDecodeResultRequest,
+  RegistrationUploadRequest,
+  CaptureRegistrationResultRequest,
+  CaptureRegistrationCompletionResponse,
+  WorkerSourceFailureRequest,
+  WorkerTaskFailureResponse,
+  CaptureFileFailureResponse,
+  PageRegistrationFailureResponse,
+  PageTemplateMatchFailureResponse,
+  OcrTaskFailureRequest,
+  OcrTaskFailureResponse,
   FailMathVerificationRuntimeRequest,
   MathVerificationFailureResponse,
   MathVerificationRuntimeInputResponse,
@@ -85,7 +190,23 @@ import type {
   ExamWorkspaceResponse,
   CandidateRefreshResponse,
   ExamPage,
+  SubmissionDetailResponse,
+  SubmissionPagesResponse,
+  ReplaceSubmissionPageRequest,
+  ReplaceSubmissionPageResponse,
+  SubmissionOcrTaskListResponse,
+  SubmissionAnswerSegmentListResponse,
+  SubmissionQualityCheckResponse,
   SubmissionPage,
+  ReviewQueueAssignRequest,
+  ReviewQueueBatchAssignRequest,
+  ReviewQueueBatchAssignResponse,
+  ReviewQueueClaimRequest,
+  ReviewQueueRenewResponse,
+  ReviewQueueReturnRequest,
+  ReviewTaskDetailResponse,
+  GatewayHealthResponse,
+  SystemStatusResponse,
   ReviewTaskPage,
   ReviewTaskContextResponse,
   StudentQuestionReviewAnnotationListResponse,
@@ -94,6 +215,12 @@ import type {
   DeleteRevisionRequest,
   ReviewAnnotationResponse,
   ReviewAnnotationListResponse,
+  LegacyAppealResponse,
+  LegacyAppealAssignRequest,
+  LegacyAppealRecommendationRequest,
+  LegacyAppealReviewRequest,
+  LegacyAppealReviewResponse,
+  LegacyAppealStatisticsResponse,
   AppealPage,
   BatchEnqueueResponse,
   EducationStage,
@@ -123,6 +250,7 @@ import type {
   ConfirmAnswerGroupRequest,
   RollbackAnswerGroupRequest,
   BuildAnswerGroupsResponse,
+  AnswerGroupSummaryListResponse,
   AnswerGroupListResponse,
   AnswerGroupResponse,
   AnswerGroupMutationResponse,
@@ -228,6 +356,10 @@ import type {
   ResolveProcessingExceptionRequest,
   ProcessingExceptionResponse,
   CreateExamSessionRequest,
+  ExamDetailResponse,
+  SingleExamCreateRequest,
+  SingleExamUpdateRequest,
+  ExamTemplateListResponse,
   ExamSessionResponse,
   ExamSessionCommandResponse,
   CreatePaperImportRequest,
@@ -317,6 +449,12 @@ import type {
   CreateManagedOrganizationUserResponse,
   UpdateManagedUserAccessRequest,
   StudentScorePreviewResponse,
+  ExamPaperListResponse,
+  RegisterExamPaperRequest,
+  RegisterExamPaperResponse,
+  ExamPaperValidationResponse,
+  ExamConfigurationReadinessReadResponse,
+  StartExamCollectionResponse,
   ConfirmExamReadinessRequest,
   ExamReadinessConfirmationResponse,
   QuestionAppealReviewOpinionRequest,
@@ -383,6 +521,9 @@ import type {
   QuestionBankClaimRequest,
   QuestionBankHandoffEventsResponse,
   AIEligibilityDecisionPage,
+  PrintPackageRequestReceipt,
+  PrintPackageJobReceipt,
+  AuditExportReceipt,
   AuditLogPage,
   PublicSchoolNameResponse,
   SubjectiveGradingSourcePage,
@@ -399,9 +540,36 @@ import type {
   OrganizationClassListResponse,
   TransferOrganizationStudentRequest,
   TransferOrganizationStudentResponse,
+  SeedObservationListResponse,
+  CaptureBatchActionRequest,
+  CaptureImageQualityRunsResponse,
+  CaptureQualityOverrideRequest,
+  CaptureQualityOverrideResponse,
+  CaptureRegistrationQueueResponse,
+  CaptureRegistrationConfirmRequest,
+  CaptureRegistrationRunResponse,
+  CaptureRegistrationCorrectionCreateRequest,
+  CaptureRegistrationCorrectionPreviewRequest,
+  CaptureRegistrationCorrectionDecisionRequest,
+  CaptureRegistrationCorrectionContextResponse,
+  CaptureRegistrationCorrectionResponse,
+  CaptureBatchActionResponse,
+  CapturePageUpdateRequest,
+  CapturePageMatchRequest,
+  CapturePageLifecycleRequest,
+  CapturePageActionResponse,
+  CaptureBatchDetailResponse,
+  CaptureRegistrationRunListResponse,
+  CaptureBatchFileListResponse,
+  CaptureBatchSubmissionListResponse,
+  CaptureSubmissionProcessingSummary,
+  CaptureBatchUploadGroupListResponse,
+  CaptureBatchPageListResponse,
   SeedSamplingPolicyResponse,
   PutSeedSamplingPolicyRequest,
   AccountProfileResponse,
+  UpdateAccountProfileRequest,
+  UpdateAccountProfileResponse,
   RestartQuestionAppealReviewRequest,
   CreateOrganizationStudentRequest,
   OpenOrganizationStudentAccountRequest,
@@ -413,6 +581,71 @@ import type {
 } from "./types";
 
 export interface operations {
+  "getModelPolicy": { args: { query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: TenantModelPolicyResponse; };
+  "updateModelPolicy": { args: { query?: { "tenant_id"?: string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: UpdateTenantModelPolicyInput; signal?: AbortSignal; }; response: TenantModelPolicyResponse; };
+  "getCurrentRuntimePrompt": { args: { signal?: AbortSignal; }; response: RuntimePromptResponse; };
+  "listModelEvaluationRuns": { args: { query?: { "tenant_id"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: ModelEvaluationRunPage; };
+  "createModelEvaluationRun": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateModelEvaluationRunInput; signal?: AbortSignal; }; response: ModelEvaluationRunResponse; };
+  "addModelEvaluationCandidate": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: AddModelEvaluationCandidateInput; signal?: AbortSignal; }; response: ModelEvaluationCandidateResponse; };
+  "completeModelEvaluationRun": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: ModelEvaluationTransitionInput; signal?: AbortSignal; }; response: ModelEvaluationRunResponse; };
+  "invalidateModelEvaluationRun": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: ModelEvaluationTransitionInput; signal?: AbortSignal; }; response: ModelEvaluationRunResponse; };
+  "listModelApprovals": { args: { query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelApprovalList; };
+  "createModelApproval": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateModelApprovalInput; signal?: AbortSignal; }; response: ModelApprovalResponse; };
+  "revokeModelApproval": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: RevokeModelApprovalInput; signal?: AbortSignal; }; response: ModelApprovalResponse; };
+  "getReviewWorkspace": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ReviewWorkspaceResponse; };
+  "getReviewDraft": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ReviewDraftResponse; };
+  "saveReviewDraft": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: SaveReviewDraftRequest; signal?: AbortSignal; }; response: SaveReviewDraftResponse; };
+  "reprocessSegmentScore": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: ReprocessSegmentScoreRequest; signal?: AbortSignal; }; response: ScoringRunResponse; };
+  "verifyEvidence": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body?: Record<string, never>; signal?: AbortSignal; }; response: EvidenceJobResponse; };
+  "getExamAutomationResults": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamAutomationResults; };
+  "listAnswerSheetTemplates": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: EditableAnswerSheetTemplateList; };
+  "createAnswerSheetTemplate": { args: { path: { "examId": string; }; headers?: { "Idempotency-Key"?: string; }; body: CreateAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: EditableAnswerSheetTemplateResponse; };
+  "updateAnswerSheetTemplate": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: UpdateAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: EditableAnswerSheetTemplateResponse; };
+  "cloneAnswerSheetTemplate": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: EditableAnswerSheetTemplateResponse; };
+  "labelOMRCalibrationCase": { args: { path: { "id": string; "caseId": string; }; headers?: { "Idempotency-Key"?: string; }; body: LabelOMRCalibrationCaseRequest; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
+  "approveOMRCalibration": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: ApproveOMRCalibrationRequest; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
+  "revokeOMRCalibration": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: EndOMRCalibrationRequest; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
+  "discardOMRCalibration": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: EndOMRCalibrationRequest; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
+  "listManagedModelAPIConfigs": { args: { query: { "tenant_id": string; }; signal?: AbortSignal; }; response: ManagedModelAPIConfigList; };
+  "createManagedModelAPIConfig": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateManagedModelAPIInput; signal?: AbortSignal; }; response: ManagedModelAPICreated; };
+  "resolveManagedModelAPIProvider": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: ResolveManagedModelAPIProviderInput; signal?: AbortSignal; }; response: ResolvedManagedModelAPIProvider; };
+  "validateManagedModelAPIConfig": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: AutoManagedModelAPIConfigInput; signal?: AbortSignal; }; response: ManagedModelAPIValidation; };
+  "listAvailableManagedModels": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: AutoManagedModelAPIInput; signal?: AbortSignal; }; response: ManagedModelDiscoveryResult; };
+  "autoCreateManagedModelAPIConfig": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: AutoManagedModelAPIConfigInput; signal?: AbortSignal; }; response: ManagedModelAPICreated; };
+  "probeManagedModelAPIConfig": { args: { path: { "id": string; }; query: { "tenant_id": string; "mode"?: ManagedAPIProbeMode; "force"?: boolean; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: ManagedModelAPIProbeResponse; };
+  "listExamQuestions": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamPaperQuestionListResponse; };
+  "createExamQuestion": { args: { path: { "examId": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateExamQuestionRequest; signal?: AbortSignal; }; response: ExamPaperQuestionResponse; };
+  "updateExamQuestion": { args: { path: { "id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: UpdateExamQuestionRequest; signal?: AbortSignal; }; response: ExamPaperQuestionResponse; };
+  "deleteExamQuestion": { args: { path: { "id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: DeleteExamQuestionResponse; };
+  "createExamQuestionRubric": { args: { path: { "id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateExamQuestionRubricRequest; signal?: AbortSignal; }; response: ExamPaperRubricResponse; };
+  "updateSubmissionStatus": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: UpdateSubmissionStatusRequest; signal?: AbortSignal; }; response: SubmissionDetailResponse; };
+  "getSubmissionOcrTask": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: SubmissionOcrTaskResponse; };
+  "getMatchingQueue": { args: { path: { "id": string; }; query?: { "view"?: "submissions" | "candidates"; "limit"?: number; "cursor"?: string; "submission_id"?: string; "search"?: string; }; signal?: AbortSignal; }; response: CaptureMatchingQueueResponse; };
+  "confirmStudentMatch": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureStudentMatchRequest; signal?: AbortSignal; }; response: CaptureStudentMatchResponse; };
+  "markStudentUnknown": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureStudentUnknownRequest; signal?: AbortSignal; }; response: CaptureStudentMatchResponse; };
+  "splitCaptureSubmission": { args: { path: { "id": string; }; query?: { "view"?: "changes"; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureSubmissionSplitRequest; signal?: AbortSignal; }; response: CaptureSubmissionSplitChanges | CaptureMatchingQueue; };
+  "mergeCaptureSubmissions": { args: { path: { "id": string; }; query?: { "view"?: "changes"; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureSubmissionsMergeRequest; signal?: AbortSignal; }; response: CaptureSubmissionsMergeChanges | CaptureMatchingQueue; };
+  "closeAppeal": { args: { path: { "id": string; }; body: LegacyAppealCloseRequest; signal?: AbortSignal; }; response: LegacyAppealResponse; };
+  "finalizeExamGrades": { args: { path: { "examId": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: ScoreFinalizeResult; };
+  "listExamGrades": { args: { path: { "examId": string; }; query?: { "status"?: string; "q"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: ScoreGradePage; };
+  "checkExamGradeQuality": { args: { path: { "examId": string; }; query?: { "stage"?: "confirmation" | "publish"; "require_publish"?: boolean; }; signal?: AbortSignal; }; response: ScoreGradeQualityCheckResult; };
+  "updateOrganizationTenantStatus": { args: { path: { "id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: UpdateOrganizationTenantStatusRequest; signal?: AbortSignal; }; response: OrganizationTenantResponse; };
+  "importOrganizationStudentsCSV": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: string; signal?: AbortSignal; }; response: OrganizationStudentImportResponse; };
+  "listSessions": { args: { signal?: AbortSignal; }; response: DeviceSessionListResponse; };
+  "revokeSession": { args: { path: { "id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: RevokeSessionResponse; };
+  "logoutAll": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: LogoutAllResponse; };
+  "listAssignableRoles": { args: { signal?: AbortSignal; }; response: AssignableRoleListResponse; };
+  "listOrganizationTenants": { args: { query?: { "q"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: OrganizationTenantPage; };
+  "createOrganizationTenant": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateOrganizationTenantRequest; signal?: AbortSignal; }; response: OrganizationTenantResponse; };
+  "listOrganizationSchools": { args: { signal?: AbortSignal; }; response: OrganizationSchoolListResponse; };
+  "createOrganizationSchool": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; body: CreateOrganizationSchoolRequest; signal?: AbortSignal; }; response: OrganizationSchoolResponse; };
+  "listOrganizationAcademicYears": { args: { query?: { "school_id"?: string; }; signal?: AbortSignal; }; response: OrganizationAcademicYearListResponse; };
+  "listOrganizationGradeCohorts": { args: { query?: { "school_id"?: string; }; signal?: AbortSignal; }; response: OrganizationGradeCohortListResponse; };
+  "listOrganizationStudentEnrollments": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: OrganizationStudentEnrollmentListResponse; };
+  "getOcrAvailability": { args: { signal?: AbortSignal; }; response: OcrAvailability; };
+  "getAIGradingStatus": { args: { signal?: AbortSignal; }; response: AIGradingStatusResponse; };
+  "updateExamStatus": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: SingleExamStatusRequest; signal?: AbortSignal; }; response: ExamDetailResponse; };
+  "archiveExam": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body?: { "expected_revision"?: number; }; signal?: AbortSignal; }; response: unknown; };
   "getExamRosterReport": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ScoreRosterResponse; };
   "getDashboardSummary": { args: { signal?: AbortSignal; }; response: DashboardSummary; };
   "getExamGradingAIPlan": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: GradingAIPlanDetail; };
@@ -440,7 +673,7 @@ export interface operations {
   "getExamScoringSummary": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ScoringSummaryResponse; };
   "recordSegmentAnswer": { args: { path: { "id": string; }; body: RecordSegmentAnswerInput; signal?: AbortSignal; }; response: { "answer": SegmentAnswer; }; };
   "createRuleGrade": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: { "grade": ObjectiveGrade; }; };
-  "listSegmentAIGrades": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: { "grades": Array<ObjectiveGrade>; }; };
+  "listSegmentAIGrades": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; "scoring_run_item_id"?: string; }; signal?: AbortSignal; }; response: { "grades": Array<ObjectiveGrade>; "has_more"?: boolean; "next_cursor"?: string; "scoring_run_item_id"?: string; }; };
   "listScoringRules": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: { "scoring_rules": Array<ScoringRule>; }; };
   "createScoringRule": { args: { path: { "id": string; }; body: { "rule_type": string; "config": Record<string, unknown>; }; signal?: AbortSignal; }; response: { "scoring_rule": ScoringRule; }; };
   "updateScoringRule": { args: { path: { "id": string; }; body: { "config": Record<string, unknown>; "expected_revision": number; }; signal?: AbortSignal; }; response: { "scoring_rule": ScoringRule; }; };
@@ -455,6 +688,7 @@ export interface operations {
   "cancelScoringRun": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: ScoringRunResponse; };
   "retryFailedScoringRun": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: ScoringRunRetryResponse; };
   "getOMRCalibration": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
+  "listOMRCalibrations": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: OMRCalibrationListResponse; };
   "createOMRCalibration": { args: { path: { "id": string; }; body: CreateOMRCalibrationRequest; signal?: AbortSignal; }; response: OMRCalibrationResponse; };
   "listPlatformSchools": { args: { query?: { "q"?: string; "status"?: "active" | "disabled"; "activity"?: "today" | "7d" | "30d" | "inactive_30d" | "never"; "model_health"?: "healthy" | "warning" | "unconfigured"; "usage_window"?: "today" | "1d" | "7d" | "30d" | "90d"; "sort"?: "created_at" | "last_activity" | "token_usage" | "student_count"; "order"?: "asc" | "desc"; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: PlatformSchoolListResponse; };
   "getPlatformSchool": { args: { path: { "tenant_id": string; }; signal?: AbortSignal; }; response: PlatformSchoolResponse; };
@@ -474,7 +708,29 @@ export interface operations {
   "getMathVerificationRuntimeInput": { args: { path: { "taskId": string; }; signal?: AbortSignal; }; response: MathVerificationRuntimeInputResponse; };
   "completeMathVerificationRuntimeTask": { args: { path: { "taskId": string; }; body: CompleteMathVerificationRuntimeRequest; signal?: AbortSignal; }; response: MathVerificationRuntimeResponse; };
   "failMathVerificationRuntimeTask": { args: { path: { "taskId": string; }; body: FailMathVerificationRuntimeRequest; signal?: AbortSignal; }; response: MathVerificationFailureResponse; };
+  "prepareWorkerNormalizedUpload": { args: { headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: { "lease_token": string; "content_type": "image/png"; "byte_size": number; "sha256": string; "pixel_width": number; "pixel_height": number; }; signal?: AbortSignal; }; response: { "file_id": string; "upload_url": string; "upload_method": "PUT"; "upload_headers": { "Content-Type": string; "Content-Length": string; "If-None-Match": string; "X-Amz-Checksum-Sha256": string; }; "expires_at": string; "expected_sha256": string; } | { "existing_file": { "id": string; "hash_sha256": string; }; }; };
+  "commitWorkerNormalizedUpload": { args: { path: { "fileId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: { "lease_token": string; }; signal?: AbortSignal; }; response: { "file": { "id": string; "hash_sha256": string; }; }; };
+  "reportWorkerTaskFailure": { args: { path: { "taskId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; "Idempotency-Key": string; }; body: WorkerTaskFailureRequest; signal?: AbortSignal; }; response: WorkerTaskFailureResponse; };
+  "reportWorkerTaskFailureLegacy": { args: { path: { "taskId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; "Idempotency-Key": string; }; body: WorkerTaskFailureRequest; signal?: AbortSignal; }; response: WorkerTaskFailureResponse; };
+  "prepareCaptureDecodeUpload": { args: { path: { "fileId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: CaptureDecodeUploadRequest; signal?: AbortSignal; }; response: CaptureDecodeUploadPrepared; };
+  "commitCaptureDecodeUpload": { args: { path: { "fileId": string; "intentId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: CaptureDecodeUploadCommitRequest; signal?: AbortSignal; }; response: CaptureDecodeUploadVerified; };
+  "completeCaptureFileDecode": { args: { path: { "fileId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: CaptureFileDecodeResultRequest; signal?: AbortSignal; }; response: CaptureFileResponse; };
+  "reportCaptureFileFailure": { args: { path: { "fileId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: CaptureFileFailureResponse; };
+  "reportCaptureFileFailureLegacy": { args: { path: { "fileId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: CaptureFileFailureResponse; };
+  "preparePageRegistrationUpload": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: RegistrationUploadRequest; signal?: AbortSignal; }; response: CaptureDecodeUploadPrepared; };
+  "commitPageRegistrationUpload": { args: { path: { "runId": string; "intentId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: CaptureDecodeUploadCommitRequest; signal?: AbortSignal; }; response: CaptureDecodeUploadVerified; };
+  "completePageRegistration": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: CaptureRegistrationResultRequest; signal?: AbortSignal; }; response: CaptureRegistrationCompletionResponse; };
+  "reportPageRegistrationFailure": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: PageRegistrationFailureResponse; };
+  "reportPageRegistrationFailureLegacy": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: PageRegistrationFailureResponse; };
+  "reportPageTemplateMatchFailure": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: PageTemplateMatchFailureResponse; };
+  "reportPageTemplateMatchFailureLegacy": { args: { path: { "runId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: WorkerSourceFailureRequest; signal?: AbortSignal; }; response: PageTemplateMatchFailureResponse; };
+  "reportOcrTaskFailure": { args: { path: { "id": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: OcrTaskFailureRequest; signal?: AbortSignal; }; response: OcrTaskFailureResponse; };
+  "reportOcrTaskFailureLegacy": { args: { path: { "id": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: OcrTaskFailureRequest; signal?: AbortSignal; }; response: OcrTaskFailureResponse; };
+  "reportMathVerificationRuntimeFailure": { args: { path: { "taskId": string; }; headers: { "X-EduGrade-Worker-Task-ID": string; "X-EduGrade-Worker-Lease-Token": string; "X-EduGrade-Worker-Service": string; "X-EduGrade-Worker-Instance-ID": string; }; body: FailMathVerificationRuntimeRequest; signal?: AbortSignal; }; response: MathVerificationFailureResponse; };
   "login": { args: { body: AuthLoginRequest; signal?: AbortSignal; }; response: AuthLoginResponse; };
+  "getCurrentUser": { args: { signal?: AbortSignal; }; response: { "user": AuthUser; }; };
+  "logout": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; }; signal?: AbortSignal; }; response: { "status": "logged_out"; }; };
+  "changePassword": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; }; body: { "current_password": string; "new_password": string; }; signal?: AbortSignal; }; response: { "status": "password_changed"; "revoked_count": number; }; };
   "startWechatLogin": { args: { body: WechatLoginStartRequest; signal?: AbortSignal; }; response: WechatLoginChallenge; };
   "completeWechatAuthorization": { args: { query: { "code": string; "state": string; }; signal?: AbortSignal; }; response: unknown; };
   "pollWechatLogin": { args: { body: WechatLoginPollRequest; signal?: AbortSignal; }; response: WechatLoginStatus; };
@@ -492,11 +748,34 @@ export interface operations {
   "listSubmissionPageQualityRuns": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: { "runs": Array<Record<string, unknown>>; }; };
   "recoverCaptureUpload": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: CaptureUploadRecoveryResponse; };
   "recoverCaptureBatchCommand": { args: { path: { "examId": string; "commandId": string; }; signal?: AbortSignal; }; response: CaptureBatchCommandResponse; };
+  "listExamCaptureBatches": { args: { path: { "examId": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: CaptureBatchListResponse; };
   "createCaptureBatch": { args: { path: { "examId": string; }; headers: { "Idempotency-Key": string; }; body: CaptureBatchCreateRequest; signal?: AbortSignal; }; response: CaptureBatchResponse; };
+  "getExam": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ExamDetailResponse; };
+  "updateExam": { args: { path: { "id": string; }; body: SingleExamUpdateRequest; signal?: AbortSignal; }; response: ExamDetailResponse; };
+  "listExamTemplates": { args: { query?: { "education_stage"?: string; "exam_type"?: string; }; signal?: AbortSignal; }; response: ExamTemplateListResponse; };
   "listExams": { args: { query?: { "limit"?: number; "cursor"?: string; "status"?: string; "school_id"?: string; }; signal?: AbortSignal; }; response: ExamPage; };
+  "createExam": { args: { headers: { "Idempotency-Key": string; }; body: SingleExamCreateRequest; signal?: AbortSignal; }; response: ExamDetailResponse; };
   "refreshExamCandidates": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: CandidateRefreshResponse; };
   "getExamWorkspace": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamWorkspaceResponse; };
+  "getSubmission": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: SubmissionDetailResponse; };
+  "listSubmissionPages": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: SubmissionPagesResponse; };
+  "addSubmissionPage": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: AddSubmissionPageRequest; signal?: AbortSignal; }; response: ReplaceSubmissionPageResponse; };
+  "replaceSubmissionPage": { args: { path: { "id": string; "pageNo": number; }; body: ReplaceSubmissionPageRequest; signal?: AbortSignal; }; response: ReplaceSubmissionPageResponse; };
+  "listSubmissionOcrTasks": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: SubmissionOcrTaskListResponse; };
+  "createSubmissionOcrTask": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; }; body: CreateSubmissionOcrTaskRequest; signal?: AbortSignal; }; response: SubmissionOcrTaskResponse; };
+  "listSubmissionAnswerSegments": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: SubmissionAnswerSegmentListResponse; };
+  "checkSubmissionPageCompleteness": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: SubmissionQualityCheckResponse; };
   "listExamSubmissions": { args: { path: { "examId": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: SubmissionPage; };
+  "createSubmission": { args: { path: { "examId": string; }; headers: { "Idempotency-Key": string; }; body: CreateSubmissionRequest; signal?: AbortSignal; }; response: SubmissionDetailResponse; };
+  "assignReviewTask": { args: { path: { "id": string; }; body: ReviewQueueAssignRequest; signal?: AbortSignal; }; response: ReviewTaskDetailResponse; };
+  "batchAssignReviewTasks": { args: { body: ReviewQueueBatchAssignRequest; signal?: AbortSignal; }; response: ReviewQueueBatchAssignResponse; };
+  "claimNextReviewTask": { args: { headers: { "Idempotency-Key": string; }; body: ReviewQueueClaimRequest; signal?: AbortSignal; }; response: ReviewTaskDetailResponse; };
+  "renewReviewTask": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ReviewQueueRenewResponse; };
+  "releaseReviewTask": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ReviewTaskDetailResponse; };
+  "returnReviewTask": { args: { path: { "id": string; }; body: ReviewQueueReturnRequest; signal?: AbortSignal; }; response: ReviewTaskDetailResponse; };
+  "getReviewTask": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ReviewTaskDetailResponse; };
+  "getGatewayHealth": { args: { signal?: AbortSignal; }; response: GatewayHealthResponse; };
+  "getSystemStatus": { args: { signal?: AbortSignal; }; response: SystemStatusResponse; };
   "listReviewTasks": { args: { query?: { "limit"?: number; "cursor"?: string; "status"?: string; "assigned_to"?: string; "exam_id"?: string; "question_id"?: string; "q"?: string; "unassigned"?: boolean; "subject"?: string; "statistics"?: boolean; }; signal?: AbortSignal; }; response: ReviewTaskPage; };
   "getReviewTaskContext": { args: { path: { "taskId": string; }; signal?: AbortSignal; }; response: ReviewTaskContextResponse; };
   "listReviewAnnotations": { args: { path: { "taskId": string; }; signal?: AbortSignal; }; response: ReviewAnnotationListResponse; };
@@ -519,6 +798,7 @@ export interface operations {
   "getGraderQualification": { args: { path: { "examId": string; "questionId": string; }; query?: { "grader_id"?: string; }; signal?: AbortSignal; }; response: GraderQualificationResponse; };
   "buildAnswerGroups": { args: { path: { "examId": string; "questionId": string; }; body: BuildAnswerGroupsRequest; signal?: AbortSignal; }; response: BuildAnswerGroupsResponse; };
   "listAnswerGroups": { args: { path: { "examId": string; "questionId": string; }; signal?: AbortSignal; }; response: AnswerGroupListResponse; };
+  "listAnswerGroupSummaries": { args: { path: { "examId": string; "questionId": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: AnswerGroupSummaryListResponse; };
   "getAnswerGroupMetrics": { args: { path: { "examId": string; "questionId": string; }; signal?: AbortSignal; }; response: AnswerGroupMetricsResponse; };
   "getAnswerGroup": { args: { path: { "groupId": string; }; signal?: AbortSignal; }; response: AnswerGroupResponse; };
   "reviewAnswerGroupSample": { args: { path: { "groupId": string; "segmentId": string; }; body: ReviewAnswerGroupSampleRequest; signal?: AbortSignal; }; response: AnswerGroupMutationResponse; };
@@ -533,32 +813,32 @@ export interface operations {
   "putExamQuestionAssessmentProfile": { args: { path: { "examId": string; "questionId": string; }; body: PutQuestionAssessmentProfileRequest; signal?: AbortSignal; }; response: QuestionAssessmentProfileResponse; };
   "getExamQuestionAssessmentSnapshot": { args: { path: { "examId": string; "questionId": string; }; signal?: AbortSignal; }; response: ExamQuestionAssessmentSnapshotResponse; };
   "getExamQualityDashboard": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: QualityDashboardResponse; };
-  "getAIEligibilityPolicy": { args: { query?: { "subject_code"?: string; "education_stage"?: string; "archetype_code"?: string; "risk_tier"?: string; }; signal?: AbortSignal; }; response: AIEligibilityPolicyResponse; };
-  "putAIEligibilityPolicy": { args: { body: PutAIEligibilityPolicyRequest; signal?: AbortSignal; }; response: AIEligibilityPolicyResponse; };
-  "getAIEligibilityDecision": { args: { path: { "runItemId": string; }; signal?: AbortSignal; }; response: AIEligibilityDecisionResponse; };
-  "listGradingEvaluations": { args: { query?: { "limit"?: number; }; signal?: AbortSignal; }; response: GradingEvaluationRunListResponse; };
-  "createGradingEvaluation": { args: { body: CreateGradingEvaluationRequest; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
-  "getGradingEvaluation": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
-  "addGradingEvaluationObservation": { args: { path: { "runId": string; }; body: AddGradingEvaluationObservationRequest; signal?: AbortSignal; }; response: GradingEvaluationObservationResponse; };
-  "completeGradingEvaluation": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
-  "invalidateGradingEvaluation": { args: { path: { "runId": string; }; body: InvalidationReasonRequest; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
-  "listGradingEvaluationSliceMetrics": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: GradingEvaluationSliceMetricsResponse; };
-  "listGradingEvaluationResponseDifficulty": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: GradingEvaluationResponseDifficultyResponse; };
-  "getGradingEvaluationQualitySummary": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: GradingEvaluationQualitySummaryResponse; };
-  "listModelCalibrations": { args: { query?: { "model_reference"?: string; "prompt_version"?: string; "rubric_version"?: string; "subject"?: string; "archetype"?: string; "slice_key"?: string; "limit"?: number; }; signal?: AbortSignal; }; response: ModelCalibrationListResponse; };
-  "createModelCalibration": { args: { body: CreateModelCalibrationRequest; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
-  "getModelCalibration": { args: { path: { "calibrationId": string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
-  "listModelCalibrationEvidence": { args: { path: { "calibrationId": string; }; signal?: AbortSignal; }; response: ModelCalibrationEvidenceListResponse; };
-  "addModelCalibrationEvidence": { args: { path: { "calibrationId": string; }; body: AddModelCalibrationEvidenceRequest; signal?: AbortSignal; }; response: ModelCalibrationEvidenceResponse; };
-  "completeModelCalibration": { args: { path: { "calibrationId": string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
-  "approveModelCalibration": { args: { path: { "calibrationId": string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
-  "invalidateModelCalibration": { args: { path: { "calibrationId": string; }; body: InvalidationReasonRequest; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
-  "recordModelScoreCandidate": { args: { body: RecordModelScoreCandidateRequest; signal?: AbortSignal; }; response: ModelScoreCandidateResponse; };
-  "listAIHumanDisagreements": { args: { query?: { "exam_id"?: string; "question_id"?: string; "status"?: AIHumanDisagreementStatus; "severity"?: AIHumanDisagreementSeverity; "limit"?: number; }; signal?: AbortSignal; }; response: AIHumanDisagreementListResponse; };
-  "getAIHumanDisagreementDataset": { args: { query?: { "exam_id"?: string; "question_id"?: string; "status"?: AIHumanDisagreementStatus; "severity"?: AIHumanDisagreementSeverity; "limit"?: number; }; signal?: AbortSignal; }; response: AIHumanDisagreementDatasetResponse; };
-  "getAIHumanDisagreement": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
-  "classifyAIHumanDisagreement": { args: { path: { "id": string; }; body: ClassifyAIHumanDisagreementRequest; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
-  "routeAIHumanDisagreement": { args: { path: { "id": string; }; body: RouteAIHumanDisagreementRequest; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
+  "getAIEligibilityPolicy": { args: { query?: { "subject_code"?: string; "education_stage"?: string; "archetype_code"?: string; "risk_tier"?: string; "tenant_id"?: string; }; signal?: AbortSignal; }; response: AIEligibilityPolicyResponse; };
+  "putAIEligibilityPolicy": { args: { query?: { "tenant_id"?: string; }; body: PutAIEligibilityPolicyRequest; signal?: AbortSignal; }; response: AIEligibilityPolicyResponse; };
+  "getAIEligibilityDecision": { args: { path: { "runItemId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: AIEligibilityDecisionResponse; };
+  "listGradingEvaluations": { args: { query?: { "limit"?: number; "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationRunListResponse; };
+  "createGradingEvaluation": { args: { query?: { "tenant_id"?: string; }; body: CreateGradingEvaluationRequest; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
+  "getGradingEvaluation": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
+  "addGradingEvaluationObservation": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; body: AddGradingEvaluationObservationRequest; signal?: AbortSignal; }; response: GradingEvaluationObservationResponse; };
+  "completeGradingEvaluation": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
+  "invalidateGradingEvaluation": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; body: InvalidationReasonRequest; signal?: AbortSignal; }; response: GradingEvaluationRunResponse; };
+  "listGradingEvaluationSliceMetrics": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationSliceMetricsResponse; };
+  "listGradingEvaluationResponseDifficulty": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationResponseDifficultyResponse; };
+  "getGradingEvaluationQualitySummary": { args: { path: { "runId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: GradingEvaluationQualitySummaryResponse; };
+  "listModelCalibrations": { args: { query?: { "model_reference"?: string; "prompt_version"?: string; "rubric_version"?: string; "subject"?: string; "archetype"?: string; "slice_key"?: string; "limit"?: number; "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelCalibrationListResponse; };
+  "createModelCalibration": { args: { query?: { "tenant_id"?: string; }; body: CreateModelCalibrationRequest; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
+  "getModelCalibration": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
+  "listModelCalibrationEvidence": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelCalibrationEvidenceListResponse; };
+  "addModelCalibrationEvidence": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; body: AddModelCalibrationEvidenceRequest; signal?: AbortSignal; }; response: ModelCalibrationEvidenceResponse; };
+  "completeModelCalibration": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
+  "approveModelCalibration": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
+  "invalidateModelCalibration": { args: { path: { "calibrationId": string; }; query?: { "tenant_id"?: string; }; body: InvalidationReasonRequest; signal?: AbortSignal; }; response: ModelCalibrationResponse; };
+  "recordModelScoreCandidate": { args: { query?: { "tenant_id"?: string; }; body: RecordModelScoreCandidateRequest; signal?: AbortSignal; }; response: ModelScoreCandidateResponse; };
+  "listAIHumanDisagreements": { args: { query?: { "exam_id"?: string; "question_id"?: string; "status"?: AIHumanDisagreementStatus; "severity"?: AIHumanDisagreementSeverity; "limit"?: number; "tenant_id"?: string; }; signal?: AbortSignal; }; response: AIHumanDisagreementListResponse; };
+  "getAIHumanDisagreementDataset": { args: { query?: { "exam_id"?: string; "question_id"?: string; "status"?: AIHumanDisagreementStatus; "severity"?: AIHumanDisagreementSeverity; "limit"?: number; "tenant_id"?: string; }; signal?: AbortSignal; }; response: AIHumanDisagreementDatasetResponse; };
+  "getAIHumanDisagreement": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
+  "classifyAIHumanDisagreement": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; body: ClassifyAIHumanDisagreementRequest; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
+  "routeAIHumanDisagreement": { args: { path: { "id": string; }; query?: { "tenant_id"?: string; }; body: RouteAIHumanDisagreementRequest; signal?: AbortSignal; }; response: AIHumanDisagreementResponse; };
   "listScoreReleases": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ScoreReleaseListResponse; };
   "createScoreRelease": { args: { path: { "examId": string; }; body: CreateScoreReleaseRequest; signal?: AbortSignal; }; response: ScoreReleaseResponse; };
   "getScoreReleaseGate": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ScoreReleaseGateResponse; };
@@ -652,6 +932,7 @@ export interface operations {
   "getSubjectiveGradingBatch": { args: { path: { "batchId": string; }; signal?: AbortSignal; }; response: SubjectiveBatchResponse; };
   "recoverSubjectiveEnqueueCommand": { args: { path: { "batchId": string; }; signal?: AbortSignal; }; response: SubjectiveEnqueueCommandRecovery; };
   "submitHumanGrade": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; }; body: ReviewCommandSubmitGradeInput; signal?: AbortSignal; }; response: ReviewCommandSubmitResult; };
+  "listArbitrationTasks": { args: { query?: { "status"?: string; "assigned_to"?: string; "exam_id"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: ArbitrationTaskPage; };
   "createArbitrationTask": { args: { body: ReviewCommandCreateArbitrationTaskInput; signal?: AbortSignal; }; response: ArbitrationTaskResponse; };
   "getArbitrationTask": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ArbitrationTaskResponse; };
   "assignArbitrationTask": { args: { path: { "id": string; }; body: ReviewCommandAssignArbitrationInput; signal?: AbortSignal; }; response: ArbitrationTaskResponse; };
@@ -661,6 +942,13 @@ export interface operations {
   "recoverReviewCommand": { args: { path: { "commandId": string; }; signal?: AbortSignal; }; response: BusinessCommandReceipt; };
   "recoverScoreCommand": { args: { path: { "commandId": string; }; signal?: AbortSignal; }; response: BusinessCommandReceipt; };
   "recoverReportCommand": { args: { path: { "commandId": string; }; signal?: AbortSignal; }; response: BusinessCommandReceipt; };
+  "getReportOverview": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ReportOverviewResponse; };
+  "listClassReports": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ReportClassListResponse; };
+  "listQuestionReports": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ReportQuestionListResponse; };
+  "getGradingQualityReport": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ReportGradingQualityResponse; };
+  "createExamReportExport": { args: { path: { "examId": string; }; headers: { "Idempotency-Key": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "getExamReportExport": { args: { path: { "examId": string; "exportId": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "downloadExamReportExport": { args: { path: { "examId": string; "exportId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "exportLearningReport": { args: { path: { "examId": string; }; headers: { "Idempotency-Key": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "listQuestionBanks": { args: { query?: { "limit"?: number; "offset"?: number; "q"?: string; }; signal?: AbortSignal; }; response: QuestionBankPage; };
   "createQuestionBank": { args: { headers: { "Idempotency-Key": string; }; body: CreateQuestionBankRequest; signal?: AbortSignal; }; response: QuestionBankResponse; };
@@ -689,7 +977,7 @@ export interface operations {
   "listQuestionBankMembers": { args: { path: { "bankId": string; }; signal?: AbortSignal; }; response: QuestionBankMembersResponse; };
   "getQuestionBankACL": { args: { path: { "bankId": string; }; signal?: AbortSignal; }; response: QuestionBankACLResponse; };
   "updateQuestionBankACL": { args: { path: { "bankId": string; }; headers: { "Idempotency-Key": string; }; body: UpdateQuestionBankACLRequest; signal?: AbortSignal; }; response: QuestionBankACLResponse; };
-  "searchQuestionBankItems": { args: { query?: { "q"?: string; "bank_id"?: string; "subject_code"?: SubjectCode; "knowledge_point"?: string; "question_type"?: string; "archetype"?: string; "workflow_status"?: "draft" | "reviewing" | "approved" | "published"; "difficulty_band"?: string; "cognitive_level"?: string; "copyright"?: string; "intended_use"?: string; "use_policy"?: "practice_only" | "exam_allowed"; "metadata_key"?: string; "metadata_value"?: string; "statistics_available"?: boolean; "mode"?: "default" | "published" | "my_drafts" | "all"; "sort"?: "updated_desc" | "created_desc" | "item_code_asc"; "limit"?: number; "offset"?: number; "pending_action"?: "review" | "publish"; }; signal?: AbortSignal; }; response: QuestionBankSearchPage; };
+  "searchQuestionBankItems": { args: { query?: { "q"?: string; "bank_id"?: string; "subject_code"?: SubjectCode; "knowledge_point"?: string; "question_type"?: string; "archetype"?: string; "workflow_status"?: "draft" | "reviewing" | "approved" | "published"; "difficulty_band"?: string; "cognitive_level"?: string; "copyright"?: string; "intended_use"?: string; "use_policy"?: "practice_only" | "exam_allowed"; "metadata_key"?: string; "metadata_value"?: string; "statistics_available"?: boolean; "mode"?: "default" | "published" | "my_drafts" | "all"; "sort"?: "updated_desc" | "created_desc" | "item_code_asc"; "limit"?: number; "offset"?: number; "cursor"?: string; "pending_action"?: "review" | "publish"; }; signal?: AbortSignal; }; response: QuestionBankSearchPage; };
   "retireQuestionBankItem": { args: { path: { "itemId": string; }; headers: { "Idempotency-Key": string; }; body: RetireQuestionBankItemRequest; signal?: AbortSignal; }; response: QuestionBankItemResponse; };
   "previewQuestionBankImports": { args: { body: QuestionBankImportPreviewRequest; signal?: AbortSignal; }; response: QuestionBankImportPreviewBatch; };
   "confirmQuestionBankImportBatch": { args: { body: QuestionBankBatchImportRequest; signal?: AbortSignal; }; response: QuestionBankBatchImportResult; };
@@ -706,9 +994,41 @@ export interface operations {
   "createManagedOrganizationUser": { args: { body: CreateManagedOrganizationUserRequest; signal?: AbortSignal; }; response: CreateManagedOrganizationUserResponse; };
   "updateManagedUserAccess": { args: { path: { "id": string; }; body: UpdateManagedUserAccessRequest; signal?: AbortSignal; }; response: ManagedOrganizationUserResponse; };
   "getScoreReleaseStudentPreview": { args: { path: { "id": string; }; query: { "student_id": string; "publication_preview"?: "draft" | "candidate"; }; signal?: AbortSignal; }; response: StudentScorePreviewResponse; };
+  "listExamPapers": { args: { path: { "examId": string; }; query?: { "purpose"?: "question_paper" | "answer_sheet" | ""; }; signal?: AbortSignal; }; response: ExamPaperListResponse; };
+  "registerExamPaper": { args: { path: { "examId": string; }; body: RegisterExamPaperRequest; signal?: AbortSignal; }; response: RegisterExamPaperResponse; };
+  "validateExamPaperConfig": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamPaperValidationResponse; };
+  "getExamConfigurationReadiness": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamConfigurationReadinessReadResponse; };
+  "startExamCollection": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: StartExamCollectionResponse; };
   "confirmExamReadiness": { args: { path: { "examId": string; }; body?: ConfirmExamReadinessRequest; signal?: AbortSignal; }; response: ExamReadinessConfirmationResponse; };
   "getStudentPublishedPaperPageImage": { args: { path: { "examId": string; "questionId": string; }; query?: { "variant"?: "high_score"; "expected_release_id"?: string; "paper_id"?: string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "submitQuestionAppealReviewOpinion": { args: { path: { "id": string; }; body: QuestionAppealReviewOpinionRequest; signal?: AbortSignal; }; response: PublishedQuestionAppealResponse; };
+  "listSeedObservations": { args: { query?: { "exam_id"?: string; "question_id"?: string; "grader_id"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: SeedObservationListResponse; };
+  "processCaptureBatch": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; }; signal?: AbortSignal; }; response: CaptureBatchActionResponse; };
+  "completeCaptureBatch": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureBatchActionRequest; signal?: AbortSignal; }; response: CaptureBatchActionResponse; };
+  "runImageQualityCheck": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: CaptureImageQualityRunsResponse; };
+  "overrideCapturePageQuality": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureQualityOverrideRequest; signal?: AbortSignal; }; response: CaptureQualityOverrideResponse; };
+  "processSubmissionPages": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: CaptureRegistrationQueueResponse; };
+  "confirmRegistration": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureRegistrationConfirmRequest; signal?: AbortSignal; }; response: CaptureRegistrationRunResponse; };
+  "retryRegistration": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: CaptureRegistrationRunResponse; };
+  "getRegistrationCorrectionContext": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionContextResponse; };
+  "createRegistrationCorrection": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureRegistrationCorrectionCreateRequest; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionResponse; };
+  "getRegistrationCorrection": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionResponse; };
+  "previewRegistrationCorrection": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureRegistrationCorrectionPreviewRequest; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionResponse; };
+  "applyRegistrationCorrection": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureRegistrationCorrectionDecisionRequest; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionResponse; };
+  "undoRegistrationCorrection": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureRegistrationCorrectionDecisionRequest; signal?: AbortSignal; }; response: CaptureRegistrationCorrectionResponse; };
+  "reopenCaptureBatch": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureBatchActionRequest; signal?: AbortSignal; }; response: CaptureBatchActionResponse; };
+  "cancelCaptureBatch": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CaptureBatchActionRequest; signal?: AbortSignal; }; response: CaptureBatchActionResponse; };
+  "updateCapturePage": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CapturePageUpdateRequest; signal?: AbortSignal; }; response: CapturePageActionResponse; };
+  "confirmCapturePageMatch": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CapturePageMatchRequest; signal?: AbortSignal; }; response: CapturePageActionResponse; };
+  "deleteCapturePage": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CapturePageLifecycleRequest; signal?: AbortSignal; }; response: CapturePageActionResponse; };
+  "restoreCapturePage": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: CapturePageLifecycleRequest; signal?: AbortSignal; }; response: CapturePageActionResponse; };
+  "getCaptureBatchDetail": { args: { path: { "id": string; }; query?: { "view"?: "summary" | "scan-progress" | "workbench"; }; signal?: AbortSignal; }; response: CaptureBatchDetailResponse; };
+  "listCaptureBatchSubmissions": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; "submission_id"?: string; }; signal?: AbortSignal; }; response: CaptureBatchSubmissionListResponse; };
+  "listCaptureBatchUploadGroups": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: CaptureBatchUploadGroupListResponse; };
+  "legacyGenerateAnswerSegments": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: unknown; };
+  "getCaptureSubmissionProcessingSummary": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: CaptureSubmissionProcessingSummary; };
+  "listSubmissionPageRegistrationRuns": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: CaptureRegistrationRunListResponse; };
+  "listCaptureBatchPages": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; "order"?: "created" | "sequence"; "scope"?: "all" | "issues" | "active" | "quality"; "quality"?: "all" | "attention" | "passed" | "pending"; "submission_id"?: string; "page_id"?: string; }; signal?: AbortSignal; }; response: CaptureBatchPageListResponse; };
   "getCaptureScanContext": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: CaptureScanContextResponse; };
   "getExamTemplateBinding": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ExamTemplateBindingState; };
   "bindExamTemplate": { args: { path: { "examId": string; }; body: BindExamTemplateRequest; signal?: AbortSignal; }; response: ExamTemplateBindingMutationResponse; };
@@ -718,9 +1038,9 @@ export interface operations {
   "getQuestionRubricDraftJob": { args: { path: { "examId": string; "jobId": string; }; signal?: AbortSignal; }; response: QuestionRubricDraftJobResponse; };
   "cancelQuestionRubricDraftJob": { args: { path: { "examId": string; "jobId": string; }; headers?: { "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: QuestionRubricDraftJobResponse; };
   "lockAnswerSheetTemplate": { args: { path: { "id": string; }; body?: LockAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: AnswerSheetTemplateResponse; };
-  "publishAnswerSheetTemplateToLibrary": { args: { path: { "id": string; }; body: PublishAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryResponse; };
+  "publishAnswerSheetTemplateToLibrary": { args: { path: { "id": string; }; headers?: { "Idempotency-Key"?: string; }; body: PublishAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryResponse; };
   "listAnswerSheetTemplateLibrary": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryListResponse; };
-  "instantiateAnswerSheetTemplateLibrary": { args: { path: { "examId": string; "libraryId": string; }; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryInstance; };
+  "instantiateAnswerSheetTemplateLibrary": { args: { path: { "examId": string; "libraryId": string; }; body?: Record<string, never>; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryInstance; };
   "resolveAnswerSheetTemplateLibrary": { args: { path: { "examId": string; }; body: ResolveAnswerSheetTemplateRequest; signal?: AbortSignal; }; response: AnswerSheetTemplateLibraryResolution; };
   "analyzeAnswerSheetTemplatePage": { args: { path: { "id": string; }; body: AnalyzeAnswerSheetPageRequest; signal?: AbortSignal; }; response: AnalyzeAnswerSheetPageResponse; };
   "savePlatformAnswerSheetModelSelection": { args: { body: AnswerSheetModelSelectionInput; signal?: AbortSignal; }; response: { "selection": AnswerSheetModelSelection; }; };
@@ -757,6 +1077,7 @@ export interface operations {
   "getScoringReferenceMaterialImage": { args: { path: { "runId": string; "questionId": string; "itemId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "recordMaterialExecutionFact": { args: { path: { "runId": string; "permitId": string; }; body: MaterialPermitRecordRequest; signal?: AbortSignal; }; response: MaterialPermitRecordResponse; };
   "resumeReferenceMaterialCommand": { args: { path: { "examId": string; "questionId": string; "commandId": string; }; signal?: AbortSignal; }; response: ReferenceMaterialCommandResponse; };
+  "listCaptureBatchFiles": { args: { path: { "id": string; }; query?: { "limit"?: number; "cursor"?: string; "scope"?: "all" | "failed"; }; signal?: AbortSignal; }; response: CaptureBatchFileListResponse; };
   "registerCaptureFile": { args: { path: { "id": string; }; body: CaptureFileRegisterRequest; signal?: AbortSignal; }; response: CaptureFileResponse; };
   "resumeScoringRun": { args: { path: { "runId": string; }; signal?: AbortSignal; }; response: ScoringRunRetryResponse; };
   "savePlatformGradingModelSelection": { args: { body: AnswerSheetModelSelectionInput; signal?: AbortSignal; }; response: { "selection": AnswerSheetModelSelection; }; };
@@ -768,6 +1089,7 @@ export interface operations {
   "getGoldPaperVersionImage": { args: { path: { "id": string; "version": number; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "getCalibrationSampleImage": { args: { path: { "id": string; "goldId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "updateManagedModelAPIConfig": { args: { path: { "id": string; }; query: { "tenant_id": string; }; body: ManagedModelAPIConfigUpdateInput; signal?: AbortSignal; }; response: ManagedModelAPIConfigResponse; };
+  "deleteManagedModelAPIConfig": { args: { path: { "id": string; }; query: { "tenant_id": string; }; headers?: { "X-EduGrade-CSRF"?: "1"; "Idempotency-Key"?: string; }; signal?: AbortSignal; }; response: void; };
   "assignQuestionBankHandoff": { args: { path: { "versionId": string; }; headers: { "Idempotency-Key": string; }; body: QuestionBankHandoffRequest; signal?: AbortSignal; }; response: QuestionBankVersionResponse; };
   "claimQuestionBankReview": { args: { path: { "versionId": string; }; headers: { "Idempotency-Key": string; }; body: QuestionBankClaimRequest; signal?: AbortSignal; }; response: QuestionBankVersionResponse; };
   "claimQuestionBankPublish": { args: { path: { "versionId": string; }; headers: { "Idempotency-Key": string; }; body: QuestionBankClaimRequest; signal?: AbortSignal; }; response: QuestionBankVersionResponse; };
@@ -775,11 +1097,19 @@ export interface operations {
   "listAIEligibilityDecisions": { args: { query?: { "tenant_id"?: string; "q"?: string; "cursor"?: string; "limit"?: number; }; signal?: AbortSignal; }; response: AIEligibilityDecisionPage; };
   "listAuditLogs": { args: { query?: { "action"?: string; "actor_id"?: string; "target_type"?: string; "target_id"?: string; "exam_id"?: string; "ip_address"?: string; "created_from"?: string; "created_to"?: string; "q"?: string; "cursor"?: string; "limit"?: number; }; signal?: AbortSignal; }; response: AuditLogPage; };
   "exportAuditLogs": { args: { query?: { "action"?: string; "actor_id"?: string; "target_type"?: string; "target_id"?: string; "exam_id"?: string; "ip_address"?: string; "created_from"?: string; "created_to"?: string; "q"?: string; "limit"?: number; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
+  "createAuditLogExport": { args: { query?: { "action"?: string; "actor_id"?: string; "target_type"?: string; "target_id"?: string; "exam_id"?: string; "ip_address"?: string; "created_from"?: string; "created_to"?: string; "q"?: string; "limit"?: number; }; headers: { "Idempotency-Key": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "getAuditLogExport": { args: { path: { "exportId": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "downloadAuditLogExport": { args: { path: { "exportId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "getPublicSchoolName": { args: { path: { "code": string; }; signal?: AbortSignal; }; response: PublicSchoolNameResponse; };
   "listSubjectiveGradingSources": { args: { path: { "examId": string; }; query?: { "question_id"?: string; "cursor"?: string; "limit"?: number; }; signal?: AbortSignal; }; response: SubjectiveGradingSourcePage; };
   "getQuestionAppealPrivateDraft": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
   "saveQuestionAppealPrivateDraft": { args: { path: { "id": string; }; body: PutPrivateOpinionDraftRequest; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
   "deleteQuestionAppealPrivateDraft": { args: { path: { "id": string; }; body: DeletePrivateOpinionDraftRequest; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
+  "getAppealStatistics": { args: { query?: { "exam_id"?: string; }; signal?: AbortSignal; }; response: LegacyAppealStatisticsResponse; };
+  "getAppeal": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: LegacyAppealResponse; };
+  "assignAppeal": { args: { path: { "id": string; }; body: LegacyAppealAssignRequest; signal?: AbortSignal; }; response: LegacyAppealResponse; };
+  "submitAppealRecommendation": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; }; body: LegacyAppealRecommendationRequest; signal?: AbortSignal; }; response: LegacyAppealResponse; };
+  "reviewAppeal": { args: { path: { "id": string; }; body: LegacyAppealReviewRequest; signal?: AbortSignal; }; response: LegacyAppealReviewResponse; };
   "getAppealPrivateDraft": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
   "saveAppealPrivateDraft": { args: { path: { "id": string; }; body: PutPrivateOpinionDraftRequest; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
   "deleteAppealPrivateDraft": { args: { path: { "id": string; }; body: DeletePrivateOpinionDraftRequest; signal?: AbortSignal; }; response: PrivateOpinionDraftResponse; };
@@ -797,12 +1127,19 @@ export interface operations {
   "getSeedSamplingPolicy": { args: { path: { "examId": string; "questionId": string; }; signal?: AbortSignal; }; response: SeedSamplingPolicyResponse; };
   "putSeedSamplingPolicy": { args: { path: { "examId": string; "questionId": string; }; body: PutSeedSamplingPolicyRequest; signal?: AbortSignal; }; response: SeedSamplingPolicyResponse; };
   "getAccountProfile": { args: { signal?: AbortSignal; }; response: AccountProfileResponse; };
+  "updateAccountProfile": { args: { headers?: { "X-EduGrade-CSRF"?: "1"; }; body: UpdateAccountProfileRequest; signal?: AbortSignal; }; response: UpdateAccountProfileResponse; };
   "exportExamGradeReport": { args: { path: { "examId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
+  "createExamScoreReleaseExport": { args: { path: { "examId": string; }; headers: { "Idempotency-Key": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "getExamScoreReleaseExport": { args: { path: { "examId": string; "exportId": string; }; signal?: AbortSignal; }; response: AuditExportReceipt; };
+  "downloadExamScoreReleaseExport": { args: { path: { "examId": string; "exportId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "exportPublishedExamGrades": { args: { path: { "examId": string; }; query?: { "format"?: "csv" | "xlsx"; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "restartQuestionAppealReview": { args: { path: { "id": string; }; body: RestartQuestionAppealReviewRequest; signal?: AbortSignal; }; response: PublishedQuestionAppealResponse; };
   "listOrganizationStudents": { args: { query?: { "class_id"?: string; "q"?: string; "ids"?: string; "limit"?: number; "cursor"?: string; }; signal?: AbortSignal; }; response: OrganizationStudentPage; };
   "createOrganizationStudent": { args: { body: CreateOrganizationStudentRequest; signal?: AbortSignal; }; response: OrganizationStudentResponse; };
   "openOrganizationStudentAccount": { args: { path: { "id": string; }; body: OpenOrganizationStudentAccountRequest; signal?: AbortSignal; }; response: OrganizationStudentResponse; };
+  "createAnswerSheetPrintPackageJob": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: PrintPackageRequestReceipt; };
+  "getAnswerSheetPrintPackageJob": { args: { path: { "id": string; "exportId": string; }; signal?: AbortSignal; }; response: PrintPackageJobReceipt; };
+  "downloadAnswerSheetPrintPackageJob": { args: { path: { "id": string; "exportId": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "downloadAnswerSheetPrintPackage": { args: { path: { "id": string; }; signal?: AbortSignal; }; response: ApiBlobResponse; };
   "issueStudentBoundAnswerSheetBarcodes": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; "X-EduGrade-CSRF"?: "1"; }; body: { "student_ids": Array<string> | null; "idempotency_key": string; "qr_layout"?: CaptureStudentPrintLayout; }; signal?: AbortSignal; }; response: { "barcodes": CaptureIssuedStudentBarcodes; }; };
   "reprintStudentBoundAnswerSheet": { args: { path: { "id": string; }; headers: { "Idempotency-Key": string; "X-EduGrade-CSRF"?: "1"; }; body: { "reason": string; "idempotency_key": string; "qr_layout"?: CaptureStudentPrintLayout; }; signal?: AbortSignal; }; response: { "barcodes": CaptureIssuedStudentBarcodes; }; };
@@ -814,6 +1151,332 @@ export interface operations {
 
 export class EduGradeApi {
   constructor(private readonly transport: ApiTransport) {}
+
+  getModelPolicy(args: operations["getModelPolicy"]["args"] = {}): Promise<operations["getModelPolicy"]["response"]> {
+    const requestPath = appendQuery("/api/v1/model-policy", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  updateModelPolicy(args: operations["updateModelPolicy"]["args"]): Promise<operations["updateModelPolicy"]["response"]> {
+    const requestPath = appendQuery("/api/v1/model-policy", args.query);
+    return this.transport.request(requestPath, { method: "PUT", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getCurrentRuntimePrompt(args: operations["getCurrentRuntimePrompt"]["args"] = {}): Promise<operations["getCurrentRuntimePrompt"]["response"]> {
+    const requestPath = "/api/v1/model-prompts/current";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listModelEvaluationRuns(args: operations["listModelEvaluationRuns"]["args"] = {}): Promise<operations["listModelEvaluationRuns"]["response"]> {
+    const requestPath = appendQuery("/api/v1/model-evaluation-runs", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createModelEvaluationRun(args: operations["createModelEvaluationRun"]["args"]): Promise<operations["createModelEvaluationRun"]["response"]> {
+    const requestPath = "/api/v1/model-evaluation-runs";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  addModelEvaluationCandidate(args: operations["addModelEvaluationCandidate"]["args"]): Promise<operations["addModelEvaluationCandidate"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/model-evaluation-runs/{id}/candidates", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  completeModelEvaluationRun(args: operations["completeModelEvaluationRun"]["args"]): Promise<operations["completeModelEvaluationRun"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/model-evaluation-runs/{id}/complete", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  invalidateModelEvaluationRun(args: operations["invalidateModelEvaluationRun"]["args"]): Promise<operations["invalidateModelEvaluationRun"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/model-evaluation-runs/{id}/invalidate", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listModelApprovals(args: operations["listModelApprovals"]["args"] = {}): Promise<operations["listModelApprovals"]["response"]> {
+    const requestPath = appendQuery("/api/v1/model-approvals", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createModelApproval(args: operations["createModelApproval"]["args"]): Promise<operations["createModelApproval"]["response"]> {
+    const requestPath = "/api/v1/model-approvals";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  revokeModelApproval(args: operations["revokeModelApproval"]["args"]): Promise<operations["revokeModelApproval"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/model-approvals/{id}/revoke", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getReviewWorkspace(args: operations["getReviewWorkspace"]["args"]): Promise<operations["getReviewWorkspace"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/workspace", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getReviewDraft(args: operations["getReviewDraft"]["args"]): Promise<operations["getReviewDraft"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/draft", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  saveReviewDraft(args: operations["saveReviewDraft"]["args"]): Promise<operations["saveReviewDraft"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/draft", args.path);
+    return this.transport.request(requestPath, { method: "PUT", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reprocessSegmentScore(args: operations["reprocessSegmentScore"]["args"]): Promise<operations["reprocessSegmentScore"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-segments/{id}/reprocess-score", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  verifyEvidence(args: operations["verifyEvidence"]["args"]): Promise<operations["verifyEvidence"]["response"]> {
+    const requestPath = fillPath("/api/v1/ai-grades/{id}/verify-evidence", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getExamAutomationResults(args: operations["getExamAutomationResults"]["args"]): Promise<operations["getExamAutomationResults"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/automation-results", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listAnswerSheetTemplates(args: operations["listAnswerSheetTemplates"]["args"]): Promise<operations["listAnswerSheetTemplates"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/answer-sheet-templates", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createAnswerSheetTemplate(args: operations["createAnswerSheetTemplate"]["args"]): Promise<operations["createAnswerSheetTemplate"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/answer-sheet-templates", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  updateAnswerSheetTemplate(args: operations["updateAnswerSheetTemplate"]["args"]): Promise<operations["updateAnswerSheetTemplate"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-templates/{id}", args.path);
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  cloneAnswerSheetTemplate(args: operations["cloneAnswerSheetTemplate"]["args"]): Promise<operations["cloneAnswerSheetTemplate"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-templates/{id}/clone", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  labelOMRCalibrationCase(args: operations["labelOMRCalibrationCase"]["args"]): Promise<operations["labelOMRCalibrationCase"]["response"]> {
+    const requestPath = fillPath("/api/v1/omr-calibrations/{id}/cases/{caseId}/label", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  approveOMRCalibration(args: operations["approveOMRCalibration"]["args"]): Promise<operations["approveOMRCalibration"]["response"]> {
+    const requestPath = fillPath("/api/v1/omr-calibrations/{id}/approve", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  revokeOMRCalibration(args: operations["revokeOMRCalibration"]["args"]): Promise<operations["revokeOMRCalibration"]["response"]> {
+    const requestPath = fillPath("/api/v1/omr-calibrations/{id}/revoke", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  discardOMRCalibration(args: operations["discardOMRCalibration"]["args"]): Promise<operations["discardOMRCalibration"]["response"]> {
+    const requestPath = fillPath("/api/v1/omr-calibrations/{id}/discard", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listManagedModelAPIConfigs(args: operations["listManagedModelAPIConfigs"]["args"]): Promise<operations["listManagedModelAPIConfigs"]["response"]> {
+    const requestPath = appendQuery("/api/v1/platform/model-api-configs", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createManagedModelAPIConfig(args: operations["createManagedModelAPIConfig"]["args"]): Promise<operations["createManagedModelAPIConfig"]["response"]> {
+    const requestPath = "/api/v1/platform/model-api-configs";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  resolveManagedModelAPIProvider(args: operations["resolveManagedModelAPIProvider"]["args"]): Promise<operations["resolveManagedModelAPIProvider"]["response"]> {
+    const requestPath = "/api/v1/platform/model-api-configs/resolve";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  validateManagedModelAPIConfig(args: operations["validateManagedModelAPIConfig"]["args"]): Promise<operations["validateManagedModelAPIConfig"]["response"]> {
+    const requestPath = "/api/v1/platform/model-api-configs/validate";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listAvailableManagedModels(args: operations["listAvailableManagedModels"]["args"]): Promise<operations["listAvailableManagedModels"]["response"]> {
+    const requestPath = "/api/v1/platform/model-api-configs/models";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  autoCreateManagedModelAPIConfig(args: operations["autoCreateManagedModelAPIConfig"]["args"]): Promise<operations["autoCreateManagedModelAPIConfig"]["response"]> {
+    const requestPath = "/api/v1/platform/model-api-configs/auto";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  probeManagedModelAPIConfig(args: operations["probeManagedModelAPIConfig"]["args"]): Promise<operations["probeManagedModelAPIConfig"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/platform/model-api-configs/{id}/probe", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listExamQuestions(args: operations["listExamQuestions"]["args"]): Promise<operations["listExamQuestions"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/questions", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createExamQuestion(args: operations["createExamQuestion"]["args"]): Promise<operations["createExamQuestion"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/questions", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  updateExamQuestion(args: operations["updateExamQuestion"]["args"]): Promise<operations["updateExamQuestion"]["response"]> {
+    const requestPath = fillPath("/api/v1/questions/{id}", args.path);
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  deleteExamQuestion(args: operations["deleteExamQuestion"]["args"]): Promise<operations["deleteExamQuestion"]["response"]> {
+    const requestPath = fillPath("/api/v1/questions/{id}", args.path);
+    return this.transport.request(requestPath, { method: "DELETE", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  createExamQuestionRubric(args: operations["createExamQuestionRubric"]["args"]): Promise<operations["createExamQuestionRubric"]["response"]> {
+    const requestPath = fillPath("/api/v1/questions/{id}/rubric", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  updateSubmissionStatus(args: operations["updateSubmissionStatus"]["args"]): Promise<operations["updateSubmissionStatus"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/status", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getSubmissionOcrTask(args: operations["getSubmissionOcrTask"]["args"]): Promise<operations["getSubmissionOcrTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/ocr-tasks/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getMatchingQueue(args: operations["getMatchingQueue"]["args"]): Promise<operations["getMatchingQueue"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/matching-queue", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  confirmStudentMatch(args: operations["confirmStudentMatch"]["args"]): Promise<operations["confirmStudentMatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/student-match/confirm", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  markStudentUnknown(args: operations["markStudentUnknown"]["args"]): Promise<operations["markStudentUnknown"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/student-match/unknown", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  splitCaptureSubmission(args: operations["splitCaptureSubmission"]["args"]): Promise<operations["splitCaptureSubmission"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/submissions/split", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  mergeCaptureSubmissions(args: operations["mergeCaptureSubmissions"]["args"]): Promise<operations["mergeCaptureSubmissions"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/submissions/merge", args.path), args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  closeAppeal(args: operations["closeAppeal"]["args"]): Promise<operations["closeAppeal"]["response"]> {
+    const requestPath = fillPath("/api/v1/appeals/{id}/close", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  finalizeExamGrades(args: operations["finalizeExamGrades"]["args"]): Promise<operations["finalizeExamGrades"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/finalize", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listExamGrades(args: operations["listExamGrades"]["args"]): Promise<operations["listExamGrades"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/grades", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  checkExamGradeQuality(args: operations["checkExamGradeQuality"]["args"]): Promise<operations["checkExamGradeQuality"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/grades/quality", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  updateOrganizationTenantStatus(args: operations["updateOrganizationTenantStatus"]["args"]): Promise<operations["updateOrganizationTenantStatus"]["response"]> {
+    const requestPath = fillPath("/api/v1/tenants/{id}", args.path);
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  importOrganizationStudentsCSV(args: operations["importOrganizationStudentsCSV"]["args"]): Promise<operations["importOrganizationStudentsCSV"]["response"]> {
+    const requestPath = "/api/v1/students/import-csv";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body as BodyInit, headers: { "Content-Type": "text/csv; charset=utf-8", ...Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) } });
+  }
+
+  listSessions(args: operations["listSessions"]["args"] = {}): Promise<operations["listSessions"]["response"]> {
+    const requestPath = "/api/v1/auth/sessions";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  revokeSession(args: operations["revokeSession"]["args"]): Promise<operations["revokeSession"]["response"]> {
+    const requestPath = fillPath("/api/v1/auth/sessions/{id}", args.path);
+    return this.transport.request(requestPath, { method: "DELETE", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  logoutAll(args: operations["logoutAll"]["args"] = {}): Promise<operations["logoutAll"]["response"]> {
+    const requestPath = "/api/v1/auth/logout-all";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listAssignableRoles(args: operations["listAssignableRoles"]["args"] = {}): Promise<operations["listAssignableRoles"]["response"]> {
+    const requestPath = "/api/v1/roles";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listOrganizationTenants(args: operations["listOrganizationTenants"]["args"] = {}): Promise<operations["listOrganizationTenants"]["response"]> {
+    const requestPath = appendQuery("/api/v1/tenants", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createOrganizationTenant(args: operations["createOrganizationTenant"]["args"]): Promise<operations["createOrganizationTenant"]["response"]> {
+    const requestPath = "/api/v1/tenants";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listOrganizationSchools(args: operations["listOrganizationSchools"]["args"] = {}): Promise<operations["listOrganizationSchools"]["response"]> {
+    const requestPath = "/api/v1/schools";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createOrganizationSchool(args: operations["createOrganizationSchool"]["args"]): Promise<operations["createOrganizationSchool"]["response"]> {
+    const requestPath = "/api/v1/schools";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listOrganizationAcademicYears(args: operations["listOrganizationAcademicYears"]["args"] = {}): Promise<operations["listOrganizationAcademicYears"]["response"]> {
+    const requestPath = appendQuery("/api/v1/academic-years", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listOrganizationGradeCohorts(args: operations["listOrganizationGradeCohorts"]["args"] = {}): Promise<operations["listOrganizationGradeCohorts"]["response"]> {
+    const requestPath = appendQuery("/api/v1/grade-cohorts", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listOrganizationStudentEnrollments(args: operations["listOrganizationStudentEnrollments"]["args"]): Promise<operations["listOrganizationStudentEnrollments"]["response"]> {
+    const requestPath = fillPath("/api/v1/students/{id}/enrollments", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getOcrAvailability(args: operations["getOcrAvailability"]["args"] = {}): Promise<operations["getOcrAvailability"]["response"]> {
+    const requestPath = "/api/v1/ocr/availability";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getAIGradingStatus(args: operations["getAIGradingStatus"]["args"] = {}): Promise<operations["getAIGradingStatus"]["response"]> {
+    const requestPath = "/api/v1/ai-grading/status";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  updateExamStatus(args: operations["updateExamStatus"]["args"]): Promise<operations["updateExamStatus"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{id}/status", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  archiveExam(args: operations["archiveExam"]["args"]): Promise<operations["archiveExam"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{id}/archive", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
 
   getExamRosterReport(args: operations["getExamRosterReport"]["args"]): Promise<operations["getExamRosterReport"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/roster", args.path);
@@ -954,7 +1617,7 @@ export class EduGradeApi {
   }
 
   listSegmentAIGrades(args: operations["listSegmentAIGrades"]["args"]): Promise<operations["listSegmentAIGrades"]["response"]> {
-    const requestPath = fillPath("/api/v1/answer-segments/{id}/ai-grades", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/answer-segments/{id}/ai-grades", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
@@ -1025,6 +1688,11 @@ export class EduGradeApi {
 
   getOMRCalibration(args: operations["getOMRCalibration"]["args"]): Promise<operations["getOMRCalibration"]["response"]> {
     const requestPath = fillPath("/api/v1/omr-calibrations/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listOMRCalibrations(args: operations["listOMRCalibrations"]["args"]): Promise<operations["listOMRCalibrations"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-templates/{id}/omr-calibrations", args.path);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
@@ -1118,14 +1786,130 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
+  /** @deprecated */
   failMathVerificationRuntimeTask(args: operations["failMathVerificationRuntimeTask"]["args"]): Promise<operations["failMathVerificationRuntimeTask"]["response"]> {
     const requestPath = fillPath("/api/v1/internal/math-verification/tasks/{taskId}/fail", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
+  prepareWorkerNormalizedUpload(args: operations["prepareWorkerNormalizedUpload"]["args"]): Promise<operations["prepareWorkerNormalizedUpload"]["response"]> {
+    const requestPath = "/api/v1/internal/worker/files/upload-intent";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  commitWorkerNormalizedUpload(args: operations["commitWorkerNormalizedUpload"]["args"]): Promise<operations["commitWorkerNormalizedUpload"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/worker/files/{fileId}/commit", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportWorkerTaskFailure(args: operations["reportWorkerTaskFailure"]["args"]): Promise<operations["reportWorkerTaskFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/worker/tasks/{taskId}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  reportWorkerTaskFailureLegacy(args: operations["reportWorkerTaskFailureLegacy"]["args"]): Promise<operations["reportWorkerTaskFailureLegacy"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/worker/tasks/{taskId}/fail", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  prepareCaptureDecodeUpload(args: operations["prepareCaptureDecodeUpload"]["args"]): Promise<operations["prepareCaptureDecodeUpload"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/capture/files/{fileId}/upload-intents", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  commitCaptureDecodeUpload(args: operations["commitCaptureDecodeUpload"]["args"]): Promise<operations["commitCaptureDecodeUpload"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/capture/files/{fileId}/upload-intents/{intentId}/commit", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  completeCaptureFileDecode(args: operations["completeCaptureFileDecode"]["args"]): Promise<operations["completeCaptureFileDecode"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/capture/files/{fileId}/result", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportCaptureFileFailure(args: operations["reportCaptureFileFailure"]["args"]): Promise<operations["reportCaptureFileFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/capture/files/{fileId}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  reportCaptureFileFailureLegacy(args: operations["reportCaptureFileFailureLegacy"]["args"]): Promise<operations["reportCaptureFileFailureLegacy"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/capture/files/{fileId}/fail", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  preparePageRegistrationUpload(args: operations["preparePageRegistrationUpload"]["args"]): Promise<operations["preparePageRegistrationUpload"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-registration-runs/{runId}/upload-intents", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  commitPageRegistrationUpload(args: operations["commitPageRegistrationUpload"]["args"]): Promise<operations["commitPageRegistrationUpload"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-registration-runs/{runId}/upload-intents/{intentId}/commit", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  completePageRegistration(args: operations["completePageRegistration"]["args"]): Promise<operations["completePageRegistration"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-registration-runs/{runId}/result", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportPageRegistrationFailure(args: operations["reportPageRegistrationFailure"]["args"]): Promise<operations["reportPageRegistrationFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-registration-runs/{runId}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  reportPageRegistrationFailureLegacy(args: operations["reportPageRegistrationFailureLegacy"]["args"]): Promise<operations["reportPageRegistrationFailureLegacy"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-registration-runs/{runId}/fail", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportPageTemplateMatchFailure(args: operations["reportPageTemplateMatchFailure"]["args"]): Promise<operations["reportPageTemplateMatchFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-template-match-runs/{runId}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  reportPageTemplateMatchFailureLegacy(args: operations["reportPageTemplateMatchFailureLegacy"]["args"]): Promise<operations["reportPageTemplateMatchFailureLegacy"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/page-template-match-runs/{runId}/fail", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportOcrTaskFailure(args: operations["reportOcrTaskFailure"]["args"]): Promise<operations["reportOcrTaskFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/ocr-tasks/{id}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  /** @deprecated */
+  reportOcrTaskFailureLegacy(args: operations["reportOcrTaskFailureLegacy"]["args"]): Promise<operations["reportOcrTaskFailureLegacy"]["response"]> {
+    const requestPath = fillPath("/api/v1/ocr-tasks/{id}/fail", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reportMathVerificationRuntimeFailure(args: operations["reportMathVerificationRuntimeFailure"]["args"]): Promise<operations["reportMathVerificationRuntimeFailure"]["response"]> {
+    const requestPath = fillPath("/api/v1/internal/math-verification/tasks/{taskId}/failure", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
   login(args: operations["login"]["args"]): Promise<operations["login"]["response"]> {
     const requestPath = "/api/v1/auth/login";
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  getCurrentUser(args: operations["getCurrentUser"]["args"] = {}): Promise<operations["getCurrentUser"]["response"]> {
+    const requestPath = "/api/v1/auth/me";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  logout(args: operations["logout"]["args"] = {}): Promise<operations["logout"]["response"]> {
+    const requestPath = "/api/v1/auth/logout";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  changePassword(args: operations["changePassword"]["args"]): Promise<operations["changePassword"]["response"]> {
+    const requestPath = "/api/v1/auth/password";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
   startWechatLogin(args: operations["startWechatLogin"]["args"]): Promise<operations["startWechatLogin"]["response"]> {
@@ -1213,14 +1997,39 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
+  listExamCaptureBatches(args: operations["listExamCaptureBatches"]["args"]): Promise<operations["listExamCaptureBatches"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/capture-batches", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
   createCaptureBatch(args: operations["createCaptureBatch"]["args"]): Promise<operations["createCaptureBatch"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/capture-batches", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
+  getExam(args: operations["getExam"]["args"]): Promise<operations["getExam"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  updateExam(args: operations["updateExam"]["args"]): Promise<operations["updateExam"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{id}", args.path);
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  listExamTemplates(args: operations["listExamTemplates"]["args"] = {}): Promise<operations["listExamTemplates"]["response"]> {
+    const requestPath = appendQuery("/api/v1/exam-templates", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
   listExams(args: operations["listExams"]["args"] = {}): Promise<operations["listExams"]["response"]> {
     const requestPath = appendQuery("/api/v1/exams", args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createExam(args: operations["createExam"]["args"]): Promise<operations["createExam"]["response"]> {
+    const requestPath = "/api/v1/exams";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
   refreshExamCandidates(args: operations["refreshExamCandidates"]["args"]): Promise<operations["refreshExamCandidates"]["response"]> {
@@ -1233,8 +2042,98 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
+  getSubmission(args: operations["getSubmission"]["args"]): Promise<operations["getSubmission"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listSubmissionPages(args: operations["listSubmissionPages"]["args"]): Promise<operations["listSubmissionPages"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/pages", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  addSubmissionPage(args: operations["addSubmissionPage"]["args"]): Promise<operations["addSubmissionPage"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/pages", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  replaceSubmissionPage(args: operations["replaceSubmissionPage"]["args"]): Promise<operations["replaceSubmissionPage"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/pages/{pageNo}", args.path);
+    return this.transport.request(requestPath, { method: "PUT", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  listSubmissionOcrTasks(args: operations["listSubmissionOcrTasks"]["args"]): Promise<operations["listSubmissionOcrTasks"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/submissions/{id}/ocr-tasks", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createSubmissionOcrTask(args: operations["createSubmissionOcrTask"]["args"]): Promise<operations["createSubmissionOcrTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/ocr-tasks", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  listSubmissionAnswerSegments(args: operations["listSubmissionAnswerSegments"]["args"]): Promise<operations["listSubmissionAnswerSegments"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/answer-segments", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  checkSubmissionPageCompleteness(args: operations["checkSubmissionPageCompleteness"]["args"]): Promise<operations["checkSubmissionPageCompleteness"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/quality-check", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
   listExamSubmissions(args: operations["listExamSubmissions"]["args"]): Promise<operations["listExamSubmissions"]["response"]> {
     const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/submissions", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createSubmission(args: operations["createSubmission"]["args"]): Promise<operations["createSubmission"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/submissions", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  assignReviewTask(args: operations["assignReviewTask"]["args"]): Promise<operations["assignReviewTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/assign", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  batchAssignReviewTasks(args: operations["batchAssignReviewTasks"]["args"]): Promise<operations["batchAssignReviewTasks"]["response"]> {
+    const requestPath = "/api/v1/review-tasks/batch-assign";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  claimNextReviewTask(args: operations["claimNextReviewTask"]["args"]): Promise<operations["claimNextReviewTask"]["response"]> {
+    const requestPath = "/api/v1/review-tasks/next";
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  renewReviewTask(args: operations["renewReviewTask"]["args"]): Promise<operations["renewReviewTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/renew", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
+  releaseReviewTask(args: operations["releaseReviewTask"]["args"]): Promise<operations["releaseReviewTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/release", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
+  returnReviewTask(args: operations["returnReviewTask"]["args"]): Promise<operations["returnReviewTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}/return", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  getReviewTask(args: operations["getReviewTask"]["args"]): Promise<operations["getReviewTask"]["response"]> {
+    const requestPath = fillPath("/api/v1/review-tasks/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getGatewayHealth(args: operations["getGatewayHealth"]["args"] = {}): Promise<operations["getGatewayHealth"]["response"]> {
+    const requestPath = "/health";
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getSystemStatus(args: operations["getSystemStatus"]["args"] = {}): Promise<operations["getSystemStatus"]["response"]> {
+    const requestPath = "/api/v1/system/status";
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
@@ -1348,6 +2247,11 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
+  listAnswerGroupSummaries(args: operations["listAnswerGroupSummaries"]["args"]): Promise<operations["listAnswerGroupSummaries"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/questions/{questionId}/answer-groups/summary", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
   getAnswerGroupMetrics(args: operations["getAnswerGroupMetrics"]["args"]): Promise<operations["getAnswerGroupMetrics"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/questions/{questionId}/answer-group-metrics", args.path);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
@@ -1424,12 +2328,12 @@ export class EduGradeApi {
   }
 
   putAIEligibilityPolicy(args: operations["putAIEligibilityPolicy"]["args"]): Promise<operations["putAIEligibilityPolicy"]["response"]> {
-    const requestPath = "/api/v1/ai-eligibility/policy";
+    const requestPath = appendQuery("/api/v1/ai-eligibility/policy", args.query);
     return this.transport.request(requestPath, { method: "PUT", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   getAIEligibilityDecision(args: operations["getAIEligibilityDecision"]["args"]): Promise<operations["getAIEligibilityDecision"]["response"]> {
-    const requestPath = fillPath("/api/v1/ai-eligibility/decisions/{runItemId}", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/ai-eligibility/decisions/{runItemId}", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
@@ -1439,42 +2343,42 @@ export class EduGradeApi {
   }
 
   createGradingEvaluation(args: operations["createGradingEvaluation"]["args"]): Promise<operations["createGradingEvaluation"]["response"]> {
-    const requestPath = "/api/v1/grading-evaluations";
+    const requestPath = appendQuery("/api/v1/grading-evaluations", args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   getGradingEvaluation(args: operations["getGradingEvaluation"]["args"]): Promise<operations["getGradingEvaluation"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   addGradingEvaluationObservation(args: operations["addGradingEvaluationObservation"]["args"]): Promise<operations["addGradingEvaluationObservation"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/observations", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/observations", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   completeGradingEvaluation(args: operations["completeGradingEvaluation"]["args"]): Promise<operations["completeGradingEvaluation"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/complete", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/complete", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal });
   }
 
   invalidateGradingEvaluation(args: operations["invalidateGradingEvaluation"]["args"]): Promise<operations["invalidateGradingEvaluation"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/invalidate", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/invalidate", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   listGradingEvaluationSliceMetrics(args: operations["listGradingEvaluationSliceMetrics"]["args"]): Promise<operations["listGradingEvaluationSliceMetrics"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/slice-metrics", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/slice-metrics", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   listGradingEvaluationResponseDifficulty(args: operations["listGradingEvaluationResponseDifficulty"]["args"]): Promise<operations["listGradingEvaluationResponseDifficulty"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/response-difficulty", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/response-difficulty", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   getGradingEvaluationQualitySummary(args: operations["getGradingEvaluationQualitySummary"]["args"]): Promise<operations["getGradingEvaluationQualitySummary"]["response"]> {
-    const requestPath = fillPath("/api/v1/grading-evaluations/{runId}/quality-summary", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/grading-evaluations/{runId}/quality-summary", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
@@ -1484,42 +2388,42 @@ export class EduGradeApi {
   }
 
   createModelCalibration(args: operations["createModelCalibration"]["args"]): Promise<operations["createModelCalibration"]["response"]> {
-    const requestPath = "/api/v1/model-calibrations";
+    const requestPath = appendQuery("/api/v1/model-calibrations", args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   getModelCalibration(args: operations["getModelCalibration"]["args"]): Promise<operations["getModelCalibration"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   listModelCalibrationEvidence(args: operations["listModelCalibrationEvidence"]["args"]): Promise<operations["listModelCalibrationEvidence"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}/evidence", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}/evidence", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   addModelCalibrationEvidence(args: operations["addModelCalibrationEvidence"]["args"]): Promise<operations["addModelCalibrationEvidence"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}/evidence", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}/evidence", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   completeModelCalibration(args: operations["completeModelCalibration"]["args"]): Promise<operations["completeModelCalibration"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}/complete", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}/complete", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal });
   }
 
   approveModelCalibration(args: operations["approveModelCalibration"]["args"]): Promise<operations["approveModelCalibration"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}/approve", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}/approve", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal });
   }
 
   invalidateModelCalibration(args: operations["invalidateModelCalibration"]["args"]): Promise<operations["invalidateModelCalibration"]["response"]> {
-    const requestPath = fillPath("/api/v1/model-calibrations/{calibrationId}/invalidate", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/model-calibrations/{calibrationId}/invalidate", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   recordModelScoreCandidate(args: operations["recordModelScoreCandidate"]["args"]): Promise<operations["recordModelScoreCandidate"]["response"]> {
-    const requestPath = "/api/v1/model-score-candidates";
+    const requestPath = appendQuery("/api/v1/model-score-candidates", args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
@@ -1534,17 +2438,17 @@ export class EduGradeApi {
   }
 
   getAIHumanDisagreement(args: operations["getAIHumanDisagreement"]["args"]): Promise<operations["getAIHumanDisagreement"]["response"]> {
-    const requestPath = fillPath("/api/v1/ai-human-disagreements/{id}", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/ai-human-disagreements/{id}", args.path), args.query);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   classifyAIHumanDisagreement(args: operations["classifyAIHumanDisagreement"]["args"]): Promise<operations["classifyAIHumanDisagreement"]["response"]> {
-    const requestPath = fillPath("/api/v1/ai-human-disagreements/{id}/classification", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/ai-human-disagreements/{id}/classification", args.path), args.query);
     return this.transport.request(requestPath, { method: "PUT", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   routeAIHumanDisagreement(args: operations["routeAIHumanDisagreement"]["args"]): Promise<operations["routeAIHumanDisagreement"]["response"]> {
-    const requestPath = fillPath("/api/v1/ai-human-disagreements/{id}/route", args.path);
+    const requestPath = appendQuery(fillPath("/api/v1/ai-human-disagreements/{id}/route", args.path), args.query);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
@@ -2017,6 +2921,11 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
+  listArbitrationTasks(args: operations["listArbitrationTasks"]["args"] = {}): Promise<operations["listArbitrationTasks"]["response"]> {
+    const requestPath = appendQuery("/api/v1/arbitration-tasks", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
   createArbitrationTask(args: operations["createArbitrationTask"]["args"]): Promise<operations["createArbitrationTask"]["response"]> {
     const requestPath = "/api/v1/arbitration-tasks";
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
@@ -2042,6 +2951,7 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
+  /** @deprecated */
   publishExamGrades(args: operations["publishExamGrades"]["args"]): Promise<operations["publishExamGrades"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/publish", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
@@ -2060,6 +2970,42 @@ export class EduGradeApi {
   recoverReportCommand(args: operations["recoverReportCommand"]["args"]): Promise<operations["recoverReportCommand"]["response"]> {
     const requestPath = fillPath("/api/v1/report-commands/{commandId}", args.path);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getReportOverview(args: operations["getReportOverview"]["args"]): Promise<operations["getReportOverview"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/reports/overview", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listClassReports(args: operations["listClassReports"]["args"]): Promise<operations["listClassReports"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/reports/classes", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listQuestionReports(args: operations["listQuestionReports"]["args"]): Promise<operations["listQuestionReports"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/reports/questions", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getGradingQualityReport(args: operations["getGradingQualityReport"]["args"]): Promise<operations["getGradingQualityReport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/reports/grading-quality", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createExamReportExport(args: operations["createExamReportExport"]["args"]): Promise<operations["createExamReportExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/report-exports", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getExamReportExport(args: operations["getExamReportExport"]["args"]): Promise<operations["getExamReportExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/report-exports/{exportId}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  downloadExamReportExport(args: operations["downloadExamReportExport"]["args"]): Promise<operations["downloadExamReportExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/report-exports/{exportId}/download", args.path);
+    if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));
+    return this.transport.requestBlob(requestPath, { method: "GET", signal: args.signal });
   }
 
   exportLearningReport(args: operations["exportLearningReport"]["args"]): Promise<operations["exportLearningReport"]["response"]> {
@@ -2288,6 +3234,31 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
+  listExamPapers(args: operations["listExamPapers"]["args"]): Promise<operations["listExamPapers"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/exams/{examId}/papers", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  registerExamPaper(args: operations["registerExamPaper"]["args"]): Promise<operations["registerExamPaper"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/papers", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  validateExamPaperConfig(args: operations["validateExamPaperConfig"]["args"]): Promise<operations["validateExamPaperConfig"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/validate-paper-config", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
+  getExamConfigurationReadiness(args: operations["getExamConfigurationReadiness"]["args"]): Promise<operations["getExamConfigurationReadiness"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/readiness", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  startExamCollection(args: operations["startExamCollection"]["args"]): Promise<operations["startExamCollection"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/start-collection", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
   confirmExamReadiness(args: operations["confirmExamReadiness"]["args"]): Promise<operations["confirmExamReadiness"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/readiness/confirm", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
@@ -2302,6 +3273,142 @@ export class EduGradeApi {
   submitQuestionAppealReviewOpinion(args: operations["submitQuestionAppealReviewOpinion"]["args"]): Promise<operations["submitQuestionAppealReviewOpinion"]["response"]> {
     const requestPath = fillPath("/api/v1/question-appeals/{id}/review-opinion", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  listSeedObservations(args: operations["listSeedObservations"]["args"] = {}): Promise<operations["listSeedObservations"]["response"]> {
+    const requestPath = appendQuery("/api/v1/seed-observations", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  processCaptureBatch(args: operations["processCaptureBatch"]["args"]): Promise<operations["processCaptureBatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-batches/{id}/process", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  completeCaptureBatch(args: operations["completeCaptureBatch"]["args"]): Promise<operations["completeCaptureBatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-batches/{id}/complete", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  runImageQualityCheck(args: operations["runImageQualityCheck"]["args"]): Promise<operations["runImageQualityCheck"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/run-quality-check", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  overrideCapturePageQuality(args: operations["overrideCapturePageQuality"]["args"]): Promise<operations["overrideCapturePageQuality"]["response"]> {
+    const requestPath = fillPath("/api/v1/submission-pages/{id}/quality-override", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  processSubmissionPages(args: operations["processSubmissionPages"]["args"]): Promise<operations["processSubmissionPages"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/process-pages", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  confirmRegistration(args: operations["confirmRegistration"]["args"]): Promise<operations["confirmRegistration"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-runs/{id}/confirm", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  retryRegistration(args: operations["retryRegistration"]["args"]): Promise<operations["retryRegistration"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-runs/{id}/retry", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getRegistrationCorrectionContext(args: operations["getRegistrationCorrectionContext"]["args"]): Promise<operations["getRegistrationCorrectionContext"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-runs/{id}/correction-context", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createRegistrationCorrection(args: operations["createRegistrationCorrection"]["args"]): Promise<operations["createRegistrationCorrection"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-runs/{id}/corrections", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getRegistrationCorrection(args: operations["getRegistrationCorrection"]["args"]): Promise<operations["getRegistrationCorrection"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-corrections/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  previewRegistrationCorrection(args: operations["previewRegistrationCorrection"]["args"]): Promise<operations["previewRegistrationCorrection"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-corrections/{id}/preview", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  applyRegistrationCorrection(args: operations["applyRegistrationCorrection"]["args"]): Promise<operations["applyRegistrationCorrection"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-corrections/{id}/apply", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  undoRegistrationCorrection(args: operations["undoRegistrationCorrection"]["args"]): Promise<operations["undoRegistrationCorrection"]["response"]> {
+    const requestPath = fillPath("/api/v1/page-registration-corrections/{id}/undo", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reopenCaptureBatch(args: operations["reopenCaptureBatch"]["args"]): Promise<operations["reopenCaptureBatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-batches/{id}/reopen", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  cancelCaptureBatch(args: operations["cancelCaptureBatch"]["args"]): Promise<operations["cancelCaptureBatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-batches/{id}/cancel", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  updateCapturePage(args: operations["updateCapturePage"]["args"]): Promise<operations["updateCapturePage"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-pages/{id}", args.path);
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  confirmCapturePageMatch(args: operations["confirmCapturePageMatch"]["args"]): Promise<operations["confirmCapturePageMatch"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-pages/{id}/page-match/confirm", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  deleteCapturePage(args: operations["deleteCapturePage"]["args"]): Promise<operations["deleteCapturePage"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-pages/{id}/delete", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  restoreCapturePage(args: operations["restoreCapturePage"]["args"]): Promise<operations["restoreCapturePage"]["response"]> {
+    const requestPath = fillPath("/api/v1/capture-pages/{id}/restore", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getCaptureBatchDetail(args: operations["getCaptureBatchDetail"]["args"]): Promise<operations["getCaptureBatchDetail"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listCaptureBatchSubmissions(args: operations["listCaptureBatchSubmissions"]["args"]): Promise<operations["listCaptureBatchSubmissions"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/submissions", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listCaptureBatchUploadGroups(args: operations["listCaptureBatchUploadGroups"]["args"]): Promise<operations["listCaptureBatchUploadGroups"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/upload-groups", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  /** @deprecated */
+  legacyGenerateAnswerSegments(args: operations["legacyGenerateAnswerSegments"]["args"]): Promise<operations["legacyGenerateAnswerSegments"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/segment-answers", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
+  getCaptureSubmissionProcessingSummary(args: operations["getCaptureSubmissionProcessingSummary"]["args"]): Promise<operations["getCaptureSubmissionProcessingSummary"]["response"]> {
+    const requestPath = fillPath("/api/v1/submissions/{id}/processing-summary", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listSubmissionPageRegistrationRuns(args: operations["listSubmissionPageRegistrationRuns"]["args"]): Promise<operations["listSubmissionPageRegistrationRuns"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/submission-pages/{id}/registration-runs", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  listCaptureBatchPages(args: operations["listCaptureBatchPages"]["args"]): Promise<operations["listCaptureBatchPages"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/pages", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
   getCaptureScanContext(args: operations["getCaptureScanContext"]["args"]): Promise<operations["getCaptureScanContext"]["response"]> {
@@ -2351,7 +3458,7 @@ export class EduGradeApi {
 
   publishAnswerSheetTemplateToLibrary(args: operations["publishAnswerSheetTemplateToLibrary"]["args"]): Promise<operations["publishAnswerSheetTemplateToLibrary"]["response"]> {
     const requestPath = fillPath("/api/v1/answer-sheet-templates/{id}/library", args.path);
-    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
   }
 
   listAnswerSheetTemplateLibrary(args: operations["listAnswerSheetTemplateLibrary"]["args"]): Promise<operations["listAnswerSheetTemplateLibrary"]["response"]> {
@@ -2361,7 +3468,7 @@ export class EduGradeApi {
 
   instantiateAnswerSheetTemplateLibrary(args: operations["instantiateAnswerSheetTemplateLibrary"]["args"]): Promise<operations["instantiateAnswerSheetTemplateLibrary"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/answer-sheet-template-library/{libraryId}/instantiate", args.path);
-    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   resolveAnswerSheetTemplateLibrary(args: operations["resolveAnswerSheetTemplateLibrary"]["args"]): Promise<operations["resolveAnswerSheetTemplateLibrary"]["response"]> {
@@ -2549,6 +3656,11 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "POST", signal: args.signal });
   }
 
+  listCaptureBatchFiles(args: operations["listCaptureBatchFiles"]["args"]): Promise<operations["listCaptureBatchFiles"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/capture-batches/{id}/files", args.path), args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
   registerCaptureFile(args: operations["registerCaptureFile"]["args"]): Promise<operations["registerCaptureFile"]["response"]> {
     const requestPath = fillPath("/api/v1/capture-batches/{id}/files", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
@@ -2607,6 +3719,11 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
+  deleteManagedModelAPIConfig(args: operations["deleteManagedModelAPIConfig"]["args"]): Promise<operations["deleteManagedModelAPIConfig"]["response"]> {
+    const requestPath = appendQuery(fillPath("/api/v1/platform/model-api-configs/{id}", args.path), args.query);
+    return this.transport.request(requestPath, { method: "DELETE", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
   assignQuestionBankHandoff(args: operations["assignQuestionBankHandoff"]["args"]): Promise<operations["assignQuestionBankHandoff"]["response"]> {
     const requestPath = fillPath("/api/v1/question-bank/versions/{versionId}/handoff", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
@@ -2643,6 +3760,22 @@ export class EduGradeApi {
     return this.transport.requestBlob(requestPath, { method: "POST", signal: args.signal });
   }
 
+  createAuditLogExport(args: operations["createAuditLogExport"]["args"]): Promise<operations["createAuditLogExport"]["response"]> {
+    const requestPath = appendQuery("/api/v1/audit-log-exports", args.query);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getAuditLogExport(args: operations["getAuditLogExport"]["args"]): Promise<operations["getAuditLogExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/audit-log-exports/{exportId}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  downloadAuditLogExport(args: operations["downloadAuditLogExport"]["args"]): Promise<operations["downloadAuditLogExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/audit-log-exports/{exportId}/download", args.path);
+    if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));
+    return this.transport.requestBlob(requestPath, { method: "GET", signal: args.signal });
+  }
+
   getPublicSchoolName(args: operations["getPublicSchoolName"]["args"]): Promise<operations["getPublicSchoolName"]["response"]> {
     const requestPath = fillPath("/api/v1/public/schools/{code}", args.path);
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
@@ -2666,6 +3799,31 @@ export class EduGradeApi {
   deleteQuestionAppealPrivateDraft(args: operations["deleteQuestionAppealPrivateDraft"]["args"]): Promise<operations["deleteQuestionAppealPrivateDraft"]["response"]> {
     const requestPath = fillPath("/api/v1/question-appeals/{id}/private-draft", args.path);
     return this.transport.request(requestPath, { method: "DELETE", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  getAppealStatistics(args: operations["getAppealStatistics"]["args"] = {}): Promise<operations["getAppealStatistics"]["response"]> {
+    const requestPath = appendQuery("/api/v1/appeals/statistics", args.query);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  getAppeal(args: operations["getAppeal"]["args"]): Promise<operations["getAppeal"]["response"]> {
+    const requestPath = fillPath("/api/v1/appeals/{id}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  assignAppeal(args: operations["assignAppeal"]["args"]): Promise<operations["assignAppeal"]["response"]> {
+    const requestPath = fillPath("/api/v1/appeals/{id}/assign", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  submitAppealRecommendation(args: operations["submitAppealRecommendation"]["args"]): Promise<operations["submitAppealRecommendation"]["response"]> {
+    const requestPath = fillPath("/api/v1/appeals/{id}/recommendation", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  reviewAppeal(args: operations["reviewAppeal"]["args"]): Promise<operations["reviewAppeal"]["response"]> {
+    const requestPath = fillPath("/api/v1/appeals/{id}/review", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
   }
 
   getAppealPrivateDraft(args: operations["getAppealPrivateDraft"]["args"]): Promise<operations["getAppealPrivateDraft"]["response"]> {
@@ -2753,8 +3911,29 @@ export class EduGradeApi {
     return this.transport.request(requestPath, { method: "GET", signal: args.signal });
   }
 
+  updateAccountProfile(args: operations["updateAccountProfile"]["args"]): Promise<operations["updateAccountProfile"]["response"]> {
+    const requestPath = "/api/v1/auth/profile";
+    return this.transport.request(requestPath, { method: "PATCH", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body), headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
   exportExamGradeReport(args: operations["exportExamGradeReport"]["args"]): Promise<operations["exportExamGradeReport"]["response"]> {
     const requestPath = fillPath("/api/v1/exams/{examId}/grades/export/report", args.path);
+    if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));
+    return this.transport.requestBlob(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  createExamScoreReleaseExport(args: operations["createExamScoreReleaseExport"]["args"]): Promise<operations["createExamScoreReleaseExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/score-release-exports", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal, headers: Object.fromEntries(Object.entries(args.headers ?? {}).map(([name, value]) => [name, String(value)])) });
+  }
+
+  getExamScoreReleaseExport(args: operations["getExamScoreReleaseExport"]["args"]): Promise<operations["getExamScoreReleaseExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/score-release-exports/{exportId}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  downloadExamScoreReleaseExport(args: operations["downloadExamScoreReleaseExport"]["args"]): Promise<operations["downloadExamScoreReleaseExport"]["response"]> {
+    const requestPath = fillPath("/api/v1/exams/{examId}/score-release-exports/{exportId}/download", args.path);
     if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));
     return this.transport.requestBlob(requestPath, { method: "GET", signal: args.signal });
   }
@@ -2783,6 +3962,22 @@ export class EduGradeApi {
   openOrganizationStudentAccount(args: operations["openOrganizationStudentAccount"]["args"]): Promise<operations["openOrganizationStudentAccount"]["response"]> {
     const requestPath = fillPath("/api/v1/students/{id}/account", args.path);
     return this.transport.request(requestPath, { method: "POST", signal: args.signal, body: args.body === undefined ? undefined : JSON.stringify(args.body) });
+  }
+
+  createAnswerSheetPrintPackageJob(args: operations["createAnswerSheetPrintPackageJob"]["args"]): Promise<operations["createAnswerSheetPrintPackageJob"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-print-batches/{id}/package-jobs", args.path);
+    return this.transport.request(requestPath, { method: "POST", signal: args.signal });
+  }
+
+  getAnswerSheetPrintPackageJob(args: operations["getAnswerSheetPrintPackageJob"]["args"]): Promise<operations["getAnswerSheetPrintPackageJob"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-print-batches/{id}/package-jobs/{exportId}", args.path);
+    return this.transport.request(requestPath, { method: "GET", signal: args.signal });
+  }
+
+  downloadAnswerSheetPrintPackageJob(args: operations["downloadAnswerSheetPrintPackageJob"]["args"]): Promise<operations["downloadAnswerSheetPrintPackageJob"]["response"]> {
+    const requestPath = fillPath("/api/v1/answer-sheet-print-batches/{id}/package-jobs/{exportId}/download", args.path);
+    if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));
+    return this.transport.requestBlob(requestPath, { method: "GET", signal: args.signal });
   }
 
   downloadAnswerSheetPrintPackage(args: operations["downloadAnswerSheetPrintPackage"]["args"]): Promise<operations["downloadAnswerSheetPrintPackage"]["response"]> {

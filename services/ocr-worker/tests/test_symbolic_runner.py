@@ -3,6 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from ocr_worker.api import APIError
 from ocr_worker.math_runner import MathVerificationClient
 from ocr_worker.runner import WorkerConfig
@@ -27,6 +28,10 @@ def contract():
 
 
 class Verifier:
+    def with_trace(self, trace_id):
+        assert trace_id == "c" * 32
+        return self
+
     def verify_transition(self, previous, following):
         assert previous == equation(2)
         assert following == equation(3)
@@ -60,11 +65,16 @@ def test_symbolic_http_client_uses_restricted_ast_and_real_domain(monkeypatch):
 
     monkeypatch.setattr("ocr_worker.math_runner._open_request", urlopen)
     client = MathVerificationClient("http://math:8092", "token")
-    client.normalize("x=2")
-    client.verify_transition(equation(2), equation(3))
-    client.solve(equation(3), "x")
-    assert [item[0].rsplit("/", 1)[1] for item in sent] == ["normalize", "verify-transition", "solve"]
+    first_task = client.with_trace("a" * 32)
+    second_task = client.with_trace("b" * 32)
+    first_task.normalize("x=2")
+    second_task.verify_transition(equation(2), equation(3))
+    first_task.solve(equation(3), "x")
+    client.normalize("y=3")
+    assert [item[0].rsplit("/", 1)[1] for item in sent] == ["normalize", "verify-transition", "solve", "normalize"]
     assert all(item[1]["domain"] == {"domain": "real"} and item[3] == 5 for item in sent)
+    assert [item[2].get("X-trace-id") for item in sent] == ["a" * 32, "b" * 32, "a" * 32, None]
+    assert len({item[2]["X-request-id"] for item in sent}) == len(sent)
     assert sent[1][1]["previous_ast"] == equation(2)
     assert sent[2][1]["variable"] == "x"
 
@@ -109,6 +119,7 @@ class API:
         self.binding = {"id": "task-1", "artifact_id": "artifact-1", "artifact_version": 2,
                         "input_hash": "sha256:test", "correction_revision": 3}
         self.task = {"id": "task-1", "lease_token": "lease", "tenant_id": "tenant-1",
+                     "trace_id": "c" * 32,
                      "source_type": "math_understanding_artifact", "source_id": "artifact-1",
                      "payload": {key: value for key, value in self.binding.items() if key != "id"}}
         self.mismatch, self.unavailable = mismatch, unavailable
@@ -117,13 +128,12 @@ class API:
     def claim_math_verification_tasks(self, worker, lease):
         return [self.task]
 
-    def activate_task(self, task, worker):
-        assert task is self.task
+    def heartbeat_task(self, lease, lease_seconds, timeout_seconds, *, progress=None):
+        assert lease == TaskLeaseContext("task-1", "lease", "ocr-worker", "worker-1", trace_id="c" * 32)
+        self.lease = lease
 
-    def heartbeat_task(self, runtime_task_id, lease_token, worker_instance_id, lease_seconds, timeout_seconds, *, progress=None):
-        pass
-
-    def get_math_verification_input(self, task):
+    def get_math_verification_input(self, lease):
+        assert lease is self.lease
         if self.unavailable:
             raise APIError("unavailable")
         binding = dict(self.binding)
@@ -131,10 +141,12 @@ class API:
             binding["artifact_version"] += 1
         return {"task": binding, "contract": contract()}
 
-    def complete_math_verification_task(self, task, payload):
+    def complete_math_verification_task(self, lease, payload):
+        assert lease is self.lease
         self.completed.append(payload)
 
-    def fail_math_verification_task(self, task, payload):
+    def fail_math_verification_task(self, lease, payload):
+        assert lease is self.lease
         self.failed.append(payload)
 
 

@@ -1,10 +1,10 @@
 import { Alert, Button, Input, InputNumber, Select, Space, Switch } from "antd";
 import { Plus, Trash2 } from "lucide-react";
 import type { RubricEvidenceRequirement, RubricPoint } from "../../api/papers";
-import { StatusTag } from "../../components/StatusTag";
-import { createScoringExample, StructuredListEditor } from "../../components/StructuredTeacherFields";
-import { AssessmentProfileEditor } from "../../components/features/assessment/AssessmentProfileEditor";
-import { assessmentScoringGuidance } from "../../components/features/assessment/assessmentScoringDefaults";
+import { StatusTag } from "../../components/common/StatusTag";
+import { createScoringExample, StructuredListEditor } from "../shared/StructuredTeacherFields";
+import { AssessmentProfileEditor } from "../assessment/AssessmentProfileEditor";
+import { assessmentScoringGuidance } from "../assessment/assessmentScoringDefaults";
 import { usesLegacyMultipleChoiceScoring } from "../paper-import/multipleChoiceScoring";
 import { evidenceHasTarget, evidenceTargetPlaceholder, evidenceTypePatch, fixedScoringDescription, hasStandardAnswer, rubricProgressLabel, standardAnswerText } from "./paperQuestionPresentation";
 import { PaperRubricAssistant } from "./PaperRubricAssistant";

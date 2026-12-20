@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/phpdave11/gofpdf"
+	"codeberg.org/go-pdf/fpdf"
 )
 
 func e2eCreateStory056AcceptanceFixture(t *testing.T, db *sql.DB, router http.Handler, adminToken string, suffix string, candidateCount ...int) story056AcceptanceFixture {
@@ -127,7 +127,7 @@ func e2eCreateStory056AcceptanceFixtureWithLifecycle(t *testing.T, db *sql.DB, r
 // 060 用相同验收夹具将模板扩展为三页；使用可打印的合成 PDF 作为底图。
 func e2eStory056PrintSource(t *testing.T, suffix string) string {
 	t.Helper()
-	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.SetFont("Helvetica", "", 12)
 	for page := 1; page <= 3; page++ {
 		pdf.AddPage()

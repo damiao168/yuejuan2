@@ -1,4 +1,4 @@
-import { Modal } from "antd";
+import { App } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { ApiClientError } from "../../../../api/client";
@@ -59,6 +59,7 @@ export function useGradingMathActions({
   changeViewerMode,
   notifyInfo
 }: UseGradingMathActionsOptions) {
+  const { modal } = App.useApp();
   const queryClient = useQueryClient();
   // 同任务的上下文也会刷新；数学请求只能解除开始时已知的失败，不能覆盖等待期间收到的新失败。
   const liveContext = useRef(ctx);
@@ -68,7 +69,7 @@ export function useGradingMathActions({
     if (!isCurrentSession()) return;
     const taskId = ctx?.task.id;
     if (math.dirty) {
-      Modal.confirm({ title: "刷新并放弃未保存的数学校正？", content: "教师评分草稿不会被重置。", onOk: async () => {
+      modal.confirm({ title: "刷新并放弃未保存的数学校正？", content: "教师评分草稿不会被重置。", onOk: async () => {
         if (!isCurrentSession() || activeTask.current !== taskId) return;
         math.setDirty(false);
         await math.refresh();

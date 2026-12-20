@@ -157,5 +157,5 @@ type Store interface {
 type TransactionalStore interface {
 	Store
 	CreateRunsWithTasks(ctx context.Context, tenantID, actorID string, input CreateRunsInput) ([]Run, error)
-	SubmitResultCommand(ctx context.Context, tenantID, actorID, runID string, input ResultInput) (Run, error)
+	SubmitResultCommand(ctx context.Context, tenantID, actorID, runID string, input ResultInput) (run Run, replayed bool, err error)
 }

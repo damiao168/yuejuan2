@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"github.com/google/uuid"
@@ -48,6 +49,9 @@ func (h *Handler) StartWechatLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(authCacheControlHeader, authNoStore)
 	if !h.wechatEnabled || h.wechatAppID == "" || h.wechatAppSecret == "" || h.wechatRedirectURL == "" {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "wechat_login_unavailable", "wechat login is not configured")
+		return
+	}
+	if !h.allowWechatEntry(w, r, wechatEntryChallenge, false) {
 		return
 	}
 	repository, ok := h.wechatRepository()
@@ -110,6 +114,9 @@ func (h *Handler) WechatCallback(w http.ResponseWriter, r *http.Request) {
 		h.wechatCallbackPage(w, http.StatusServiceUnavailable, "微信登录暂不可用", "请返回电脑端改用账号密码登录。")
 		return
 	}
+	if !h.allowWechatEntry(w, r, wechatEntryCallback, true) {
+		return
+	}
 	repository, ok := h.wechatRepository()
 	if !ok {
 		h.wechatCallbackPage(w, http.StatusServiceUnavailable, "微信登录暂不可用", "请返回电脑端稍后重试。")
@@ -121,14 +128,15 @@ func (h *Handler) WechatCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	challenge, err := repository.FindWechatLoginChallengeByState(r.Context(), HashToken(state), now)
+	stateHash := HashToken(state)
+	challenge, err := repository.FindWechatLoginChallengeByState(r.Context(), stateHash, now)
 	if err != nil || challenge.Status != "pending" {
 		h.wechatCallbackPage(w, http.StatusBadRequest, "二维码已失效", "请返回电脑端刷新二维码后重试。")
 		return
 	}
 	identity, err := h.exchangeWechatCode(r, code)
 	if err != nil {
-		_ = repository.FailWechatLoginChallenge(r.Context(), challenge.ID, "wechat_authorization_failed", now)
+		_ = repository.FailWechatLoginChallenge(r.Context(), challenge.ID, stateHash, "wechat_authorization_failed", time.Now().UTC())
 		h.wechatCallbackPage(w, http.StatusBadGateway, "微信授权失败", "请返回电脑端重新扫码。")
 		return
 	}
@@ -138,11 +146,16 @@ func (h *Handler) WechatCallback(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, ErrWechatIdentityUnbound) {
 			failure = "wechat_login_unavailable"
 		}
-		_ = repository.FailWechatLoginChallenge(r.Context(), challenge.ID, failure, now)
+		_ = repository.FailWechatLoginChallenge(r.Context(), challenge.ID, stateHash, failure, time.Now().UTC())
 		h.wechatCallbackPage(w, http.StatusForbidden, "账号尚未绑定", "请联系学校管理员绑定微信后再试，或返回电脑端使用账号密码登录。")
 		return
 	}
-	if err := repository.AuthorizeWechatLoginChallenge(r.Context(), challenge.ID, user.TenantID, user.ID, now); err != nil {
+	// 换码期间挑战可能已过期或被另一个回调处理。只按刚刚核实的身份绑定租户，并带回原 state 复核。
+	authorization := AuthorizeWechatLoginChallengeInput{
+		ID: challenge.ID, StateHash: stateHash, TenantID: user.TenantID, UserID: user.ID,
+		AppID: h.wechatAppID, UnionID: identity.UnionID, OpenID: identity.OpenID,
+	}
+	if err := repository.AuthorizeWechatLoginChallenge(db.WithTenant(r.Context(), user.TenantID), authorization, time.Now().UTC()); err != nil {
 		h.wechatCallbackPage(w, http.StatusConflict, "二维码已失效", "请返回电脑端刷新二维码后重试。")
 		return
 	}
@@ -182,6 +195,9 @@ func (h *Handler) PollWechatLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "wechat_login_unavailable", "wechat login is unavailable")
 		return
 	}
+	if !h.allowWechatEntry(w, r, wechatEntryPoll, false) {
+		return
+	}
 	var request pollWechatLoginRequest
 	if err := decodeAuthJSON(w, r, &request, false); err != nil || len(request.PollToken) > 256 {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_request", "invalid login challenge")
@@ -199,9 +215,20 @@ func (h *Handler) PollWechatLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// 先一次性消费挑战再创建会话；之后创建失败也不回退挑战，客户端需重新扫码。
+	// 授权后只认挑战中保存的租户。已绑定其他租户的请求不能消费挑战或切换租户。
+	tenantID, userID := challenge.TenantID, challenge.UserID
+	if bound, ok := db.TenantFromContext(r.Context()); tenantID == "" || userID == "" || (ok && bound != tenantID) {
+		httpx.Error(w, r, http.StatusUnauthorized, "wechat_challenge_invalid", "login challenge is invalid")
+		return
+	}
+	r = r.WithContext(db.WithTenant(r.Context(), tenantID))
+	// 先一次性消费挑战再创建会话。消费返回的身份若有变化也拒绝登录，客户端需重新扫码。
 	challenge, err = repository.ConsumeWechatLoginChallenge(r.Context(), challenge.ID, HashToken(request.PollToken), now)
-	if err != nil {
+	if errors.Is(err, ErrWechatIdentityUnbound) {
+		httpx.Error(w, r, http.StatusUnauthorized, "wechat_account_unavailable", "bound account is unavailable")
+		return
+	}
+	if err != nil || challenge.TenantID != tenantID || challenge.UserID != userID {
 		httpx.Error(w, r, http.StatusConflict, "wechat_challenge_consumed", "login challenge was already consumed")
 		return
 	}
@@ -211,12 +238,19 @@ func (h *Handler) PollWechatLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.issueWechatSession(r, user, challenge)
+	if errors.Is(err, ErrInvalidCredentials) {
+		httpx.Error(w, r, http.StatusUnauthorized, "wechat_account_unavailable", "bound account is unavailable")
+		return
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "session_create_failed", "failed to create session")
 		return
 	}
 	if challenge.PublicDevice {
 		http.SetCookie(w, h.clearDeviceCookie())
+	}
+	if result.DeviceToken != "" {
+		http.SetCookie(w, h.deviceCookie(result.DeviceToken, result.DeviceTokenExpiresAt))
 	}
 	http.SetCookie(w, h.sessionCookie(result.Token, result.ExpiresAt, result.PersistentCookie))
 	httpx.JSON(w, http.StatusOK, map[string]any{
@@ -225,11 +259,9 @@ func (h *Handler) PollWechatLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) issueWechatSession(r *http.Request, user UserWithPassword, challenge WechatLoginChallenge) (LoginResult, error) {
-	if IsServiceUser(user.User) {
+	// 领取后又查询了账号，不得把刚改密后的安全版本当作扫码时的授权。
+	if IsServiceUser(user.User) || challenge.authorizedBinding == "" || challenge.authorizedEpoch <= 0 || challenge.authorizedEpoch != user.SecurityEpoch {
 		return LoginResult{}, ErrInvalidCredentials
-	}
-	if err := h.store.RecordSuccessfulLogin(r.Context(), user.TenantID, user.ID, user.PasswordHash, ""); err != nil {
-		return LoginResult{}, err
 	}
 	if scope, err := h.store.ResolveAccessScope(r.Context(), user.User); err == nil {
 		organizationScope := scope.OrganizationScope()
@@ -242,6 +274,8 @@ func (h *Handler) issueWechatSession(r *http.Request, user UserWithPassword, cha
 	if challenge.RememberDevice {
 		sessionType, ttl = SessionTypeRememberedDevice, h.rememberedTTL
 	}
+	now := time.Now().UTC()
+	riskEvaluation, riskRequest := h.evaluateWechatLoginRisk(r, user.User, challenge, sessionType, now)
 	token, tokenHash, err := NewToken()
 	if err != nil {
 		return LoginResult{}, err
@@ -250,28 +284,42 @@ func (h *Handler) issueWechatSession(r *http.Request, user UserWithPassword, cha
 	if err != nil {
 		return LoginResult{}, err
 	}
-	now, expiresAt := time.Now().UTC(), time.Now().UTC().Add(ttl)
-	_, err = h.store.CreateSession(r.Context(), CreateSessionInput{
+	expiresAt := now.Add(ttl)
+	createdSession, err := h.store.CreateSession(r.Context(), CreateSessionInput{
 		TenantID: user.TenantID, UserID: user.ID, TokenHash: tokenHash, SessionType: sessionType,
 		DeviceID: deviceID, DeviceName: "微信扫码登录", UserAgentHash: hashUserAgent(r.UserAgent()),
-		IPPrefix: networkPrefix(h.remoteIP(r)), ExpiresAt: expiresAt, SecurityEpoch: user.SecurityEpoch,
-		RiskLevel: RiskLevelLow, RiskAction: RiskActionAllow, RiskEvaluatedAt: now,
-		RiskPolicyVersion: "wechat-login-v1", RiskEvidenceQuality: RiskEvidenceSufficient, AuthMethod: "wechat",
+		IPPrefix: networkPrefix(h.remoteIP(r)), ExpiresAt: expiresAt, SecurityEpoch: challenge.authorizedEpoch,
+		wechatBinding: challenge.authorizedBinding, wechatPasswordHash: user.PasswordHash,
+		RiskLevel: riskEvaluation.Decision.Level, RiskAction: riskEvaluation.Decision.Action,
+		RiskScore: riskEvaluation.Decision.Score, RiskEvaluatedAt: now,
+		RiskPolicyVersion: riskEvaluation.Decision.PolicyVersion, RiskEvidenceQuality: riskEvaluation.Decision.EvidenceQuality, AuthMethod: "wechat",
 	})
 	if err != nil {
 		return LoginResult{}, err
 	}
 	user.CurrentSessionType = sessionType
+	user.CurrentRiskLevel = riskEvaluation.Decision.Level
+	user.CurrentRiskAction = riskEvaluation.Decision.Action
+	user.RiskPolicyVersion = riskEvaluation.Decision.PolicyVersion
+	result := LoginResult{Token: token, ExpiresAt: expiresAt, User: user.User, PersistentCookie: challenge.RememberDevice}
+	h.persistWechatLoginRisk(r, user.User, challenge, riskEvaluation, riskRequest, createdSession.ID, &result)
 	RecordAudit(r.Context(), h.store, AuditEvent{
 		TenantID: user.TenantID, ActorID: user.ID, Action: "auth.login_succeeded", TargetType: "user", TargetID: user.ID,
-		AfterValue: map[string]any{"auth_method": "wechat", "session_type": sessionType},
-		IPAddress:  h.remoteIP(r), UserAgent: r.UserAgent(), RequestID: logger.RequestID(r.Context()),
+		AfterValue: map[string]any{
+			"auth_method": "wechat", "session_type": sessionType,
+			"risk_level": riskEvaluation.Decision.Level, "risk_action": riskEvaluation.Decision.Action,
+			"risk_score": riskEvaluation.Decision.Score, "risk_policy_version": riskEvaluation.Decision.PolicyVersion,
+			"risk_evidence_quality": riskEvaluation.Decision.EvidenceQuality, "risk_reason_codes": riskEvaluation.Decision.ReasonCodes,
+			"risk_mode": normalizeRiskMode(h.loginService.options.RiskMode),
+		},
+		IPAddress: h.remoteIP(r), UserAgent: r.UserAgent(), RequestID: logger.RequestID(r.Context()),
 	})
-	return LoginResult{Token: token, ExpiresAt: expiresAt, User: user.User, PersistentCookie: challenge.RememberDevice}, nil
+	return result, nil
 }
 
 func (h *Handler) wechatCallbackPage(w http.ResponseWriter, status int, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><body style="font-family:system-ui;padding:48px 24px;text-align:center;color:#172033"><h1 style="font-size:24px">%s</h1><p style="color:#667085">%s</p></body></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(message))
+	// API 的 CSP 禁用页面资源与内联样式；回调只呈现静态结果。
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title></head><body><main><h1>%s</h1><p>%s</p></main></body></html>`, html.EscapeString(title), html.EscapeString(title), html.EscapeString(message))
 }

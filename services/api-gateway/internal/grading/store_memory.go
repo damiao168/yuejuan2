@@ -98,15 +98,35 @@ func (s *MemoryStore) CreateGrade(_ context.Context, tenantID string, actorID st
 	return grade, nil
 }
 
-func (s *MemoryStore) ListGrades(_ context.Context, tenantID string, segmentID string) ([]Grade, error) {
+func (s *MemoryStore) ListGrades(_ context.Context, tenantID string, segmentID string, filter GradeListFilter) ([]Grade, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, ok := s.contexts[key(tenantID, segmentID)]; !ok {
 		return nil, ErrNotFound
 	}
-	out := cloneGrades(s.grades[key(tenantID, segmentID)])
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-	return out, nil
+	// 内存仓储不运行持久评分计划，不能把普通历史记录作为任务绑定结果返回。
+	if filter.ScoringRunItemID != "" {
+		return []Grade{}, nil
+	}
+	history := s.grades[key(tenantID, segmentID)]
+	out := make([]Grade, 0, len(history))
+	for _, grade := range history {
+		if filter.After.ID != "" && (grade.CreatedAt.After(filter.After.CreatedAt) ||
+			grade.CreatedAt.Equal(filter.After.CreatedAt) && grade.ID >= filter.After.ID) {
+			continue
+		}
+		out = append(out, grade)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return cloneGrades(out), nil
 }
 
 func normalizeAnswerInput(input RecordAnswerInput) RecordAnswerInput {

@@ -1,0 +1,188 @@
+/* 保留旧类选择器的层叠优先级。考试方案抽屉挂到页面外，因此独立标记它的面板。 */
+.composer { min-height: calc(100svh - 56px); color: var(--text); background: #f5f7fa; }
+.composer * { box-sizing: border-box; }
+:where(.composer) :global(.exam-composer-inner) { width: min(calc(100% - 48px), 920px); margin: 0 auto; padding: 28px 0 64px; }
+:where(.composer) :global(.exam-composer-heading) { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 26px; }
+:where(.composer) :global(.exam-composer-heading h1) { margin: 0 0 6px; font-size: 28px; font-weight: 650; letter-spacing: -.02em; }
+:where(.composer) :global(.exam-composer-heading p) { margin: 0; color: #646a73; font-size: 14px; }
+:where(.composer) :global(.exam-draft-status) { display: inline-flex; position: relative; align-items: center; gap: 6px; margin-top: 7px; color: #52a26b; font-size: 13px; white-space: nowrap; }
+:where(.composer) :global(.exam-draft-status small) { position: absolute; top: 25px; right: 0; padding: 5px 8px; border: 1px solid #e5e6eb; border-radius: 6px; color: #646a73; background: #fff; box-shadow: 0 8px 24px rgba(31,35,41,.08); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: 150ms ease; }
+:where(.composer) :global(.exam-draft-status:hover small) { opacity: 1; transform: translateY(0); }
+
+:where(.composer) :global(.exam-composer-mode) { margin-bottom: 24px; padding-bottom: 24px; border-bottom: 1px solid #e5e6eb; }
+:where(.composer) :global(.exam-composer-section-heading) { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+:where(.composer) :global(.exam-composer-section-heading h2) { margin: 2px 0 0; font-size: 18px; font-weight: 620; }
+:where(.composer) :global(.exam-composer-section-heading > button) { border: 0; color: #1677ff; background: none; cursor: pointer; font-size: 13px; }
+:where(.composer) :global(.exam-section-kicker) { color: #8a9099; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+:where(.composer) :global(.exam-mode-grid) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid #e5e6eb; border-radius: 8px; overflow: hidden; background: #fff; }
+:where(.composer) :global(.exam-mode-option) { display: grid; position: relative; grid-template-columns: 36px minmax(0, 1fr) 20px; gap: 12px; min-height: 92px; padding: 18px; border: 0; border-radius: 0; color: #1f2329; background: #fff; cursor: pointer; text-align: left; box-shadow: none; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease, box-shadow 150ms ease; }
+:where(.composer) :global(.exam-mode-option:hover) { border-color: #91caff; background: #fafcff; transform: none; }
+:where(.composer) :global(.exam-mode-option.is-selected) { border-color: #1677ff; background: #f0f6ff; box-shadow: 0 0 0 1px rgba(22,119,255,.06); }
+:where(.composer) :global(.exam-mode-icon) { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px; color: #175cd3; background: #edf5ff; }
+:where(.composer) :global(.exam-mode-option > span:nth-child(2)) { display: flex; flex-direction: column; gap: 7px; }
+:where(.composer) :global(.exam-mode-option strong) { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 620; }
+:where(.composer) :global(.exam-mode-option strong em), :where(.composer) :global(.exam-radio-copy em), :where(.templateDrawer) :global(.exam-template-drawer-list em) { padding: 1px 6px; border-radius: 10px; color: #175cd3; background: #e6f4ff; font-size: 11px; font-style: normal; font-weight: 600; }
+:where(.composer) :global(.exam-mode-option small) { color: #646a73; font-size: 12px; line-height: 1.55; }
+:where(.composer) :global(.exam-mode-radio) { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 1px solid #c9cdd4; border-radius: 50%; color: #fff; }
+:where(.composer) :global(.exam-mode-option.is-selected .exam-mode-radio) { border-color: #1677ff; background: #1677ff; }
+
+:where(.composer) :global(.exam-composer-layout) { display: block; width: min(100%, 820px); margin: 0 auto; }
+:where(.composer) :global(.exam-composer-nav) { display: grid; position: sticky; top: 80px; gap: 5px; padding-top: 10px; }
+:where(.composer) :global(.exam-composer-nav > span) { margin: 0 0 8px 10px; color: #8a9099; font-size: 12px; font-weight: 600; }
+:where(.composer) :global(.exam-composer-nav button) { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border: 0; border-radius: 6px; color: #646a73; background: transparent; cursor: pointer; text-align: left; transition: 150ms ease; }
+:where(.composer) :global(.exam-composer-nav button:hover) { color: #175cd3; background: #edf3fc; }
+:where(.composer) :global(.exam-composer-nav button span) { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid #d8dbe0; border-radius: 50%; font-size: 11px; }
+
+:where(.composer) :global(.exam-composer-main) { min-width: 0; padding: 0 38px 34px; border: 1px solid #e5e6eb; border-radius: 8px; background: #fff; box-shadow: 0 1px 2px rgba(31, 35, 41, .03); }
+:where(.composer) :global(.exam-section) { scroll-margin-top: 78px; padding-top: 32px; }
+:where(.composer) :global(.exam-section + .exam-section) { margin-top: 36px; border-top: 1px solid #ebecef; }
+:where(.composer) :global(.exam-section > header) { margin-bottom: 22px; }
+:where(.composer) :global(.exam-section > header h2) { margin: 0 0 5px; font-size: 18px; font-weight: 620; }
+:where(.composer) :global(.exam-section > header p) { margin: 0; color: #646a73; font-size: 13px; }
+:where(.composer) :global(.exam-section-toolbar) { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+:where(.composer) :global(.exam-section-toolbar .ant-btn) { height: auto; padding: 0; }
+:where(.composer) :global(.exam-composer-field) { display: grid; gap: 8px; min-width: 0; }
+:where(.composer) :global(.exam-composer-field > span:first-child), :where(.composer) :global(.exam-composer-school > span:first-child), :where(.composer) :global(.exam-advanced-group > span) { color: #1f2329; font-size: 14px; font-weight: 600; }
+:where(.composer) :global(.exam-composer-field > span em) { color: #ff4d4f; font-style: normal; }
+:where(.composer) :global(.exam-composer-field .ant-select), :where(.composer) :global(.exam-composer-field .ant-input-number) { width: 100%; }
+:where(.composer) :global(.exam-composer-field-row) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 20px; }
+:where(.composer) :global(.exam-composer-school) { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 22px; padding: 13px 14px; border-radius: 6px; background: #f7f8fa; }
+:where(.composer) :global(.exam-composer-school .ant-select) { width: 100%; }
+:where(.composer) :global(.exam-composer-school strong) { font-size: 14px; font-weight: 550; }
+:where(.composer) :global(.exam-composer-field-error) { display: block; color: #d4380d; font-size: 12px; line-height: 1.45; }
+
+:where(.composer) :global(.exam-composer-chip-grid) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+:where(.composer) :global(.exam-composer-chip-grid.is-compact) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:where(.composer) :global(.exam-class-chip) { display: flex; align-items: center; gap: 8px; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid #dfe1e5; border-radius: 6px; color: #4e5969; background: #fff; cursor: pointer; transition: 150ms ease; }
+:where(.composer) :global(.exam-class-chip:hover) { border-color: #91caff; color: #1677ff; }
+:where(.composer) :global(.exam-class-chip.is-selected) { border-color: #1677ff; color: #145db5; background: #f0f6ff; }
+:where(.composer) :global(.exam-chip-check) { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 16px; width: 16px; height: 16px; border: 1px solid #c9cdd4; border-radius: 4px; }
+:where(.composer) :global(.exam-class-chip.is-selected .exam-chip-check) { border-color: #175cd3; color: #fff; background: #175cd3; }
+:where(.composer) :global(.exam-selection-count) { margin: 12px 0 0; color: #8a9099; font-size: 12px; }
+:where(.composer) :global(.exam-selection-count strong) { color: #1f2329; }
+:where(.composer, .templateDrawer) :global(.exam-composer-empty) { padding: 24px; border: 1px dashed #d9dce1; border-radius: 7px; color: #8a9099; text-align: center; }
+
+/* 原生分组只提供语义，重置 fieldset 默认尺寸和装饰以保留原按钮布局。 */
+:where(.composer) :global(.exam-subject-picker) { display: flex; flex-wrap: wrap; gap: 8px; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+:where(.composer) :global(.exam-subject-picker button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 66px; height: 36px; padding: 0 13px; border: 1px solid #dfe1e5; border-radius: 6px; color: #4e5969; background: #fff; cursor: pointer; }
+:where(.composer) :global(.exam-subject-picker button:hover), :where(.composer) :global(.exam-subject-picker button.is-selected) { border-color: #1677ff; color: #145db5; background: #f0f6ff; }
+:where(.composer) :global(.exam-subject-list) { display: grid; gap: 14px; margin-top: 20px; }
+:where(.composer) :global(.exam-subject-card) { padding: 18px; border: 1px solid #e5e6eb; border-radius: 8px; background: #fcfcfd; }
+:where(.composer) :global(.exam-subject-card > header) { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+:where(.composer) :global(.exam-subject-card > header > div) { display: flex; align-items: center; gap: 10px; }
+:where(.composer) :global(.exam-subject-card > header > span) { display: inline-flex; align-items: center; gap: 4px; color: #8a9099; font-size: 12px; }
+:where(.composer) :global(.exam-subject-card > header .exam-template-applied) { color: #389e0d; }
+:where(.composer) :global(.exam-subject-mark) { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 7px; color: #175cd3; background: #eaf3ff; font-weight: 650; }
+:where(.composer) :global(.exam-subject-fields) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+:where(.composer) :global(.exam-subject-scope-toggle) { margin-top: 14px; padding: 0; border: 0; color: #1677ff; background: transparent; cursor: pointer; font-size: 13px; }
+:where(.composer) :global(.exam-subject-scope) { overflow: hidden; padding-top: 14px; }
+
+:where(.composer) :global(.exam-advanced-trigger) { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 2px 0; border: 0; color: #1f2329; background: transparent; cursor: pointer; text-align: left; }
+:where(.composer) :global(.exam-advanced-trigger > span) { display: flex; align-items: center; gap: 11px; }
+:where(.composer) :global(.exam-advanced-trigger > span > span) { display: flex; flex-direction: column; gap: 3px; }
+:where(.composer) :global(.exam-advanced-trigger small) { color: #8a9099; font-size: 12px; font-weight: 400; }
+:where(.composer) :global(.exam-advanced-trigger > svg) { transition: transform 180ms ease; }
+:where(.composer) :global(.exam-advanced-trigger > svg.is-open) { transform: rotate(180deg); }
+:where(.composer) :global(.exam-advanced-content) { display: grid; gap: 20px; overflow: hidden; padding-top: 22px; }
+:where(.composer) :global(.exam-advanced-group) { display: grid; gap: 12px; }
+:where(.composer) :global(.exam-advanced-group .ant-radio-group) { display: grid; gap: 8px; }
+:where(.composer) :global(.exam-advanced-group .ant-radio-wrapper) { align-items: flex-start; margin: 0; padding: 11px 12px; border: 1px solid #e5e6eb; border-radius: 7px; color: #1f2329; background: #fff; }
+:where(.composer) :global(.exam-radio-copy) { display: grid; gap: 3px; }
+:where(.composer) :global(.exam-radio-copy strong) { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+:where(.composer) :global(.exam-radio-copy small) { color: #646a73; font-size: 12px; }
+
+:where(.composer) :global(.exam-composer-summary) { position: sticky; top: 76px; padding: 20px; border: 1px solid #e5e6eb; border-radius: 9px; background: #fff; }
+:where(.composer) :global(.exam-summary-icon) { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; margin-bottom: 16px; border-radius: 9px; color: #175cd3; background: #edf5ff; }
+:where(.composer) :global(.exam-composer-summary h2) { margin: 7px 0 4px; overflow-wrap: anywhere; font-size: 17px; line-height: 1.4; }
+:where(.composer) :global(.exam-composer-summary > p) { margin: 0; color: #646a73; font-size: 13px; }
+:where(.composer) :global(.exam-composer-summary dl) { margin: 18px 0; border-block: 1px solid #ebecef; }
+:where(.composer) :global(.exam-composer-summary dl > div) { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; padding: 12px 0; }
+:where(.composer) :global(.exam-composer-summary dl > div + div) { border-top: 1px solid #f0f1f3; }
+:where(.composer) :global(.exam-composer-summary dt) { color: #8a9099; font-size: 12px; }
+:where(.composer) :global(.exam-composer-summary dd) { display: grid; gap: 6px; margin: 0; color: #1f2329; font-size: 13px; font-weight: 550; }
+:where(.composer) :global(.exam-composer-summary dd span) { display: flex; justify-content: space-between; gap: 8px; }
+:where(.composer) :global(.exam-composer-summary dd small) { color: #8a9099; font-size: 12px; font-weight: 400; }
+:where(.composer) :global(.exam-summary-next) { display: flex; gap: 9px; margin-bottom: 16px; padding: 12px; border-radius: 7px; color: #145db5; background: #f0f6ff; }
+:where(.composer) :global(.exam-summary-next > div) { display: grid; gap: 3px; }
+:where(.composer) :global(.exam-summary-next strong) { font-size: 12px; }
+:where(.composer) :global(.exam-summary-next span) { color: #52739d; font-size: 11px; line-height: 1.55; }
+:where(.composer) :global(.exam-summary-mode) { display: block; margin-top: 10px; color: #8a9099; font-size: 11px; text-align: center; }
+:where(.composer) :global(.exam-composer-mobile-action) { display: none; }
+
+:where(.templateDrawer) :global(.exam-template-drawer-intro) { margin: 0 0 20px; color: #646a73; line-height: 1.7; }
+:where(.templateDrawer) :global(.exam-template-drawer-list) { display: grid; gap: 10px; }
+:where(.templateDrawer) :global(.exam-template-drawer-list > button) { display: grid; grid-template-columns: 36px minmax(0, 1fr) 20px; gap: 12px; width: 100%; padding: 16px; border: 1px solid #e5e6eb; border-radius: 8px; color: #1f2329; background: #fff; cursor: pointer; text-align: left; }
+:where(.templateDrawer) :global(.exam-template-drawer-list > button:hover), :where(.templateDrawer) :global(.exam-template-drawer-list > button.is-selected) { border-color: #1677ff; background: #f6faff; }
+:where(.templateDrawer) :global(.exam-template-drawer-icon) { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px; color: #175cd3; background: #edf5ff; }
+:where(.templateDrawer) :global(.exam-template-drawer-list > button > span:nth-child(2)) { display: grid; gap: 5px; }
+:where(.templateDrawer) :global(.exam-template-drawer-list strong) { display: flex; align-items: center; gap: 7px; font-size: 14px; }
+:where(.templateDrawer) :global(.exam-template-drawer-list small), :where(.templateDrawer) :global(.exam-template-drawer-list span span) { color: #646a73; font-size: 12px; line-height: 1.5; }
+
+@media (max-width: 1279px) {
+  :where(.composer) :global(.exam-composer-layout) { grid-template-columns: minmax(0, 1fr) 250px; }
+  :where(.composer) :global(.exam-composer-nav) { display: flex; position: static; grid-column: 1 / -1; gap: 6px; padding: 0; overflow-x: auto; }
+  :where(.composer) :global(.exam-composer-nav > span) { display: none; }
+  :where(.composer) :global(.exam-composer-nav button) { flex: 0 0 auto; }
+}
+
+@media (max-width: 959px) {
+  :where(.composer) :global(.exam-composer-inner) { width: min(calc(100% - 32px), 760px); padding-top: 22px; }
+  :where(.composer) :global(.exam-composer-layout) { grid-template-columns: 1fr; }
+  :where(.composer) :global(.exam-composer-summary) { display: none; }
+  :where(.composer) :global(.exam-composer-mobile-action) { display: flex; position: sticky; z-index: 8; bottom: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid #e5e6eb; background: rgba(255,255,255,.96); backdrop-filter: blur(12px); }
+  :where(.composer) :global(.exam-composer-mobile-action span) { color: #646a73; font-size: 12px; }
+}
+
+@media (max-width: 700px) {
+  :where(.composer) :global(.exam-composer-inner) { width: min(calc(100% - 24px), 620px); padding-top: 18px; }
+  :where(.composer) :global(.exam-composer-heading h1) { font-size: 23px; }
+  :where(.composer) :global(.exam-composer-heading p) { font-size: 13px; }
+  :where(.composer) :global(.exam-draft-status) { margin-top: 3px; }
+  :where(.composer) :global(.exam-draft-status small) { display: none; }
+  :where(.composer) :global(.exam-mode-grid) { grid-template-columns: 1fr; }
+  :where(.composer) :global(.exam-composer-main) { padding: 0 18px 24px; }
+  :where(.composer) :global(.exam-composer-field-row), :where(.composer) :global(.exam-subject-fields) { grid-template-columns: 1fr; }
+  :where(.composer) :global(.exam-composer-chip-grid), :where(.composer) :global(.exam-composer-chip-grid.is-compact) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :where(.composer) :global(.exam-composer-school) { grid-template-columns: 1fr; }
+  :where(.composer) :global(.exam-section-toolbar) { flex-direction: column; }
+  :where(.composer) :global(.exam-subject-card > header) { align-items: flex-start; flex-direction: column; }
+}
+
+@media (max-width: 420px) {
+  :where(.composer) :global(.exam-composer-heading) { gap: 12px; }
+  :where(.composer) :global(.exam-composer-heading p) { max-width: 230px; }
+  :where(.composer) :global(.exam-draft-status) { font-size: 0; }
+  :where(.composer) :global(.exam-draft-status svg) { width: 18px; height: 18px; }
+  :where(.composer) :global(.exam-composer-chip-grid), :where(.composer) :global(.exam-composer-chip-grid.is-compact) { grid-template-columns: 1fr; }
+  .templateDrawer { width: 100% !important; }
+}
+
+/* 线性表单只保留一个提交入口；移动端提交区见下方断点规则。 */
+:where(.composer) :global(.exam-mode-option + .exam-mode-option) { border-left: 1px solid #e5e6eb; }
+:where(.composer) :global(.exam-section > header h2), :where(.composer) :global(.exam-advanced-trigger strong) { font-size: 18px; }
+:where(.composer) :global(.exam-material-plan) { display: grid; border-top: 1px solid #ebecef; }
+:where(.composer) :global(.exam-material-plan > div) { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 54px; border-bottom: 1px solid #ebecef; }
+:where(.composer) :global(.exam-material-plan span) { font-weight: 620; }
+:where(.composer) :global(.exam-material-plan small) { color: #646a73; }
+:where(.composer) :global(.exam-material-plan strong) { color: #526174; font-size: 13px; font-weight: 550; }
+:where(.composer) :global(.exam-composer-submit) { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-top: 38px; padding-top: 24px; border-top: 1px solid #dfe3e8; }
+:where(.composer) :global(.exam-composer-submit > div) { display: grid; gap: 3px; min-width: 0; }
+:where(.composer) :global(.exam-composer-submit > div > strong) { overflow-wrap: anywhere; font-size: 15px; }
+:where(.composer) :global(.exam-composer-submit span), :where(.composer) :global(.exam-composer-submit small) { color: #646a73; font-size: 12px; }
+:where(.composer) :global(.exam-composer-submit .ant-btn) { flex: 0 0 auto; min-width: 180px; }
+
+@media (max-width: 959px) {
+  :where(.composer) :global(.exam-composer-inner) { width: min(calc(100% - 32px), 820px); }
+  :where(.composer) :global(.exam-composer-summary) { display: none; }
+  /* 同一断点已有底部移动操作条，隐藏正文提交区避免出现两套提交入口。 */
+  :where(.composer) :global(.exam-composer-submit) { display: none; }
+}
+
+@media (max-width: 700px) {
+  :where(.composer) :global(.exam-composer-inner) { width: min(calc(100% - 24px), 620px); }
+  :where(.composer) :global(.exam-mode-grid) { grid-template-columns: 1fr; }
+  :where(.composer) :global(.exam-mode-option + .exam-mode-option) { border-top: 1px solid #e5e6eb; border-left: 0; }
+  :where(.composer) :global(.exam-composer-main) { padding: 0 18px 24px; }
+  :where(.composer) :global(.exam-material-plan > div) { grid-template-columns: 1fr auto; padding: 10px 0; }
+  :where(.composer) :global(.exam-material-plan small) { grid-column: 1 / -1; grid-row: 2; }
+}

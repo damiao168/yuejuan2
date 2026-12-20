@@ -42,3 +42,18 @@ it("首次改密页面仍可安全退出账号", async () => {
   await waitFor(() => expect(screen.queryByText("首次登录请修改密码")).toBeNull());
   expect(fetch.mock.calls.some(([url]) => url === "/api/v1/auth/logout")).toBe(true);
 });
+
+it("首次改密时真正失效的会话自动跳转重新登录", async () => {
+  const fetch = vi.fn(async (url: string) => url.endsWith("/me")
+    ? json({ user: { ...studentUser, must_change_password: true } })
+    : json({ error: { code: "unauthenticated" } }, 401));
+  vi.stubGlobal("fetch", fetch);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText("当前初始密码"), { target: { value: "InitialPass123!" } });
+  fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "PersonalPass123!" } });
+  fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "PersonalPass123!" } });
+  fireEvent.click(screen.getByRole("button", { name: "修改密码并重新登录" }));
+
+  await screen.findByText("登录状态已失效，请重新登录");
+  expect(screen.queryByText("首次登录请修改密码")).toBeNull();
+});

@@ -3,10 +3,9 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use super::{
-    connection::{now_rfc3339, open_connection, open_connection_at, sql_error},
-    crypto::{decrypt_json, encrypt_json, master_key},
-    paths::store_root,
-    schema::initialize_schema,
+    connection::{now_rfc3339, sql_error, with_database},
+    crypto::{decrypt_json, encrypt_json},
+    paths::with_store,
     types::OfflineDraftEnvelope,
 };
 
@@ -21,12 +20,10 @@ pub fn save_durable_draft(app: AppHandle, record: Value) -> Result<(), String> {
         return Err("offline draft exceeds the durable storage limit".into());
     }
     let metadata = draft_metadata(&record)?;
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    let (payload, nonce) = encrypt_json(&key, &record)?;
-    conn.execute(
+    with_store(&app, |store| {
+        let (payload, nonce) = encrypt_json(&store.key, &record)?;
+        let conn = store.database()?;
+        conn.execute(
         "INSERT INTO draft (task_id, anonymous_code, saved_at, expires_at, sync_status, sync_message, payload_ciphertext, payload_nonce, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?3)
          ON CONFLICT(task_id) DO UPDATE SET anonymous_code = excluded.anonymous_code, saved_at = excluded.saved_at,
@@ -34,48 +31,48 @@ pub fn save_durable_draft(app: AppHandle, record: Value) -> Result<(), String> {
            payload_ciphertext = excluded.payload_ciphertext, payload_nonce = excluded.payload_nonce, updated_at = excluded.updated_at",
         params![metadata.task_id, metadata.anonymous_code, metadata.saved_at, metadata.expires_at, metadata.sync_status, metadata.sync_message, payload, nonce],
     ).map_err(sql_error)?;
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn list_durable_drafts(app: AppHandle) -> Result<Vec<OfflineDraftEnvelope>, String> {
-    let conn = open_connection(&app)?;
-    initialize_schema(&conn)?;
-    let mut statement = conn
+    with_database(&app, |_, _, conn| {
+        let mut statement = conn
         .prepare("SELECT task_id, anonymous_code, saved_at, expires_at, sync_status, sync_message FROM draft ORDER BY saved_at DESC")
         .map_err(sql_error)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(OfflineDraftEnvelope {
-                task_id: row.get(0)?,
-                anonymous_code: row.get(1)?,
-                saved_at: row.get(2)?,
-                expires_at: row.get(3)?,
-                sync_status: row.get(4)?,
-                sync_message: row.get(5)?,
+        let rows = statement
+            .query_map([], |row| {
+                Ok(OfflineDraftEnvelope {
+                    task_id: row.get(0)?,
+                    anonymous_code: row.get(1)?,
+                    saved_at: row.get(2)?,
+                    expires_at: row.get(3)?,
+                    sync_status: row.get(4)?,
+                    sync_message: row.get(5)?,
+                })
             })
-        })
-        .map_err(sql_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_error);
-    rows
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error);
+        rows
+    })
 }
 
 pub fn load_durable_draft(app: AppHandle, task_id: String) -> Result<Option<Value>, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    let payload = conn
-        .query_row(
-            "SELECT payload_ciphertext, payload_nonce FROM draft WHERE task_id = ?1",
-            params![task_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(sql_error)?;
-    payload
-        .map(|(ciphertext, nonce)| decrypt_json(&key, &ciphertext, &nonce))
-        .transpose()
+    with_store(&app, |store| {
+        let payload = store
+            .database()?
+            .query_row(
+                "SELECT payload_ciphertext, payload_nonce FROM draft WHERE task_id = ?1",
+                params![task_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        payload
+            .map(|(ciphertext, nonce)| decrypt_json(&store.key, &ciphertext, &nonce))
+            .transpose()
+    })
 }
 
 pub fn update_durable_draft_status(
@@ -86,24 +83,20 @@ pub fn update_durable_draft_status(
 ) -> Result<(), String> {
     // 这里只更新可查询的状态元数据，不重加密正文；调用方必须先保存草稿，再更新同步状态。
     validate_draft_status(&sync_status)?;
-    let conn = open_connection(&app)?;
-    initialize_schema(&conn)?;
-    let rows = conn.execute(
+    with_database(&app, |_, _, conn| {
+        let rows = conn.execute(
         "UPDATE draft SET sync_status = ?2, sync_message = ?3, saved_at = ?4, updated_at = ?4 WHERE task_id = ?1",
         params![task_id, sync_status, sync_message, now_rfc3339()],
     ).map_err(sql_error)?;
-    if rows != 1 {
-        return Err("offline draft was not found".into());
-    }
-    Ok(())
+        if rows != 1 {
+            return Err("offline draft was not found".into());
+        }
+        Ok(())
+    })
 }
 
 pub fn purge_expired_durable_drafts(app: AppHandle, now: String) -> Result<usize, String> {
-    let root = store_root(&app)?;
-    let key = master_key(&root)?;
-    let mut conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    purge_expired_drafts(&mut conn, &key, &now)
+    with_database(&app, |_, key, conn| purge_expired_drafts(conn, key, &now))
 }
 
 fn purge_expired_drafts(conn: &mut Connection, key: &[u8; 32], now: &str) -> Result<usize, String> {
@@ -205,7 +198,7 @@ mod tests {
 
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().expect("open fixture");
-        initialize_schema(&conn).expect("initialize fixture");
+        crate::durable_store::schema::initialize_schema(&conn).expect("initialize fixture");
         conn
     }
 

@@ -6,7 +6,9 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/aieligibility"
 	"edugrade-enterprise/services/api-gateway/internal/assessment"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
 	"edugrade-enterprise/services/api-gateway/internal/modelcalibration"
+	"edugrade-enterprise/services/api-gateway/internal/scoreunit"
 )
 
 // EligibilityGate 是外部评分模型的受限准入边界。
@@ -80,17 +82,9 @@ func requestedScoringMode(value Context) assessment.ScoringMode {
 }
 
 func rubricIsComplete(value Context) bool {
-	if len(value.Rubric.Points) == 0 {
-		return false
-	}
-	var total float64
-	for _, point := range value.Rubric.Points {
-		if strings.TrimSpace(point.ID) == "" || point.Score <= 0 {
-			return false
-		}
-		total += point.Score
-	}
-	return total+0.000001 >= value.Question.Score
+	total, validRubric := gradingevidence.RubricPointsTotal(value.Rubric.Points)
+	maximum, validQuestion := scoreunit.FromStored(value.Question.Score)
+	return validRubric && validQuestion && total >= maximum
 }
 
 func hasRequiredMaterialEvidence(value Context) bool {

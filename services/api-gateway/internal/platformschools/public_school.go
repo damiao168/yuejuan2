@@ -50,8 +50,7 @@ func (s *MemoryStore) GetPublicSchool(_ context.Context, code string) (PublicSch
 func (s *PostgresStore) GetPublicSchool(ctx context.Context, code string) (PublicSchool, error) {
 	var item PublicSchool
 	// 不依赖运营投影，刚创建但尚未产生指标的学校也可核对名称；停用/删除和平台租户均不公开。
-	err := s.db.QueryRowContext(ctx, `SELECT code,name FROM tenant WHERE code=$1 AND code<>'platform' AND status='active' AND deleted_at IS NULL
-AND EXISTS (SELECT 1 FROM school WHERE school.tenant_id=tenant.id AND school.deleted_at IS NULL)`, code).Scan(&item.Code, &item.Name)
+	err := s.db.QueryRowContext(ctx, `SELECT code,name FROM public.school_display_by_code($1)`, code).Scan(&item.Code, &item.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PublicSchool{}, ErrNotFound
 	}

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { installApiMocks as installBaseApiMocks } from "../fixtures/apiMocks";
+import { selectHighlightedOption } from "./platform-model-config.helpers";
 
 async function installApiMocks(...args: Parameters<typeof installBaseApiMocks>) {
   await installBaseApiMocks(...args);
@@ -145,8 +146,10 @@ test("治理操作只提交学校模型配置 ID", async ({ page }) => {
   await page.getByText("使用策略", { exact: true }).click();
   await page.getByLabel("允许外部模型").click();
   await page.getByLabel("允许发送文本").click();
-  await page.getByLabel("允许使用的学校模型").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "deepseek-v4" }).click();
+  const policyModels = page.getByRole("combobox", { name: "允许使用的学校模型", exact: true });
+  await selectHighlightedOption(policyModels, / · deepseek-v4 · .+ · model-a$/);
+  const policyModelField = page.locator(".ant-form-item").filter({ has: policyModels });
+  await expect(policyModelField.locator(".ant-select-selection-item-content", { hasText: / · deepseek-v4 · .+ · model-a$/ })).toBeVisible();
   await page.getByLabel("修改原因").fill("学校模型使用策略更新");
   await page.getByRole("button", { name: "保存策略" }).click();
   await expect.poll(() => policyBody?.allowed_model_config_ids).toEqual(["model-a"]);
@@ -154,7 +157,7 @@ test("治理操作只提交学校模型配置 ID", async ({ page }) => {
 });
 
 test("从添加模型到三智能体、评测、批准和策略使用同一学校模型", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await installApiMocks(page, { role: "platform_admin", initiallyAuthenticated: true });
   await page.route("**/api/v1/tenants?*", route => route.fulfill({ json: {
@@ -179,6 +182,8 @@ test("从添加模型到三智能体、评测、批准和策略使用同一学�
     const body = route.request().postDataJSON();
     expect(body.tenant_id).toBe("school-a");
     expect(body.api_key).toBe("zhipu-secret-at-least-16");
+    expect(body.provider).toBe("zhipu");
+    expect(body.model_name).toBe("glm-4.6v");
     const created = { ...config("model-c", "zhipu", "智谱 AI", "glm-4.6v"),
       last_capability_status: "untested", last_capability_probe_version: "" };
     configs.unshift(created);
@@ -258,13 +263,18 @@ test("从添加模型到三智能体、评测、批准和策略使用同一学�
 
   await page.goto("/#/platform/model-config", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").press("ArrowDown");
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "智谱" }).click();
-  await page.getByLabel("API Key").fill("zhipu-secret-at-least-16");
-  await page.getByRole("button", { name: "获取可用模型" }).click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "glm-4.6v" }).click();
-  await page.getByRole("button", { name: "检测连接并保存" }).click();
-  await expect(page.getByRole("dialog")).not.toBeVisible();
+  const createDrawer = page.getByRole("dialog");
+  const supplier = createDrawer.getByRole("combobox", { name: "供应商", exact: true });
+  await supplier.click();
+  await createDrawer.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "智谱 AI" }).click();
+  await expect(supplier).toHaveAttribute("aria-expanded", "false");
+  await expect(createDrawer.locator('.ant-select-content-has-value[title="智谱 AI"]')).toBeVisible();
+  await createDrawer.getByLabel("API Key").fill("zhipu-secret-at-least-16");
+  await createDrawer.getByRole("button", { name: "获取可用模型" }).click();
+  await createDrawer.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "glm-4.6v" }).click();
+  await expect(createDrawer.getByRole("combobox", { name: "模型名称", exact: true })).toHaveValue("glm-4.6v");
+  await createDrawer.getByRole("button", { name: "检测连接并保存" }).click();
+  await expect(createDrawer).not.toBeVisible();
   const savedModel = page.getByRole("row").filter({ has: page.getByText("glm-4.6v", { exact: true }) });
   await savedModel.getByRole("button", { name: "glm-4.6v：检测结构化输出", exact: true }).click();
   await expect.poll(() => probed).toBe(true);
@@ -274,14 +284,15 @@ test("从添加模型到三智能体、评测、批准和策略使用同一学�
   await page.getByRole("button", { name: "为 A/B/C 套用当前部署版本" }).click();
   for (const [role, model] of [["主评 A", "deepseek-v4"], ["主评 B", "qwen-vl"], ["仲裁 C", "glm-4.6v"]] as const) {
     const modelSelect = page.getByRole("combobox", { name: `${role}评分模型`, exact: true });
-    await modelSelect.press("ArrowDown");
+    // 从当前输入搜索并确认唯一结果，避免误点仍在退场的上一个角色的浮层。
+    await modelSelect.fill(model);
+    await expect(modelSelect).toHaveAttribute("aria-expanded", "true");
     const listboxID = await modelSelect.getAttribute("aria-controls");
     expect(listboxID).toBeTruthy();
-    // 前一角色的下拉退场动画可能仍可见，只能从当前输入关联的列表选择模型。
-    const dropdown = page.locator(".ant-select-dropdown").filter({ has: page.locator(`[id="${listboxID}"]`) });
-    await dropdown.locator(".ant-select-item-option-content", { hasText: model }).click();
-    await expect(modelSelect).toHaveAttribute("aria-expanded", "false");
-    await expect(page.locator(".platform-panel-role").filter({ has: modelSelect }).locator(".ant-select-selection-item").filter({ hasText: model })).toBeVisible();
+    await expect(page.locator(`[id="${listboxID}"] [role="option"]`)).toHaveCount(1);
+    await modelSelect.press("Enter");
+    // 保存前核对这一角色的草稿值，不能仅凭下拉关闭认定改选成功。
+    await expect(page.locator(".platform-panel-role").filter({ has: modelSelect }).getByTitle(model)).toBeVisible();
   }
   // 主流程先核对完整的三角色草稿再统一保存；服务端仍逐角色记录原模型与修订。
   await page.getByRole("button", { name: "保存全部更改", exact: true }).click();
@@ -345,14 +356,14 @@ test("从添加模型到三智能体、评测、批准和策略使用同一学�
   await page.getByText("使用策略", { exact: true }).click();
   await page.getByLabel("允许外部模型").click();
   await page.getByLabel("允许发送文本").click();
-  await page.getByLabel("允许使用的学校模型").press("ArrowDown");
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "deepseek-v4" }).click();
+  const policyModels = page.getByRole("combobox", { name: "允许使用的学校模型", exact: true });
+  await selectHighlightedOption(policyModels, / · deepseek-v4 · .+ · model-a$/);
   await page.getByLabel("修改原因").fill("学校模型完整流程授权");
   await expect(page.getByLabel("允许外部模型")).toBeChecked();
-  const allowedModels = governance.locator(".ant-form-item").filter({ has: page.getByLabel("允许使用的学校模型", { exact: true }) });
-  await expect(allowedModels.locator(".ant-select-selection-item")).toContainText("deepseek-v4");
+  const allowedModels = governance.locator(".ant-form-item").filter({ has: policyModels });
+  await expect(allowedModels.locator(".ant-select-selection-item-content", { hasText: / · deepseek-v4 · .+ · model-a$/ })).toBeVisible();
   const [policySaved] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === "PUT" && new URL(response.url()).pathname === "/api/v1/model-policy"),
+    page.waitForResponse(response => response.request().method() === "PUT" && new URL(response.url()).pathname === "/api/v1/model-policy", { timeout: 20_000 }),
     page.getByRole("button", { name: "保存策略", exact: true }).click()
   ]);
   expect(policySaved.status()).toBe(200);

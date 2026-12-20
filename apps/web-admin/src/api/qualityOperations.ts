@@ -1,32 +1,20 @@
+import { EduGradeApi, type PutSeedSamplingPolicyRequest } from "@edugrade/sdk";
 import { apiClient } from "./client";
 import { listBackmarkBatches as listGeneratedBackmarkBatches } from "./backmark";
 
-export interface SeedPolicy {
-  id: string;
-  exam_id: string;
-  question_id: string;
-  rate: number;
-  min_interval: number;
-  max_interval: number;
-  status: "active" | "paused";
-  revision: number;
-  needs_confirmation?: boolean;
-  confirmation_reason?: "gold_set_changed" | "gold_set_missing";
-}
+const generatedApi = new EduGradeApi(apiClient);
 
+export type { SeedSamplingPolicy as SeedPolicy } from "@edugrade/sdk";
 export type { BackmarkBatch } from "./backmark";
 
-export function getSeedPolicy(examId: string, questionId: string) {
-  return apiClient.request<{ policy: SeedPolicy }>(`/api/v1/exams/${encodeURIComponent(examId)}/questions/${encodeURIComponent(questionId)}/seed-policy`);
+export function getSeedPolicy(examId: string, questionId: string, signal?: AbortSignal) {
+  return generatedApi.getSeedSamplingPolicy({ path: { examId, questionId }, signal });
 }
 
-export function putSeedPolicy(examId: string, questionId: string, body: Pick<SeedPolicy, "rate" | "min_interval" | "max_interval" | "status"> & { expected_revision: number }) {
-  return apiClient.request<{ policy: SeedPolicy }>(`/api/v1/exams/${encodeURIComponent(examId)}/questions/${encodeURIComponent(questionId)}/seed-policy`, {
-    method: "PUT",
-    body: JSON.stringify(body)
-  });
+export function putSeedPolicy(examId: string, questionId: string, body: PutSeedSamplingPolicyRequest) {
+  return generatedApi.putSeedSamplingPolicy({ path: { examId, questionId }, body });
 }
 
-export function listBackmarkBatches(examId: string, cursor?: string) {
-  return listGeneratedBackmarkBatches(examId, undefined, { limit: 50, cursor });
+export function listBackmarkBatches(examId: string, cursor?: string, signal?: AbortSignal) {
+  return listGeneratedBackmarkBatches(examId, undefined, { limit: 50, cursor }, signal);
 }

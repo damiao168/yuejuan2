@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Question, RubricDraftJob, SuggestedRubricCandidate } from "../../api/papers";
+import type { Question, RubricDraftJob } from "../../api/papers";
 import type { PaperRubricViewContext } from "./paperRubricViewTypes";
 import { PaperRubricJobsButton, PaperRubricJobsProvider, usePaperRubricJobs } from "./PaperRubricJobs";
 import { PaperRubricJobBoundary, PaperRubricJobSuggestion } from "./PaperRubricJobSuggestion";
@@ -18,15 +18,15 @@ vi.mock("antd", async original => {
   const app = { modal: { confirm: mocks.confirm }, message: { success: mocks.success } };
   return { ...source, App: { useApp: () => app } };
 });
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
 
 const first: Question = { id: "q1", tenant_id: "tenant", exam_id: "exam", question_no: "16", question_type: "calculation", score: 6,
   options: [], knowledge_points: [], sort_order: 1, status: "draft", stem: "解方程",
   solution: { id: "solution", question_id: "q1", solution_version: "v1", raw_text: "", steps: [{ step_no: 1, content: "2x+1=5" }, { step_no: 2, content: "2x=4" }, { step_no: 3, content: "x=2" }], source_refs: [], verification_status: "human_confirmed" } };
 const second: Question = { ...first, id: "q2", question_no: "17", stem: "求函数值" };
 
-function candidate(question = first): SuggestedRubricCandidate {
-  return { candidate_id: question.id, max_score: question.score, origin: "ai_suggestion_from_solution", status: "review_required", issues: [], points: [
+function candidate(question = first): NonNullable<RubricDraftJob["result"]>["suggested_rubric_candidates"][number] {
+  return { candidate_id: question.id, question_no_normalized: question.question_no, max_score: question.score, origin: "ai_suggestion_from_solution", status: "review_required", provenance: {}, issues: [], points: [
     { id: "a", description: `移项与化简 ${question.id}`, suggested_score: 4, evidence_step_ids: ["step-1", "step-2"], review_note: "允许等价解法", source_refs: [] },
     { id: "b", description: `得出结果 ${question.id}`, suggested_score: 2, evidence_step_ids: ["step-3"], review_note: "", source_refs: [] }
   ] };

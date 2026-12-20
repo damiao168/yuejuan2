@@ -3,7 +3,7 @@ mod connection;
 mod crypto;
 mod drafts;
 pub mod offline_access;
-mod paths;
+pub(crate) mod paths;
 mod queue;
 mod schema;
 mod spool;
@@ -13,10 +13,7 @@ mod types;
 use tauri::AppHandle;
 use tauri::Manager;
 
-use connection::open_connection_at;
-use crypto::master_key;
-use paths::{db_path, legacy_store_exists, spool_path, store_root};
-use schema::initialize_schema;
+use paths::{db_path, legacy_store_exists, spool_path, store_root, with_store};
 
 pub use claim::claim_legacy_store;
 pub use drafts::{
@@ -69,17 +66,14 @@ fn status_for_active_session(app: AppHandle) -> Result<DurableStoreStatus, Strin
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    let root = store_root(&app)?;
-    // 恢复可能刚完成旧目录迁移，状态必须在恢复后采样，不能继续展示已经完成的认领。
-    let legacy_data_present = legacy_store_exists(&data_dir)?;
-    let _ = master_key(&root)?;
-    let conn = open_connection_at(&root)?;
-    initialize_schema(&conn)?;
-    Ok(DurableStoreStatus {
-        ready: true,
-        database_path: db_path(&root).to_string_lossy().into_owned(),
-        spool_path: spool_path(&root).to_string_lossy().into_owned(),
-        legacy_data_present,
+    with_store(&app, |store| {
+        // 恢复可能刚完成旧目录迁移，状态必须在恢复后采样。
+        Ok(DurableStoreStatus {
+            ready: true,
+            database_path: db_path(&store.root).to_string_lossy().into_owned(),
+            spool_path: spool_path(&store.root).to_string_lossy().into_owned(),
+            legacy_data_present: legacy_store_exists(&data_dir)?,
+        })
     })
 }
 
@@ -99,7 +93,6 @@ mod tests {
         schema::initialize_schema,
         spool::{
             read_durable_local_asset_at, verify_chunked_asset, CHUNKED_FILE_NONCE,
-            SPOOL_CHUNK_BYTES,
         },
         DurableQueueItem,
     };
@@ -129,6 +122,7 @@ mod tests {
 
     #[test]
     fn chunked_spool_verifies_order_size_and_content_without_a_whole_file_row() {
+        const LEGACY_CHUNK_BYTES: usize = 1024 * 1024;
         let root = std::env::temp_dir().join(format!("edugrade-spool-test-{}", Uuid::new_v4()));
         let spool = spool_path(&root);
         fs::create_dir_all(&spool).expect("spool directory");
@@ -136,7 +130,7 @@ mod tests {
         initialize_schema(&conn).expect("schema");
         let key = [17_u8; 32];
         let asset_id = "chunked-asset";
-        let plaintext = (0..(SPOOL_CHUNK_BYTES * 2 + 37))
+        let plaintext = (0..(LEGACY_CHUNK_BYTES * 2 + 37))
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>();
         let expected_sha = sha256_hex(&plaintext);
@@ -153,8 +147,8 @@ mod tests {
         )
         .expect("asset metadata");
 
-        for (chunk_index, chunk) in plaintext.chunks(SPOOL_CHUNK_BYTES).enumerate() {
-            let offset = chunk_index * SPOOL_CHUNK_BYTES;
+        for (chunk_index, chunk) in plaintext.chunks(LEGACY_CHUNK_BYTES).enumerate() {
+            let offset = chunk_index * LEGACY_CHUNK_BYTES;
             let (encrypted, nonce) = encrypt_bytes(&key, chunk).expect("encrypt chunk");
             let path = spool.join(format!("{asset_id}-{offset}.chunk"));
             write_new_private_file(&path, &encrypted).expect("write chunk");
@@ -184,7 +178,7 @@ mod tests {
         .expect("complete chunk sequence");
         conn.execute(
             "DELETE FROM local_asset_chunk WHERE local_asset_id=?1 AND chunk_offset=?2",
-            params![asset_id, SPOOL_CHUNK_BYTES as i64],
+            params![asset_id, LEGACY_CHUNK_BYTES as i64],
         )
         .expect("remove middle chunk metadata");
         assert!(verify_chunked_asset(
@@ -428,6 +422,7 @@ mod tests {
 
     #[test]
     fn account_b_cannot_read_account_a_asset_and_v1_remains_quarantined() {
+        let _session_test = super::paths::SESSION_TEST_LOCK.lock().unwrap();
         let data_dir =
             std::env::temp_dir().join(format!("edugrade-account-test-{}", Uuid::new_v4()));
         let legacy = data_dir.join("durable-store-v1");

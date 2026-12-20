@@ -80,17 +80,6 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: pip
-    directory: "/services/subjective-grading-worker"
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-    groups:
-      minor-and-patch:
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: pip
     directory: "/services/math-verification-worker"
     schedule:
       interval: weekly

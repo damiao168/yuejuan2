@@ -112,6 +112,13 @@ func TestPostgresCollectionScopeRemediation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	noncanonicalSchoolScope, err := auth.ResolveDeclaredAccessScope(auth.User{
+		ID: actor, TenantID: tenant, Roles: []string{"school_admin"},
+		DataScope: map[string]any{"scope": "school", "school_id": "{" + schoolA + "}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mixed := schoolScope
 	mixed.AssignedOnly = true
 	mixed.ExamIDs = []string{examA, examB}
@@ -129,6 +136,10 @@ func TestPostgresCollectionScopeRemediation(t *testing.T) {
 		{"mixed", mixed, submissions[:1], 1},
 		{"class", auth.AccessScope{TenantID: tenant, ActorID: actor, ClassIDs: []string{classB}}, submissions[1:], 2},
 		{"self", auth.AccessScope{TenantID: tenant, ActorID: actor, StudentID: student}, submissions[1:2], 0},
+		// PostgreSQL 接受带括号的 UUID，但授权范围需继续沿用原文本等值比较。
+		{"noncanonical_school", noncanonicalSchoolScope, nil, 0},
+		{"noncanonical_class_and_exam", auth.AccessScope{TenantID: tenant, ActorID: actor,
+			ClassIDs: []string{"{" + classB + "}"}, ExamIDs: []string{"{" + examB + "}"}}, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			access := auth.ExamCollectionAccess{Scope: &tc.scope}
@@ -170,7 +181,7 @@ func TestPostgresCollectionScopeRemediation(t *testing.T) {
 				}
 			}
 			limited, err := aidisagreement.NewPostgresStore(db).List(ctx, tenant, aidisagreement.Filter{Access: access, Limit: 1})
-			if err != nil || len(limited) != 1 {
+			if err != nil || len(limited) != min(1, len(want)) {
 				t.Fatalf("authorized rows must survive limit: %v %v", limited, err)
 			}
 			jobs, err := regrade.NewPostgresStore(db).List(ctx, tenant, "", "", access)
@@ -187,6 +198,26 @@ func TestPostgresCollectionScopeRemediation(t *testing.T) {
 			}
 			if tc.name == "school" && len(filtered) != 0 {
 				t.Fatal("client exam filter expanded scope")
+			}
+		})
+	}
+
+	// 旧文本比较会忽略无效或非规范的授权 ID。使用 uuid 参数后仍不能把这些值视为有效授权。
+	for _, test := range []struct {
+		name  string
+		scope auth.AccessScope
+		want  int
+	}{
+		{"noncanonical class", auth.AccessScope{ClassIDs: []string{"{" + classB + "}"}}, 0},
+		{"noncanonical student", auth.AccessScope{StudentID: "{" + student + "}"}, 0},
+		{"noncanonical assigned submission", auth.AccessScope{AssignedOnly: true, ExamIDs: []string{examB}, SubmissionIDs: []string{"{" + submissions[1] + "}"}}, 0},
+		{"valid exam with invalid scope peers", auth.AccessScope{ExamIDs: []string{examB, "{" + examA + "}", "invalid"}}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.scope.TenantID, test.scope.ActorID = tenant, actor
+			items, err := aidisagreement.NewPostgresStore(db).List(ctx, tenant, aidisagreement.Filter{Access: auth.ExamCollectionAccess{Scope: &test.scope}, Limit: 100})
+			if err != nil || len(items) != test.want {
+				t.Fatalf("disagreements=%d want=%d err=%v", len(items), test.want, err)
 			}
 		})
 	}

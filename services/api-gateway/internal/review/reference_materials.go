@@ -1,9 +1,15 @@
 package review
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/binaryresource"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
-	"net/http"
 )
 
 func (h *Handler) WithReferenceMaterials(s *paper.ReferenceMaterialsService) *Handler {
@@ -41,16 +47,26 @@ func (h *Handler) serveReferenceMaterials(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if image {
-		data, err := h.referenceMaterials.FrozenImage(r.Context(), user.TenantID, task.ExamID, task.QuestionID, value.QuestionSnapshot.ID, r.PathValue("itemId"))
+		image, err := h.referenceMaterials.ReadFrozenImage(r.Context(), user.TenantID, task.ExamID, task.QuestionID, value.QuestionSnapshot.ID, r.PathValue("itemId"))
 		if err != nil {
 			httpx.Error(w, r, 409, "reference_material_unavailable", "冻结参考图当前不可用，人工阅卷可继续")
 			return
 		}
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(200)
-		_, _ = w.Write(data)
+		// 题库复用可以跨考试共享同一派生文件。按当前任务归属审计，避免将本次读取计入来源考试。
+		resource := binaryresource.Resource{
+			ContentType: "image/png", Size: int64(len(image.Data)),
+			CacheControl: "private, no-store",
+			Open: func(context.Context) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(image.Data)), nil
+			},
+			AuditAction: "review.reference_image_viewed", AuditTargetType: "review_task",
+			AuditTargetID: task.ID, AuditReason: "view frozen exam reference image " + image.Item.ID,
+		}
+		// 只分流本人获派任务核验通过的标准参考图。管理调阅和无法确认来源的图使用强审计。
+		if image.StandardExamReference && canLogRoutineTaskImage(user, task) {
+			resource.AuditMode = binaryresource.AuditModeAccessLog
+		}
+		binaryresourcehttp.Serve(w, r, resource, h.audit)
 		return
 	}
 	materials, err := h.referenceMaterials.ForSnapshot(r.Context(), user.TenantID, task.ExamID, task.QuestionID, value.QuestionSnapshot.ID)

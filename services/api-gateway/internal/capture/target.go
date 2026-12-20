@@ -2,8 +2,10 @@ package capture
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 type Target struct {
@@ -17,11 +19,18 @@ func (s *PostgresStore) FindTargets(ctx context.Context, tenantID, examID, submi
 	if submissionID == "" && studentID == "" {
 		return nil, ErrInvalidInput
 	}
+	submission, validSubmission := db.OptionalCanonicalUUIDFilter(submissionID)
+	student, validStudent := db.OptionalCanonicalUUIDFilter(studentID)
+	// 空筛选允许按另一个标识定位。非规范的非空标识继续返回空列表，避免放宽原有查询范围。
+	if !validSubmission || !validStudent {
+		return []Target{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT cp.capture_batch_id::text,sub.id::text,cp.id::text,COALESCE(sub.candidate_no,'') FROM submission sub
 JOIN capture_page cp ON cp.tenant_id=sub.tenant_id AND cp.submission_id=sub.id AND cp.status<>'deleted'
 JOIN capture_batch batch ON batch.tenant_id=cp.tenant_id AND batch.id=cp.capture_batch_id AND batch.exam_id=sub.exam_id
-WHERE sub.tenant_id=$1::uuid AND sub.exam_id=$2::uuid AND sub.deleted_at IS NULL AND ($3='' OR sub.id::text=$3) AND ($4='' OR sub.student_id::text=$4)
-ORDER BY cp.capture_batch_id::text,sub.id::text,cp.id::text`, tenantID, examID, submissionID, studentID)
+WHERE sub.tenant_id=$1::uuid AND sub.exam_id=$2::uuid AND sub.deleted_at IS NULL
+ AND ($3::uuid IS NULL OR sub.id=$3::uuid) AND ($4::uuid IS NULL OR sub.student_id=$4::uuid)
+ORDER BY cp.capture_batch_id::text,sub.id::text,cp.id::text`, tenantID, examID, submission, student)
 	if err != nil {
 		return nil, err
 	}

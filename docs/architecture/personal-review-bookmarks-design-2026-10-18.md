@@ -1,10 +1,10 @@
 # 个人稍后复查与简洁教师阅卷界面设计
 
 - 日期：2026-10-18。
-- 状态：实施与本地验收完成；覆盖实际工作台、合成浏览器场景和真实隔离 PostgreSQL。原生浏览器缩放、真机输入法与外部服务未实测，实际结果及边界见[实施记录](../../reports/personal-review-bookmarks-implementation-2026-10-18/implementation-plan.md)。
+- 状态：实施与本地验收完成；覆盖实际工作台、合成浏览器场景和真实隔离 PostgreSQL。原生浏览器缩放、真机输入法与外部服务未实测，实际结果及边界见[实施记录](../audit-history-index.md#本地历史附件)。
 - 目标：老师可以先记下一份需要再看的答卷，继续当前阅卷；之后从个人清单找回材料，不改变评分流程。
 - 基线：本地 HEAD `242ea44b7ec42355697e41136309e724d970f7dd` 及当前未提交工作树。已有修改保留，不以远端分支或历史文档代替当前实现。
-- 依据：[比较报告中的 A4](../../reports/ai-marker-suite-comparison-2026-10-18.md)、用户提供的简洁阅卷界面参考图，以及本次关联代码和测试源码审读。图片只参考布局，不复制其内容、素材或代码。
+- 依据：[比较报告中的 A4](../audit-history-index.md#本地历史附件)、用户提供的简洁阅卷界面参考图，以及本次关联代码和测试源码审读。图片只参考布局，不复制其内容、素材或代码。
 
 ## 1. 先明确产品边界
 
@@ -383,7 +383,7 @@ SQL 先构造“tenant + owner + 活跃书签 + 当前可读源”的统一基�
 
 后端必须接齐内存/PG两套工厂与依赖图：`server/module_grading.go`、`server/application_stores.go`、`server/routes_review.go`、`server/router_guards.go`；新provider分别处理普通任务与seed，不只改SQL。建议新增包文件包括 types/service/store_memory/store_postgres/handlers/provider_review/provider_seed 及 doc.go，具体拆分随职责决定。
 
-设计审读发现暗样本内存存储缺少具体 task 与 observation 的内部关联，而 PostgreSQL 的 seed_observation 已有 seed_task_id。实施已在内存内部保留精确任务关系，未改变公开 Observation DTO；本人意见不能按 Gold、题目或时间猜测。相关 Go 及真实 PostgreSQL 用例验证同人同题多次暗样本回看不会串用评分，实际输出见[实施记录](../../reports/personal-review-bookmarks-implementation-2026-10-18/implementation-plan.md)。
+设计审读发现暗样本内存存储缺少具体 task 与 observation 的内部关联，而 PostgreSQL 的 seed_observation 已有 seed_task_id。实施已在内存内部保留精确任务关系，未改变公开 Observation DTO；本人意见不能按 Gold、题目或时间猜测。相关 Go 及真实 PostgreSQL 用例验证同人同题多次暗样本回看不会串用评分，实际输出见[实施记录](../audit-history-index.md#本地历史附件)。
 
 API 权威文件是 [services/api-gateway/openapi/edugrade-api.openapi.json](../../services/api-gateway/openapi/edugrade-api.openapi.json)，生成流程走 `npm run generate:sdk` 和既有契约门禁。更新 [review API 说明](../api/review.md)的相关权限章节；其旧文案不能当作当前 guard 的事实源。
 
@@ -426,7 +426,7 @@ API 权威文件是 [services/api-gateway/openapi/edugrade-api.openapi.json](../
 
 ## 14. 本次审读覆盖与剩余边界
 
-下表记录设计阶段围绕目标链路的定向审读，不是全仓逐文件审计；未列模块和文件内无关逻辑不宣称审读完成。设计阶段未运行项目测试；实施阶段已完成的本地 Go、真实 PostgreSQL、前端、浏览器和契约检查及未实测边界，统一以[实施记录](../../reports/personal-review-bookmarks-implementation-2026-10-18/implementation-plan.md)为准。第 13 节是验收要求，不表示每项已经通过。
+下表记录设计阶段围绕目标链路的定向审读，不是全仓逐文件审计；未列模块和文件内无关逻辑不宣称审读完成。设计阶段未运行项目测试；实施阶段已完成的本地 Go、真实 PostgreSQL、前端、浏览器和契约检查及未实测边界，统一以[实施记录](../audit-history-index.md#本地历史附件)为准。第 13 节是验收要求，不表示每项已经通过。
 
 | 链路 | 已核对文件/符号或测试 | 得到的约束 |
 | --- | --- | --- |
@@ -449,7 +449,7 @@ API 权威文件是 [services/api-gateway/openapi/edugrade-api.openapi.json](../
 
 ### 设计复核记录
 
-2026-10-18 设计阶段的并行审读覆盖权限/暗样本、存储/API、工作台交互、依赖接线和边界复核，修订了跨校检查、Seed 内存本人提交定位、专用命令 guard 与 HEAD、旧回执、图像版本和刷新恢复边界。用户随后批准方案并授权并行实施，现已完成代码接入与本地验收；取消后实际立即清除详情，普通与暗样本统一不展示无法证明同源的 OCR。最终交付状态和验收证据以[实施记录](../../reports/personal-review-bookmarks-implementation-2026-10-18/implementation-plan.md)为准，不沿用设计阶段的“可进入实施”结论。
+2026-10-18 设计阶段的并行审读覆盖权限/暗样本、存储/API、工作台交互、依赖接线和边界复核，修订了跨校检查、Seed 内存本人提交定位、专用命令 guard 与 HEAD、旧回执、图像版本和刷新恢复边界。用户随后批准方案并授权并行实施，现已完成代码接入与本地验收；取消后实际立即清除详情，普通与暗样本统一不展示无法证明同源的 OCR。最终交付状态和验收证据以[实施记录](../audit-history-index.md#本地历史附件)为准，不沿用设计阶段的“可进入实施”结论。
 
 ### 设计阶段交互示意验证（历史记录）
 

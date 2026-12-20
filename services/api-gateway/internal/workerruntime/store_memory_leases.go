@@ -19,6 +19,9 @@ func (s *MemoryStore) claim(heartbeatTenantID string, acrossTenants bool, input 
 	if validateClaimInput(input) != nil {
 		return nil, ErrInvalidInput
 	}
+	if input.QueueName == RubricDraftQueue {
+		return nil, ErrSourceActivation
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -69,7 +72,7 @@ func (s *MemoryStore) claim(heartbeatTenantID string, acrossTenants bool, input 
 func (s *MemoryStore) claimCandidatesLocked(tenantID string, acrossTenants bool, queueName string, now time.Time) []Task {
 	candidates := make([]Task, 0)
 	for _, task := range s.tasks {
-		if (!acrossTenants && task.TenantID != tenantID) || task.QueueName != queueName {
+		if (!acrossTenants && task.TenantID != tenantID) || task.QueueName != queueName || reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
 			continue
 		}
 		ready := task.Status == StatusQueued && (task.NotBefore == nil || !task.NotBefore.After(now))
@@ -132,6 +135,10 @@ func (s *MemoryStore) Heartbeat(_ context.Context, tenantID string, taskID strin
 	if task.WorkerService != input.WorkerService || task.WorkerInstanceID != input.WorkerInstanceID {
 		return Task{}, ErrLeaseMismatch
 	}
+	progress, err := prepareMemoryObject(input.Progress)
+	if err != nil {
+		return Task{}, err
+	}
 	now := time.Now().UTC()
 	expires := now.Add(time.Duration(input.LeaseSeconds) * time.Second)
 	if task.Status == StatusLeased {
@@ -141,13 +148,13 @@ func (s *MemoryStore) Heartbeat(_ context.Context, tenantID string, taskID strin
 	task.UpdatedAt = now
 	task.Revision++
 	task.LeaseExpiresAt = &expires
-	task.Progress = cloneMap(input.Progress)
+	task.Progress = progress
 	if len(task.Attempts) > 0 {
 		attempt := &task.Attempts[len(task.Attempts)-1]
 		attempt.Status = StatusRunning
 		attempt.HeartbeatAt = &now
 	}
-	metadata := cloneMap(input.Progress)
+	metadata := cloneMap(progress)
 	metadata["state"] = StatusRunning
 	s.recordWorkerHeartbeat(tenantID, input.WorkerService, input.WorkerInstanceID, task.QueueName, now, metadata)
 	s.tasks[taskID] = task
@@ -166,6 +173,9 @@ func (s *MemoryStore) activeLease(tenantID string, taskID string, token string) 
 	task, ok := s.tasks[taskID]
 	if !ok || task.TenantID != tenantID {
 		return Task{}, ErrNotFound
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
 	}
 	return s.validateLease(task, token)
 }

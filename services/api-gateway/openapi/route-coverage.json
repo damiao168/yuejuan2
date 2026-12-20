@@ -4,23 +4,17 @@
   "exception_ledger": "contracts/openapi/registered-route-exceptions.json",
   "policy": "Every registered route is covered by OpenAPI or an exact, reviewed exception-ledger entry; generation never invents approvals.",
   "counts": {
-    "registered": 607,
-    "openapi": 385,
-    "registered_gaps": 222
+    "registered": 641,
+    "openapi": 555,
+    "registered_gaps": 86
   },
   "routes": [
     {
       "method": "GET",
       "path": "/api/v1/academic-years",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOrganizationAcademicYears"
     },
     {
       "method": "POST",
@@ -127,27 +121,15 @@
       "method": "POST",
       "path": "/api/v1/ai-grades/{id}/verify-evidence",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "verifyEvidence"
     },
     {
       "method": "GET",
       "path": "/api/v1/ai-grading/status",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getAIGradingStatus"
     },
     {
       "method": "GET",
@@ -303,14 +285,8 @@
       "method": "POST",
       "path": "/api/v1/answer-segments/{id}/reprocess-score",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "reprocessSegmentScore"
     },
     {
       "method": "POST",
@@ -332,6 +308,27 @@
       "source": "services/api-gateway/internal/server/routes_paper.go",
       "coverage": "openapi",
       "operation_id": "confirmStudentAnswerSheetPrintLayout"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/answer-sheet-print-batches/{id}/package-jobs",
+      "source": "services/api-gateway/internal/server/routes_print_package_jobs.go",
+      "coverage": "openapi",
+      "operation_id": "createAnswerSheetPrintPackageJob"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/answer-sheet-print-batches/{id}/package-jobs/{exportId}",
+      "source": "services/api-gateway/internal/server/routes_print_package_jobs.go",
+      "coverage": "openapi",
+      "operation_id": "getAnswerSheetPrintPackageJob"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/answer-sheet-print-batches/{id}/package-jobs/{exportId}/download",
+      "source": "services/api-gateway/internal/server/routes_print_package_jobs.go",
+      "coverage": "openapi",
+      "operation_id": "downloadAnswerSheetPrintPackageJob"
     },
     {
       "method": "GET",
@@ -358,14 +355,8 @@
       "method": "PATCH",
       "path": "/api/v1/answer-sheet-templates/{id}",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateAnswerSheetTemplate"
     },
     {
       "method": "POST",
@@ -385,14 +376,8 @@
       "method": "POST",
       "path": "/api/v1/answer-sheet-templates/{id}/clone",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "cloneAnswerSheetTemplate"
     },
     {
       "method": "POST",
@@ -412,14 +397,8 @@
       "method": "GET",
       "path": "/api/v1/answer-sheet-templates/{id}/omr-calibrations",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOMRCalibrations"
     },
     {
       "method": "POST",
@@ -486,40 +465,22 @@
       "method": "GET",
       "path": "/api/v1/appeals/{id}",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getAppeal"
     },
     {
       "method": "POST",
       "path": "/api/v1/appeals/{id}/assign",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "assignAppeal"
     },
     {
       "method": "POST",
       "path": "/api/v1/appeals/{id}/close",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "closeAppeal"
     },
     {
       "method": "DELETE",
@@ -546,53 +507,29 @@
       "method": "POST",
       "path": "/api/v1/appeals/{id}/recommendation",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "submitAppealRecommendation"
     },
     {
       "method": "POST",
       "path": "/api/v1/appeals/{id}/review",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "reviewAppeal"
     },
     {
       "method": "GET",
       "path": "/api/v1/appeals/statistics",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getAppealStatistics"
     },
     {
       "method": "GET",
       "path": "/api/v1/arbitration-tasks",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listArbitrationTasks"
     },
     {
       "method": "POST",
@@ -658,6 +595,27 @@
       "operation_id": "listAssessmentSubjectProfiles"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/audit-log-exports",
+      "source": "services/api-gateway/internal/server/routes_audit_exports.go",
+      "coverage": "openapi",
+      "operation_id": "createAuditLogExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit-log-exports/{exportId}",
+      "source": "services/api-gateway/internal/server/routes_audit_exports.go",
+      "coverage": "openapi",
+      "operation_id": "getAuditLogExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit-log-exports/{exportId}/download",
+      "source": "services/api-gateway/internal/server/routes_audit_exports.go",
+      "coverage": "openapi",
+      "operation_id": "downloadAuditLogExport"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/audit-logs",
       "source": "services/api-gateway/internal/server/routes_auth.go",
@@ -703,53 +661,29 @@
       "method": "POST",
       "path": "/api/v1/auth/logout",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "logout"
     },
     {
       "method": "POST",
       "path": "/api/v1/auth/logout-all",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "logoutAll"
     },
     {
       "method": "GET",
       "path": "/api/v1/auth/me",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getCurrentUser"
     },
     {
       "method": "POST",
       "path": "/api/v1/auth/password",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "changePassword"
     },
     {
       "method": "GET",
@@ -757,6 +691,13 @@
       "source": "services/api-gateway/internal/server/routes_auth.go",
       "coverage": "openapi",
       "operation_id": "getAccountProfile"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/auth/profile",
+      "source": "services/api-gateway/internal/server/routes_auth.go",
+      "coverage": "openapi",
+      "operation_id": "updateAccountProfile"
     },
     {
       "method": "POST",
@@ -790,27 +731,15 @@
       "method": "GET",
       "path": "/api/v1/auth/sessions",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSessions"
     },
     {
       "method": "DELETE",
       "path": "/api/v1/auth/sessions/{id}",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "revokeSession"
     },
     {
       "method": "POST",
@@ -947,40 +876,29 @@
       "method": "GET",
       "path": "/api/v1/capture-batches/{id}",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getCaptureBatchDetail"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/cancel",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "cancelCaptureBatch"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/complete",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "completeCaptureBatch"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/capture-batches/{id}/files",
+      "source": "services/api-gateway/internal/server/routes_capture.go",
+      "coverage": "openapi",
+      "operation_id": "listCaptureBatchFiles"
     },
     {
       "method": "POST",
@@ -993,53 +911,29 @@
       "method": "GET",
       "path": "/api/v1/capture-batches/{id}/matching-queue",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getMatchingQueue"
     },
     {
       "method": "GET",
       "path": "/api/v1/capture-batches/{id}/pages",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listCaptureBatchPages"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/process",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "processCaptureBatch"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/reopen",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "reopenCaptureBatch"
     },
     {
       "method": "GET",
@@ -1049,30 +943,32 @@
       "operation_id": "getCaptureScanContext"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/capture-batches/{id}/submissions",
+      "source": "services/api-gateway/internal/server/routes_capture.go",
+      "coverage": "openapi",
+      "operation_id": "listCaptureBatchSubmissions"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/submissions/merge",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "mergeCaptureSubmissions"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-batches/{id}/submissions/split",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "splitCaptureSubmission"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/capture-batches/{id}/upload-groups",
+      "source": "services/api-gateway/internal/server/routes_capture.go",
+      "coverage": "openapi",
+      "operation_id": "listCaptureBatchUploadGroups"
     },
     {
       "method": "POST",
@@ -1085,53 +981,29 @@
       "method": "PATCH",
       "path": "/api/v1/capture-pages/{id}",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateCapturePage"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-pages/{id}/delete",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "deleteCapturePage"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-pages/{id}/page-match/confirm",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "confirmCapturePageMatch"
     },
     {
       "method": "POST",
       "path": "/api/v1/capture-pages/{id}/restore",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "restoreCapturePage"
     },
     {
       "method": "POST",
@@ -1315,14 +1187,8 @@
       "method": "GET",
       "path": "/api/v1/exam-templates",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listExamTemplates"
     },
     {
       "method": "GET",
@@ -1335,14 +1201,8 @@
       "method": "POST",
       "path": "/api/v1/exams",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createExam"
     },
     {
       "method": "POST",
@@ -1397,53 +1257,29 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/answer-sheet-templates",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listAnswerSheetTemplates"
     },
     {
       "method": "POST",
       "path": "/api/v1/exams/{examId}/answer-sheet-templates",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createAnswerSheetTemplate"
     },
     {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/automation-results",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getExamAutomationResults"
     },
     {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/capture-batches",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listExamCaptureBatches"
     },
     {
       "method": "POST",
@@ -1504,27 +1340,15 @@
       "method": "POST",
       "path": "/api/v1/exams/{examId}/finalize",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "finalizeExamGrades"
     },
     {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/grades",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listExamGrades"
     },
     {
       "method": "GET",
@@ -1550,14 +1374,8 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/grades/quality",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "checkExamGradeQuality"
     },
     {
       "method": "GET",
@@ -1598,27 +1416,15 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/papers",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listExamPapers"
     },
     {
       "method": "POST",
       "path": "/api/v1/exams/{examId}/papers",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "registerExamPaper"
     },
     {
       "method": "DELETE",
@@ -1659,27 +1465,15 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/questions",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listExamQuestions"
     },
     {
       "method": "POST",
       "path": "/api/v1/exams/{examId}/questions",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createExamQuestion"
     },
     {
       "method": "GET",
@@ -1701,6 +1495,13 @@
       "source": "services/api-gateway/internal/answergroup/handlers.go",
       "coverage": "openapi",
       "operation_id": "buildAnswerGroups"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/exams/{examId}/questions/{questionId}/answer-groups/summary",
+      "source": "services/api-gateway/internal/answergroup/handlers.go",
+      "coverage": "openapi",
+      "operation_id": "listAnswerGroupSummaries"
     },
     {
       "method": "GET",
@@ -1909,14 +1710,8 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/readiness",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getExamConfigurationReadiness"
     },
     {
       "method": "POST",
@@ -1975,17 +1770,32 @@
       "operation_id": "requestReleaseGateWaiver"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/exams/{examId}/report-exports",
+      "source": "services/api-gateway/internal/server/routes_report_exports.go",
+      "coverage": "openapi",
+      "operation_id": "createExamReportExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/exams/{examId}/report-exports/{exportId}",
+      "source": "services/api-gateway/internal/server/routes_report_exports.go",
+      "coverage": "openapi",
+      "operation_id": "getExamReportExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/exams/{examId}/report-exports/{exportId}/download",
+      "source": "services/api-gateway/internal/server/routes_report_exports.go",
+      "coverage": "openapi",
+      "operation_id": "downloadExamReportExport"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/reports/classes",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listClassReports"
     },
     {
       "method": "POST",
@@ -1998,40 +1808,22 @@
       "method": "GET",
       "path": "/api/v1/exams/{examId}/reports/grading-quality",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getGradingQualityReport"
     },
     {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/reports/overview",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getReportOverview"
     },
     {
       "method": "GET",
       "path": "/api/v1/exams/{examId}/reports/questions",
       "source": "services/api-gateway/internal/server/routes_release.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listQuestionReports"
     },
     {
       "method": "GET",
@@ -2067,6 +1859,27 @@
       "source": "services/api-gateway/internal/server/routes_paper.go",
       "coverage": "openapi",
       "operation_id": "cancelQuestionRubricDraftJob"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/exams/{examId}/score-release-exports",
+      "source": "services/api-gateway/internal/server/routes_formal_score_exports.go",
+      "coverage": "openapi",
+      "operation_id": "createExamScoreReleaseExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/exams/{examId}/score-release-exports/{exportId}",
+      "source": "services/api-gateway/internal/server/routes_formal_score_exports.go",
+      "coverage": "openapi",
+      "operation_id": "getExamScoreReleaseExport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/exams/{examId}/score-release-exports/{exportId}/download",
+      "source": "services/api-gateway/internal/server/routes_formal_score_exports.go",
+      "coverage": "openapi",
+      "operation_id": "downloadExamScoreReleaseExport"
     },
     {
       "method": "GET",
@@ -2135,14 +1948,8 @@
       "method": "POST",
       "path": "/api/v1/exams/{examId}/start-collection",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "startExamCollection"
     },
     {
       "method": "GET",
@@ -2162,27 +1969,15 @@
       "method": "POST",
       "path": "/api/v1/exams/{examId}/submissions",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createSubmission"
     },
     {
       "method": "POST",
       "path": "/api/v1/exams/{examId}/validate-paper-config",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "validateExamPaperConfig"
     },
     {
       "method": "GET",
@@ -2195,40 +1990,22 @@
       "method": "GET",
       "path": "/api/v1/exams/{id}",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getExam"
     },
     {
       "method": "PATCH",
       "path": "/api/v1/exams/{id}",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateExam"
     },
     {
       "method": "POST",
       "path": "/api/v1/exams/{id}/archive",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "archiveExam"
     },
     {
       "method": "POST",
@@ -2247,14 +2024,8 @@
       "method": "POST",
       "path": "/api/v1/exams/{id}/status",
       "source": "services/api-gateway/internal/server/routes_exam.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateExamStatus"
     },
     {
       "method": "POST",
@@ -2385,14 +2156,8 @@
       "method": "GET",
       "path": "/api/v1/grade-cohorts",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOrganizationGradeCohorts"
     },
     {
       "method": "GET",
@@ -2516,27 +2281,36 @@
       "method": "POST",
       "path": "/api/v1/internal/capture/files/{fileId}/fail",
       "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+      "coverage": "openapi",
+      "operation_id": "reportCaptureFileFailureLegacy"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/capture/files/{fileId}/failure",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "reportCaptureFileFailure"
     },
     {
       "method": "POST",
       "path": "/api/v1/internal/capture/files/{fileId}/result",
       "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+      "coverage": "openapi",
+      "operation_id": "completeCaptureFileDecode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/capture/files/{fileId}/upload-intents",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "prepareCaptureDecodeUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/capture/files/{fileId}/upload-intents/{intentId}/commit",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "commitCaptureDecodeUpload"
     },
     {
       "method": "POST",
@@ -2606,6 +2380,13 @@
       "operation_id": "failMathVerificationRuntimeTask"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/internal/math-verification/tasks/{taskId}/failure",
+      "source": "services/api-gateway/internal/mathunderstanding/handlers_runtime.go",
+      "coverage": "openapi",
+      "operation_id": "reportMathVerificationRuntimeFailure"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/internal/math-verification/tasks/{taskId}/input",
       "source": "services/api-gateway/internal/mathunderstanding/handlers_runtime.go",
@@ -2668,40 +2449,50 @@
       "method": "POST",
       "path": "/api/v1/internal/page-registration-runs/{runId}/fail",
       "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+      "coverage": "openapi",
+      "operation_id": "reportPageRegistrationFailureLegacy"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/page-registration-runs/{runId}/failure",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "reportPageRegistrationFailure"
     },
     {
       "method": "POST",
       "path": "/api/v1/internal/page-registration-runs/{runId}/result",
       "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+      "coverage": "openapi",
+      "operation_id": "completePageRegistration"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/page-registration-runs/{runId}/upload-intents",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "preparePageRegistrationUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/page-registration-runs/{runId}/upload-intents/{intentId}/commit",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "commitPageRegistrationUpload"
     },
     {
       "method": "POST",
       "path": "/api/v1/internal/page-template-match-runs/{runId}/fail",
       "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+      "coverage": "openapi",
+      "operation_id": "reportPageTemplateMatchFailureLegacy"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/page-template-match-runs/{runId}/failure",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "reportPageTemplateMatchFailure"
     },
     {
       "method": "POST",
@@ -2770,19 +2561,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/v1/internal/subjective-grading/runs/{runId}/execute",
-      "source": "services/api-gateway/internal/server/routes_worker.go",
-      "coverage": "registered-gap",
-      "interface_category": "internal-worker",
-      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
-      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
-      "exception_policy": "internal-worker-protocol-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
-    },
-    {
-      "method": "POST",
       "path": "/api/v1/internal/subjective-grading/runs/{runId}/failure",
       "source": "services/api-gateway/internal/server/routes_worker.go",
       "coverage": "registered-gap",
@@ -2796,6 +2574,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/internal/subjective-grading/runs/{runId}/material-permits/{permitId}/record",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "recordMaterialExecutionFact"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/internal/subjective-grading/runs/{runId}/result",
       "source": "services/api-gateway/internal/server/routes_worker.go",
       "coverage": "registered-gap",
@@ -2806,6 +2591,33 @@
       "owner": "api-platform",
       "review_after": "2026-12-31",
       "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/worker/files/{fileId}/commit",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "commitWorkerNormalizedUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/worker/files/{fileId}/download-ticket",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "registered-gap",
+      "interface_category": "internal-worker",
+      "contract_carrier": "versioned worker runtime payloads and Go integration tests",
+      "exception_scope": "Only the exact service-to-service endpoints listed below; no browser/client use.",
+      "exception_policy": "internal-worker-protocol-v1",
+      "owner": "api-platform",
+      "review_after": "2026-12-31",
+      "reason": "Internal worker transport is versioned and tested independently from the public SDK."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/worker/files/upload-intent",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "prepareWorkerNormalizedUpload"
     },
     {
       "method": "GET",
@@ -2876,6 +2688,20 @@
       "method": "POST",
       "path": "/api/v1/internal/worker/tasks/{taskId}/fail",
       "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "reportWorkerTaskFailureLegacy"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/worker/tasks/{taskId}/failure",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
+      "coverage": "openapi",
+      "operation_id": "reportWorkerTaskFailure"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/internal/worker/tasks/{taskId}/heartbeat",
+      "source": "services/api-gateway/internal/server/routes_worker.go",
       "coverage": "registered-gap",
       "interface_category": "internal-worker",
       "contract_carrier": "versioned worker runtime payloads and Go integration tests",
@@ -2887,7 +2713,7 @@
     },
     {
       "method": "POST",
-      "path": "/api/v1/internal/worker/tasks/{taskId}/heartbeat",
+      "path": "/api/v1/internal/worker/tasks/{taskId}/ocr-vision",
       "source": "services/api-gateway/internal/server/routes_worker.go",
       "coverage": "registered-gap",
       "interface_category": "internal-worker",
@@ -3018,40 +2844,22 @@
       "method": "GET",
       "path": "/api/v1/model-approvals",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listModelApprovals"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-approvals",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createModelApproval"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-approvals/{id}/revoke",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "revokeModelApproval"
     },
     {
       "method": "GET",
@@ -3152,105 +2960,57 @@
       "method": "GET",
       "path": "/api/v1/model-evaluation-runs",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listModelEvaluationRuns"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-evaluation-runs",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createModelEvaluationRun"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-evaluation-runs/{id}/candidates",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "addModelEvaluationCandidate"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-evaluation-runs/{id}/complete",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "completeModelEvaluationRun"
     },
     {
       "method": "POST",
       "path": "/api/v1/model-evaluation-runs/{id}/invalidate",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "invalidateModelEvaluationRun"
     },
     {
       "method": "GET",
       "path": "/api/v1/model-policy",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getModelPolicy"
     },
     {
       "method": "PUT",
       "path": "/api/v1/model-policy",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateModelPolicy"
     },
     {
       "method": "GET",
       "path": "/api/v1/model-prompts/current",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getCurrentRuntimePrompt"
     },
     {
       "method": "GET",
@@ -3341,27 +3101,22 @@
       "method": "GET",
       "path": "/api/v1/ocr-tasks/{id}",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getSubmissionOcrTask"
     },
     {
       "method": "POST",
       "path": "/api/v1/ocr-tasks/{id}/fail",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "reportOcrTaskFailureLegacy"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ocr-tasks/{id}/failure",
+      "source": "services/api-gateway/internal/server/routes_processing.go",
+      "coverage": "openapi",
+      "operation_id": "reportOcrTaskFailure"
     },
     {
       "method": "GET",
@@ -3419,14 +3174,8 @@
       "method": "GET",
       "path": "/api/v1/ocr/availability",
       "source": "services/api-gateway/internal/server/routes_system.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getOcrAvailability"
     },
     {
       "method": "GET",
@@ -3439,53 +3188,29 @@
       "method": "POST",
       "path": "/api/v1/omr-calibrations/{id}/approve",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "approveOMRCalibration"
     },
     {
       "method": "POST",
       "path": "/api/v1/omr-calibrations/{id}/cases/{caseId}/label",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "labelOMRCalibrationCase"
     },
     {
       "method": "POST",
       "path": "/api/v1/omr-calibrations/{id}/discard",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "discardOMRCalibration"
     },
     {
       "method": "POST",
       "path": "/api/v1/omr-calibrations/{id}/revoke",
       "source": "services/api-gateway/internal/server/routes_grading.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "revokeOMRCalibration"
     },
     {
       "method": "GET",
@@ -3550,105 +3275,57 @@
       "method": "GET",
       "path": "/api/v1/page-registration-corrections/{id}",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getRegistrationCorrection"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-corrections/{id}/apply",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "applyRegistrationCorrection"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-corrections/{id}/preview",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "previewRegistrationCorrection"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-corrections/{id}/undo",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "undoRegistrationCorrection"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-runs/{id}/confirm",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "confirmRegistration"
     },
     {
       "method": "GET",
       "path": "/api/v1/page-registration-runs/{id}/correction-context",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getRegistrationCorrectionContext"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-runs/{id}/corrections",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createRegistrationCorrection"
     },
     {
       "method": "POST",
       "path": "/api/v1/page-registration-runs/{id}/retry",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "retryRegistration"
     },
     {
       "method": "GET",
@@ -3773,40 +3450,22 @@
       "method": "GET",
       "path": "/api/v1/platform/model-api-configs",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listManagedModelAPIConfigs"
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createManagedModelAPIConfig"
     },
     {
       "method": "DELETE",
       "path": "/api/v1/platform/model-api-configs/{id}",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "public-feature",
-      "contract_carrier": "Go handler and registry tests plus the typed web-admin API client",
-      "exception_scope": "Only the exact managed model automatic resolution, validation, creation, and safe deletion endpoints listed below.",
-      "exception_policy": "managed-model-auto-config-v1",
-      "owner": "model-platform",
-      "review_after": "2026-12-31",
-      "reason": "The managed model page predates OpenAPI migration; these endpoints complete its bounded typed workflow without expanding the generated SDK surface in this release."
+      "coverage": "openapi",
+      "operation_id": "deleteManagedModelAPIConfig"
     },
     {
       "method": "PATCH",
@@ -3819,66 +3478,36 @@
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs/{id}/probe",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "probeManagedModelAPIConfig"
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs/auto",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "public-feature",
-      "contract_carrier": "Go handler and registry tests plus the typed web-admin API client",
-      "exception_scope": "Only the exact managed model automatic resolution, validation, creation, and safe deletion endpoints listed below.",
-      "exception_policy": "managed-model-auto-config-v1",
-      "owner": "model-platform",
-      "review_after": "2026-12-31",
-      "reason": "The managed model page predates OpenAPI migration; these endpoints complete its bounded typed workflow without expanding the generated SDK surface in this release."
+      "coverage": "openapi",
+      "operation_id": "autoCreateManagedModelAPIConfig"
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs/models",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "public-feature",
-      "contract_carrier": "Go handler and registry tests plus the typed web-admin API client",
-      "exception_scope": "Only the exact managed model automatic resolution, validation, creation, and safe deletion endpoints listed below.",
-      "exception_policy": "managed-model-auto-config-v1",
-      "owner": "model-platform",
-      "review_after": "2026-12-31",
-      "reason": "The managed model page predates OpenAPI migration; these endpoints complete its bounded typed workflow without expanding the generated SDK surface in this release."
+      "coverage": "openapi",
+      "operation_id": "listAvailableManagedModels"
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs/resolve",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "public-feature",
-      "contract_carrier": "Go handler and registry tests plus the typed web-admin API client",
-      "exception_scope": "Only the exact managed model automatic resolution, validation, creation, and safe deletion endpoints listed below.",
-      "exception_policy": "managed-model-auto-config-v1",
-      "owner": "model-platform",
-      "review_after": "2026-12-31",
-      "reason": "The managed model page predates OpenAPI migration; these endpoints complete its bounded typed workflow without expanding the generated SDK surface in this release."
+      "coverage": "openapi",
+      "operation_id": "resolveManagedModelAPIProvider"
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/model-api-configs/validate",
       "source": "services/api-gateway/internal/server/routes_governance.go",
-      "coverage": "registered-gap",
-      "interface_category": "public-feature",
-      "contract_carrier": "Go handler and registry tests plus the typed web-admin API client",
-      "exception_scope": "Only the exact managed model automatic resolution, validation, creation, and safe deletion endpoints listed below.",
-      "exception_policy": "managed-model-auto-config-v1",
-      "owner": "model-platform",
-      "review_after": "2026-12-31",
-      "reason": "The managed model page predates OpenAPI migration; these endpoints complete its bounded typed workflow without expanding the generated SDK surface in this release."
+      "coverage": "openapi",
+      "operation_id": "validateManagedModelAPIConfig"
     },
     {
       "method": "GET",
@@ -4339,27 +3968,15 @@
       "method": "DELETE",
       "path": "/api/v1/questions/{id}",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "deleteExamQuestion"
     },
     {
       "method": "PATCH",
       "path": "/api/v1/questions/{id}",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateExamQuestion"
     },
     {
       "method": "PUT",
@@ -4378,14 +3995,8 @@
       "method": "POST",
       "path": "/api/v1/questions/{id}/rubric",
       "source": "services/api-gateway/internal/server/routes_paper.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createExamQuestionRubric"
     },
     {
       "method": "GET",
@@ -4565,14 +4176,8 @@
       "method": "GET",
       "path": "/api/v1/review-tasks/{id}",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getReviewTask"
     },
     {
       "method": "GET",
@@ -4604,14 +4209,8 @@
       "method": "POST",
       "path": "/api/v1/review-tasks/{id}/assign",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "assignReviewTask"
     },
     {
       "method": "GET",
@@ -4630,27 +4229,15 @@
       "method": "GET",
       "path": "/api/v1/review-tasks/{id}/draft",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getReviewDraft"
     },
     {
       "method": "PUT",
       "path": "/api/v1/review-tasks/{id}/draft",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "saveReviewDraft"
     },
     {
       "method": "GET",
@@ -4683,40 +4270,22 @@
       "method": "POST",
       "path": "/api/v1/review-tasks/{id}/release",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "releaseReviewTask"
     },
     {
       "method": "POST",
       "path": "/api/v1/review-tasks/{id}/renew",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "renewReviewTask"
     },
     {
       "method": "POST",
       "path": "/api/v1/review-tasks/{id}/return",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "returnReviewTask"
     },
     {
       "method": "GET",
@@ -4742,40 +4311,22 @@
       "method": "GET",
       "path": "/api/v1/review-tasks/{id}/workspace",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getReviewWorkspace"
     },
     {
       "method": "POST",
       "path": "/api/v1/review-tasks/batch-assign",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "batchAssignReviewTasks"
     },
     {
       "method": "POST",
       "path": "/api/v1/review-tasks/next",
       "source": "services/api-gateway/internal/server/routes_review.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "claimNextReviewTask"
     },
     {
       "method": "DELETE",
@@ -4802,14 +4353,8 @@
       "method": "GET",
       "path": "/api/v1/roles",
       "source": "services/api-gateway/internal/server/routes_auth.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listAssignableRoles"
     },
     {
       "method": "GET",
@@ -4836,27 +4381,15 @@
       "method": "GET",
       "path": "/api/v1/schools",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOrganizationSchools"
     },
     {
       "method": "POST",
       "path": "/api/v1/schools",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createOrganizationSchool"
     },
     {
       "method": "GET",
@@ -4995,14 +4528,8 @@
       "method": "GET",
       "path": "/api/v1/seed-observations",
       "source": "services/api-gateway/internal/seedquality/handlers.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSeedObservations"
     },
     {
       "method": "GET",
@@ -5106,14 +4633,8 @@
       "method": "GET",
       "path": "/api/v1/students/{id}/enrollments",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOrganizationStudentEnrollments"
     },
     {
       "method": "GET",
@@ -5145,14 +4666,8 @@
       "method": "POST",
       "path": "/api/v1/students/import-csv",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "importOrganizationStudentsCSV"
     },
     {
       "method": "GET",
@@ -5200,14 +4715,8 @@
       "method": "POST",
       "path": "/api/v1/submission-pages/{id}/quality-override",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "overrideCapturePageQuality"
     },
     {
       "method": "GET",
@@ -5220,209 +4729,113 @@
       "method": "GET",
       "path": "/api/v1/submission-pages/{id}/registration-runs",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSubmissionPageRegistrationRuns"
     },
     {
       "method": "GET",
       "path": "/api/v1/submissions/{id}",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getSubmission"
     },
     {
       "method": "GET",
       "path": "/api/v1/submissions/{id}/answer-segments",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSubmissionAnswerSegments"
     },
     {
       "method": "GET",
       "path": "/api/v1/submissions/{id}/ocr-tasks",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSubmissionOcrTasks"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/ocr-tasks",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createSubmissionOcrTask"
     },
     {
       "method": "GET",
       "path": "/api/v1/submissions/{id}/pages",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listSubmissionPages"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/pages",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "addSubmissionPage"
     },
     {
       "method": "PUT",
       "path": "/api/v1/submissions/{id}/pages/{pageNo}",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "replaceSubmissionPage"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/process-pages",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "processSubmissionPages"
     },
     {
       "method": "GET",
       "path": "/api/v1/submissions/{id}/processing-summary",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getCaptureSubmissionProcessingSummary"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/quality-check",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "checkSubmissionPageCompleteness"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/run-quality-check",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "runImageQualityCheck"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/segment-answers",
       "source": "services/api-gateway/internal/server/routes_processing.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "legacyGenerateAnswerSegments"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/status",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateSubmissionStatus"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/student-match/confirm",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "confirmStudentMatch"
     },
     {
       "method": "POST",
       "path": "/api/v1/submissions/{id}/student-match/unknown",
       "source": "services/api-gateway/internal/server/routes_capture.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "markStudentUnknown"
     },
     {
       "method": "GET",
@@ -5454,53 +4867,29 @@
       "method": "GET",
       "path": "/api/v1/system/status",
       "source": "services/api-gateway/internal/server/routes_system.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "getSystemStatus"
     },
     {
       "method": "GET",
       "path": "/api/v1/tenants",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-read",
-      "contract_carrier": "Go handler tests and existing consumer behavior tests",
-      "exception_scope": "Frozen existing read routes only; any newly registered route must be reviewed explicitly.",
-      "exception_policy": "legacy-public-read-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy read surface predates the OpenAPI migration and remains tracked as bounded debt."
+      "coverage": "openapi",
+      "operation_id": "listOrganizationTenants"
     },
     {
       "method": "POST",
       "path": "/api/v1/tenants",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "createOrganizationTenant"
     },
     {
       "method": "PATCH",
       "path": "/api/v1/tenants/{id}",
       "source": "services/api-gateway/internal/server/routes_org.go",
-      "coverage": "registered-gap",
-      "interface_category": "legacy-public-command",
-      "contract_carrier": "Go handler tests, idempotency middleware policy, and existing consumer behavior tests",
-      "exception_scope": "Frozen existing command routes only; critical/new commands must move to OpenAPI.",
-      "exception_policy": "legacy-public-command-v1",
-      "owner": "api-platform",
-      "review_after": "2026-12-31",
-      "reason": "Legacy command surface predates the OpenAPI migration; this exact list is a temporary reviewed exception."
+      "coverage": "openapi",
+      "operation_id": "updateOrganizationTenantStatus"
     },
     {
       "method": "GET",
@@ -5566,8 +4955,41 @@
     },
     {
       "method": "GET",
-      "path": "/metrics",
+      "path": "/health",
       "source": "services/api-gateway/internal/server/routes_system.go",
+      "coverage": "openapi",
+      "operation_id": "getGatewayHealth"
+    },
+    {
+      "method": "GET",
+      "path": "/health/live",
+      "source": "services/api-gateway/internal/server/routes_system.go",
+      "coverage": "registered-gap",
+      "interface_category": "operational",
+      "contract_carrier": "operations runbook and endpoint health tests",
+      "exception_scope": "Only the exact non-business operational endpoints listed below.",
+      "exception_policy": "ops-endpoints-v1",
+      "owner": "api-platform",
+      "review_after": "2026-12-31",
+      "reason": "Operational probes and telemetry are intentionally outside the generated business SDK."
+    },
+    {
+      "method": "GET",
+      "path": "/health/ready",
+      "source": "services/api-gateway/internal/server/routes_system.go",
+      "coverage": "registered-gap",
+      "interface_category": "operational",
+      "contract_carrier": "operations runbook and endpoint health tests",
+      "exception_scope": "Only the exact non-business operational endpoints listed below.",
+      "exception_policy": "ops-endpoints-v1",
+      "owner": "api-platform",
+      "review_after": "2026-12-31",
+      "reason": "Operational probes and telemetry are intentionally outside the generated business SDK."
+    },
+    {
+      "method": "GET",
+      "path": "/metrics",
+      "source": "services/api-gateway/internal/server/metrics.go",
       "coverage": "registered-gap",
       "interface_category": "operational",
       "contract_carrier": "operations runbook and endpoint health tests",

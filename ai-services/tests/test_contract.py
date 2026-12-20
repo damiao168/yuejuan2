@@ -25,10 +25,10 @@ class ContractTests(unittest.TestCase):
             self.settings.prompt_version,
             self.matrix.profile_id,
             {
-                "adapter": "local_llama_cpp",
-                "provider": "local",
-                "deployment": "local-qwen3-4b-q4-k-m",
-                "region": "on_premise",
+                "adapter": "openai_compatible",
+                "provider": "openai_compatible",
+                "deployment": "api-default",
+                "region": "external",
                 "attempts": 1,
                 "repair_attempted": False,
                 "prior_error_codes": [],
@@ -66,6 +66,22 @@ class ContractTests(unittest.TestCase):
             self.matrix.route(request["grade_level"], request["subject"], request["question_type"], request["request_id"])
         self.assertEqual(caught.exception.code, "capability_not_supported")
 
+    def test_exact_subject_capability_wins_when_wildcard_is_declared_first(self):
+        matrix = copy.deepcopy(self.matrix.payload)
+        exact = next(item for item in matrix["capabilities"] if item["subject"] == "chinese")
+        wildcard = {**exact, "subject": "*", "mode": "shadow", "delivery": "shadow_only"}
+        matrix["capabilities"].insert(0, wildcard)
+        changed = CapabilityMatrix(matrix)
+
+        self.assertEqual(changed.route("junior", "chinese", "short_answer"), exact)
+        self.assertEqual(changed.route("senior", "history", "short_answer"), wildcard)
+
+    def test_capability_modes_distinguish_teacher_suggestions_from_shadow_only(self):
+        self.assertEqual(self.matrix.mode, "governed")
+        matrix = copy.deepcopy(self.matrix.payload)
+        matrix["capabilities"] = [item for item in matrix["capabilities"] if item["delivery"] == "shadow_only"]
+        self.assertEqual(CapabilityMatrix(matrix).mode, "shadow")
+
     def test_canonical_stages_and_nine_subjects_are_accepted(self):
         canonical_subjects = {
             "chinese", "mathematics", "english", "physics", "chemistry",
@@ -79,8 +95,14 @@ class ContractTests(unittest.TestCase):
                 with self.subTest(stage=stage, subject=subject):
                     self.assertIs(validate_request(request), request)
 
-    def test_legacy_stage_and_subject_aliases_are_rejected(self):
-        for field, value in (("grade_level", "junior_middle"), ("subject", "math"), ("subject", "politics")):
+    def test_legacy_aliases_and_lab_only_subject_are_rejected(self):
+        cases = (
+            ("grade_level", "junior_middle"),
+            ("subject", "math"),
+            ("subject", "politics"),
+            ("subject", "computer_science"),
+        )
+        for field, value in cases:
             request = valid_request()
             request[field] = value
             with self.subTest(field=field, value=value), self.assertRaises(AgentError):

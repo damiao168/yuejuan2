@@ -137,7 +137,7 @@ func TestPostgresCaptureFailureAndRegistrationRetryRollbackTogether(t *testing.T
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim after retry: %#v %v", claimed, err)
 	}
-	completed, err := store.SubmitRegistrationResultCommand(ctx, tenant, run, RegistrationResultInput{TaskID: registrationTask.ID, LeaseToken: claimed[0].LeaseToken, ResultVersion: "fixture-v1", Confidence: .99, Method: "fixture", RegisteredFileAssetID: uuid.NewString(), SourceToTemplate: []any{}, TemplateToSource: []any{}, GuardReport: map[string]any{}}, runtime)
+	completed, _, err := store.SubmitRegistrationResultCommand(ctx, tenant, run, RegistrationResultInput{TaskID: registrationTask.ID, LeaseToken: claimed[0].LeaseToken, ResultVersion: "fixture-v1", Confidence: .99, Method: "fixture", RegisteredFileAssetID: uuid.NewString(), SourceToTemplate: []any{}, TemplateToSource: []any{}, GuardReport: map[string]any{}}, runtime)
 	if err != nil || completed.ProcessingStatus != "completed" {
 		t.Fatalf("result after retry rejected: %#v %v", completed, err)
 	}

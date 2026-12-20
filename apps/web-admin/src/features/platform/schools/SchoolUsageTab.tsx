@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { Alert, Button, DatePicker, Segmented, Spin } from "antd";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { getPlatformSchoolUsage, type SchoolUsageResponse, type UsageBreakdown, type UsageWindow } from "../../../api/platformSchools";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
 import { numberText, tokenText } from "./schoolPresentation";
-import { formatUSDCost } from "../../../components/model-governance/costUnits";
+import { formatUSDCost } from "../../model-governance/costUnits";
 
 const { RangePicker } = DatePicker;
 
@@ -35,7 +35,7 @@ export function SchoolUsageTab({ tenantId }: Readonly<{ tenantId: string }>) {
       <div className="platform-school-usage-metrics">
         <div><span>本期预估成本（美元）</span><strong>{formatUSDCost(data.summary.estimated_cost_microusd)}</strong></div>
         <div><span>AI 请求</span><strong>{numberText(data.summary.requests)}</strong></div>
-        <div><span>统计期间</span><strong>{data.start_date} — {data.end_date}</strong></div>
+        <div><span>统计期间（UTC）</span><strong>{data.start_date} — {data.end_date}</strong></div>
       </div>
       <p>暂无此统计期间的学校总预算。单题与整场考试上限不能作为本期用量比例的分母。</p>
       <details><summary>Token 用量明细</summary><p>总 Token：{tokenText(data.summary.total_tokens)} · 输入：{tokenText(data.summary.input_tokens)} · 输出：{tokenText(data.summary.output_tokens)} · 缓存输入：{tokenText(data.summary.cached_input_tokens)} · 推理：{tokenText(data.summary.reasoning_tokens)}</p></details>
@@ -51,8 +51,9 @@ export function SchoolUsageTab({ tenantId }: Readonly<{ tenantId: string }>) {
 
   return <div className="platform-school-tab-stack">
     <div className="platform-school-usage-controls">
-      <Segmented<UsageWindow | "custom"> value={windowValue} onChange={setWindowValue} options={[{label:"今天",value:"today"},{label:"7 天",value:"7d"},{label:"30 天",value:"30d"},{label:"90 天",value:"90d"},{label:"自定义",value:"custom"}]} />
+      <Segmented<UsageWindow | "custom"> value={windowValue} onChange={setWindowValue} options={[{label:"今天（UTC）",value:"today"},{label:"7 天",value:"7d"},{label:"30 天",value:"30d"},{label:"90 天",value:"90d"},{label:"自定义",value:"custom"}]} />
       {windowValue === "custom" ? <RangePicker onChange={(dates) => setCustomRange(dates?.[0] && dates[1] ? { start_date: dates[0].format("YYYY-MM-DD"), end_date: dates[1].format("YYYY-MM-DD") } : null)} /> : null}
+      {windowValue === "custom" ? <span>日期按 UTC 自然日统计</span> : null}
     </div>
     {renderUsage()}
   </div>;

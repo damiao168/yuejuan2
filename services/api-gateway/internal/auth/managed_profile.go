@@ -54,16 +54,23 @@ func validateManagedProfileTarget(actor User, scope AccessScope, user ManagedUse
 	if !scope.TenantWide && !scope.managesSchool(user.SchoolID) {
 		return ErrOrganizationScope
 	}
-	// 不返回原始手机号；旧资料比较只能发现掩码可见的号码变化，不能区分同掩码的两个号码。
-	// 行锁仍保证本次写入、身份查重和凭据撤销不会与同一账户的管理修改交错提交。
-	if user.DisplayName != input.ExpectedDisplayName || user.EmployeeNo != input.ExpectedEmployeeNo || user.PhoneMasked != input.ExpectedPhoneMasked {
-		return ErrManagedUserProfileConflict
+	if err := validateExpectedProfile(user, input); err != nil {
+		return err
 	}
 	if input.TeachingSubjects != nil {
 		if !slices.Equal(uniqueSortedIDs(user.TeachingSubjects), input.ExpectedTeachingSubjects) {
 			return ErrManagedUserProfileConflict
 		}
 		return validateTeachingSubjects(user.Roles, input.TeachingSubjects)
+	}
+	return nil
+}
+
+func validateExpectedProfile(user ManagedUser, input UpdateManagedUserProfileInput) error {
+	// 不返回原始手机号；旧资料比较只能发现掩码可见的号码变化，不能区分同掩码的两个号码。
+	// 本人和管理员都在账户锁内比较旧值，防止两条路径相互覆盖已提交的修改。
+	if user.DisplayName != input.ExpectedDisplayName || user.EmployeeNo != input.ExpectedEmployeeNo || user.PhoneMasked != input.ExpectedPhoneMasked {
+		return ErrManagedUserProfileConflict
 	}
 	return nil
 }

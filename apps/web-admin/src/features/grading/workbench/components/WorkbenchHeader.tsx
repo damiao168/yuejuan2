@@ -1,6 +1,6 @@
 import { useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { GradingToolbarContext } from "../../../../components/GradingToolbarContext";
+import { GradingToolbarContext } from "../GradingToolbarContext";
 import { Alert, Button, Progress, Space } from "antd";
 import { ArrowLeft, ArrowRight, BadgeCheck, RefreshCw } from "lucide-react";
 import type { DraftSaveStatus, ReviewerProgress } from "../gradingWorkbench.types";

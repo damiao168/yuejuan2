@@ -7,8 +7,8 @@ import type { ExamWorkspaceProjection } from "../../../api/workspace";
 import { sectionBusinessStage } from "./businessStages";
 import { preparationNavigationSteps, preparationSteps } from "../preparation/preparationSteps";
 import { getExamReadiness, type ExamReadiness } from "../../../api/configuration";
-import { ErrorBoundary } from "../../../components/ErrorBoundary";
-import { LoadingState } from "../../../components/PageState";
+import { ErrorBoundary } from "../../../components/common/ErrorBoundary";
+import { LoadingState } from "../../../components/common/PageState";
 import { useSchoolAssistantContext } from "../../school-assistant/SchoolAssistantProvider";
 import { managementExamRoute } from "../management/managementPresentation";
 

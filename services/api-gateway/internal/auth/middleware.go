@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,20 +11,42 @@ import (
 )
 
 func AuthMiddleware(store Store, options ...HandlerOptions) func(http.Handler) http.Handler {
-	return authMiddleware(store, false, false, options...)
+	return authMiddleware(store, store.ResolveAccessScope, false, false, options...)
+}
+
+// ReviewTaskListAuthMiddleware 只供在 SQL 中校验本校或当前分派的复核与仲裁列表使用。
+// 对象边界及依赖完整考试、答卷或任务范围的路由须使用 AuthMiddleware。
+func ReviewTaskListAuthMiddleware(store Store, options ...HandlerOptions) func(http.Handler) http.Handler {
+	resolve := store.ResolveAccessScope
+	if scoped, ok := store.(interface {
+		ResolveReviewTaskListScope(context.Context, User) (AccessScope, error)
+	}); ok {
+		resolve = scoped.ResolveReviewTaskListScope
+	}
+	return authMiddleware(store, resolve, false, false, options...)
 }
 
 // AccountAuthMiddleware 只用于账户自身处理器，查询始终绑定已认证租户和用户。尚未分配任务的教师应能修改密码或撤销会话，而不因此获得业务访问权。
 func AccountAuthMiddleware(store Store, options ...HandlerOptions) func(http.Handler) http.Handler {
-	return authMiddleware(store, true, false, options...)
+	return authMiddleware(store, store.ResolveAccessScope, true, false, options...)
+}
+
+// AccountSessionListAuthMiddleware 只用于本人的设备会话列表。
+// 列表按已认证的租户和用户查询，学校和分派范围不会影响会话归属。
+func AccountSessionListAuthMiddleware(store Store, options ...HandlerOptions) func(http.Handler) http.Handler {
+	return authMiddleware(store, func(_ context.Context, user User) (AccessScope, error) {
+		return AccessScope{TenantID: user.TenantID, ActorID: user.ID}, nil
+	}, true, false, options...)
 }
 
 // ReauthenticationAuthMiddleware 仅允许锁定会话访问重新认证和退出的有限恢复入口。业务处理器始终使用常规中间件，在服务端拒绝锁定会话。
 func ReauthenticationAuthMiddleware(store Store, options ...HandlerOptions) func(http.Handler) http.Handler {
-	return authMiddleware(store, true, true, options...)
+	return authMiddleware(store, store.ResolveAccessScope, true, true, options...)
 }
 
-func authMiddleware(store Store, allowMissingDataScope bool, allowLocked bool, options ...HandlerOptions) func(http.Handler) http.Handler {
+type requestAccessScopeResolver func(context.Context, User) (AccessScope, error)
+
+func authMiddleware(store Store, resolve requestAccessScopeResolver, allowMissingDataScope bool, allowLocked bool, options ...HandlerOptions) func(http.Handler) http.Handler {
 	cookieName := DefaultSessionCookieName
 	if len(options) > 0 && strings.TrimSpace(options[0].CookieName) != "" {
 		cookieName = strings.TrimSpace(options[0].CookieName)
@@ -55,7 +78,7 @@ func authMiddleware(store Store, allowMissingDataScope bool, allowLocked bool, o
 				httpx.Error(w, r, http.StatusForbidden, "password_change_required", "请先修改初始密码")
 				return
 			}
-			scope, allowed := resolveRequestAccessScope(store, w, r, user, allowMissingDataScope)
+			scope, allowed := resolveRequestAccessScope(resolve, w, r, user, allowMissingDataScope)
 			if !allowed {
 				return
 			}
@@ -67,8 +90,8 @@ func authMiddleware(store Store, allowMissingDataScope bool, allowLocked bool, o
 	}
 }
 
-func resolveRequestAccessScope(store Store, w http.ResponseWriter, r *http.Request, user User, allowMissingDataScope bool) (AccessScope, bool) {
-	scope, err := store.ResolveAccessScope(r.Context(), user)
+func resolveRequestAccessScope(resolve requestAccessScopeResolver, w http.ResponseWriter, r *http.Request, user User, allowMissingDataScope bool) (AccessScope, bool) {
+	scope, err := resolve(r.Context(), user)
 	if err != nil {
 		if errors.Is(err, ErrAccessScopeMissing) || errors.Is(err, ErrAccessScopeInvalid) {
 			if !allowMissingDataScope {
@@ -103,12 +126,26 @@ func IsServiceUser(user User) bool {
 func RequireServiceUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := UserFromContext(r.Context())
-		if !ok || !IsServiceUser(user) {
+		if !ok || WorkerRole(user) == "" {
 			httpx.Error(w, r, http.StatusForbidden, "worker_identity_required", "authenticated worker identity is required")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// RequireWorkerRole 限制不从任务租约推导身份的专用入口，只接受一个已登记的职责。
+func RequireWorkerRole(role string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, ok := UserFromContext(r.Context())
+			if !ok || role == "" || WorkerRole(user) != role {
+				httpx.Error(w, r, http.StatusForbidden, "worker_identity_required", "authenticated worker role is required")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func sessionToken(r *http.Request, cookieName string) string {

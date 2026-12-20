@@ -1,5 +1,6 @@
-import { Alert, Button, Checkbox, ConfigProvider, Empty, Form, Input, Space, Table, Tag, Tooltip, type TableColumnsType } from "antd";
+import { Alert, Button, Checkbox, ConfigProvider, Empty, Form, Input, Select, Space, Table, Tag, Tooltip, type TableColumnsType } from "antd";
 import zhCN from "antd/locale/zh_CN";
+import { componentColorValues } from "@edugrade/design-tokens";
 import { motion } from "framer-motion";
 import { CloudUpload, HardDrive, ListChecks, LogIn, RefreshCw, ScrollText, ServerCog, Settings, ShieldAlert, Stethoscope, Wifi } from "lucide-react";
 import { getUserErrorMessage } from "./api/userError";
@@ -25,6 +26,7 @@ function App() {
     isLoggingOut, durableScopeKey, handleLogin, handleLogout,
     handleForgetStoredLogin, handleCheckSession, enableOfflineAccess, setEnableOfflineAccess,
     offlineAccess, offlineAccessMessage, offlineUnlocked, handleUnlockOffline,
+    rememberedAccounts = [], selectedAccount, selectRememberedAccount, handleSavedLogin,
     handleRenewOfflineAccess, editorAccountKey, capabilities, diagnostics,
     localCacheSecurity, serviceStatus, isCheckingServiceStatus, diagnosticError,
     setDiagnosticError, refreshCapabilities, saveServerForSession, handleHealthCheck,
@@ -41,17 +43,17 @@ function App() {
     <ConfigProvider
       locale={zhCN}
       theme={{
-          token: {
-            fontSize: readingSize === "large" ? 16 : 14,
-            fontSizeSM: readingSize === "large" ? 14 : 13,
-            controlHeight: readingSize === "large" ? 44 : 40,
-            controlHeightSM: 36,
-            lineHeight: 1.6,
-          colorPrimary: "#1677ff",
-          colorSuccess: "#52c41a",
-          colorWarning: "#faad14",
-          colorError: "#ff4d4f",
-          colorInfo: "#13c2c2",
+        token: {
+          fontSize: readingSize === "large" ? 16 : 14,
+          fontSizeSM: readingSize === "large" ? 14 : 13,
+          controlHeight: readingSize === "large" ? 44 : 40,
+          controlHeightSM: 36,
+          lineHeight: 1.6,
+          colorPrimary: componentColorValues.action,
+          colorSuccess: componentColorValues.successAccent,
+          colorWarning: componentColorValues.warning,
+          colorError: componentColorValues.danger,
+          colorInfo: componentColorValues.info,
           borderRadius: 6,
           fontFamily: 'Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
         }
@@ -153,6 +155,16 @@ function App() {
           {diagnosticError && <Alert className="section-alert" type="warning" message={diagnosticError} showIcon />}
           <h3>学校账号</h3>
           <Form layout="vertical">
+            {!user && rememberedAccounts.length > 0 && (
+              <Form.Item label="本机已保存的账号">
+                <Select aria-label="本机已保存的账号" allowClear placeholder="选择账号或手动填写"
+                  value={selectedAccount?.id} onChange={selectRememberedAccount} disabled={isLoggingIn || isLoggingOut}
+                  options={rememberedAccounts.map((account) => ({
+                    value: account.id,
+                    label: `${account.username}（${account.tenantCode}）· ${account.serverUrl}${account.scope ? "" : " · 旧版登录"}`
+                  }))} />
+              </Form.Item>
+            )}
             <Form.Item label="学校代码">
               <Input value={tenantCode} onChange={(event) => setTenantCode(event.target.value)} />
             </Form.Item>
@@ -160,13 +172,13 @@ function App() {
               <Input value={username} onChange={(event) => setUsername(event.target.value)} />
             </Form.Item>
             <Form.Item label="密码">
-              <Input.Password value={password} onChange={(event) => setPassword(event.target.value)} onPressEnter={() => void leaveThen(async () => { if (await handleLogin()) setWorkspace("tasks"); })} />
+              <Input.Password value={password} onChange={(event) => setPassword(event.target.value)} onPressEnter={() => void leaveThen(handleLogin)} />
             </Form.Item>
             <Form.Item>
               <Checkbox checked={rememberLogin} disabled={!credentialStoreReady} onChange={(event) => setRememberLogin(event.target.checked)}>
-                保存到 Windows 凭据库，下次自动登录
+                保存本账号的登录信息
               </Checkbox>
-              {credentialStoreReady && <p className="muted">勾选后，密码仅保存到当前 Windows 用户的系统凭据库。</p>}
+              {credentialStoreReady && <p className="muted">密码保存在当前 Windows 用户的系统凭据库。有多个已保存账号时，启动后请选择账号。</p>}
             </Form.Item>
             {hasDurableDesktopStore() && <Form.Item>
               <Checkbox checked={enableOfflineAccess} onChange={(event) => setEnableOfflineAccess(event.target.checked)}>允许本机离线解锁本账号草稿</Checkbox>
@@ -175,21 +187,26 @@ function App() {
                 : "在线登录后生效，仅当前 Windows 用户可用。有效期不超过本次登录，最长七天；退出登录或清除保存信息会撤销。"}</p>
             </Form.Item>}
             <Space wrap>
-              <Button type="primary" icon={<LogIn size={16} />} loading={isLoggingIn} onClick={() => void leaveThen(async () => { if (await handleLogin()) setWorkspace("tasks"); })}>
+              <Button type="primary" icon={<LogIn size={16} />} loading={isLoggingIn} onClick={() => void leaveThen(handleLogin)}>
                 登录
               </Button>
+              {!user && selectedAccount?.savedLogin && (
+                <Button disabled={!isOnline || isLoggingIn || isLoggingOut} onClick={() => void leaveThen(handleSavedLogin)}>
+                  使用已保存的登录信息
+                </Button>
+              )}
               <Button icon={<ShieldAlert size={16} />} disabled={!token} onClick={handleCheckSession}>
                 查看登录状态
               </Button>
               <Button disabled={!token && !durableScopeKey} loading={isLoggingOut} onClick={() => void leaveThen(handleLogout)}>
                 退出登录
               </Button>
-              <Button disabled={!credentialStoreReady} onClick={() => void leaveThen(handleForgetStoredLogin)}>
+              <Button disabled={!credentialStoreReady || (!user && !selectedAccount) || isLoggingIn || isLoggingOut} onClick={() => void leaveThen(handleForgetStoredLogin)}>
                 清除已保存登录
               </Button>
             </Space>
           </Form>
-          {offlineAccess && !token && <Button loading={isLoggingIn} onClick={() => void leaveThen(async () => { if (await handleUnlockOffline()) setWorkspace("offline"); })}>解锁 {offlineAccess.username}（{offlineAccess.tenantCode}）的本机草稿</Button>}
+          {offlineAccess && !user && <Button loading={isLoggingIn} disabled={isLoggingOut} onClick={() => void leaveThen(async () => { if (await handleUnlockOffline()) setWorkspace("offline"); })}>解锁 {offlineAccess.username}（{offlineAccess.tenantCode}）的本机草稿</Button>}
           {offlineAccessMessage && <Alert className="section-alert" type="info" message={offlineAccessMessage} showIcon />}
           {credentialStoreMessage && <Alert className="section-alert" type={credentialStoreReady ? "info" : "warning"} message={credentialStoreMessage} showIcon />}
           {authError && <Alert className="section-alert" type="error" message={authError} showIcon />}

@@ -8,7 +8,7 @@ import { MatchingWorkspace } from "./MatchingWorkspace";
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
 
-vi.mock("../../components/StatusTag", () => ({
+vi.mock("../../components/common/StatusTag", () => ({
   StatusTag: ({ tone, children }: { tone: string; children: ReactNode }) => <span data-tone={tone}>{children}</span>,
 }));
 vi.mock("antd", () => {

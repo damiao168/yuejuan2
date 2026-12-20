@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -37,7 +39,9 @@ func printDownloadFixture() StudentPrintPackage {
 }
 
 func TestStudentPrintDownloadServesStablePDFWithMatchingDigestAndAudit(t *testing.T) {
+	trackPrintDownloadTempFiles(t)
 	store := &printDownloadStore{packageValue: printDownloadFixture()}
+	store.packageValue.background = samplePrintBackground(t)
 	audit := &collectionAuditRecorder{}
 	handler := NewHandler(store, nil, nil, nil, audit)
 	mux := http.NewServeMux()
@@ -82,12 +86,19 @@ func TestStudentPrintDownloadRejectsUnavailableLedgerWithoutDownloadAudit(t *tes
 	}{
 		{"missing batch", ErrNotFound, false, http.StatusNotFound, "capture_not_found"},
 		{"observed or revoked sheet", ErrInvalidTransition, false, http.StatusConflict, "capture_invalid_transition"},
-		{"invalid page geometry", nil, true, http.StatusInternalServerError, "print_package_failed"},
+		{"invalid page after valid background page", nil, true, http.StatusInternalServerError, "print_package_failed"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			trackPrintDownloadTempFiles(t)
 			store := &printDownloadStore{packageValue: printDownloadFixture(), readError: scenario.err}
 			if scenario.broken {
-				store.packageValue.Sheets[0].Pages[0].TemplateWidth = 0
+				// 第一页已写入输出缓冲，后续页失败时整份 PDF 应丢弃。
+				store.packageValue.background = samplePrintBackground(t)
+				invalidPage := store.packageValue.Sheets[0].Pages[0]
+				invalidPage.TemplateWidth = 0
+				store.packageValue.Sheets = append(store.packageValue.Sheets, PrintPackageSheet{
+					StudentID: "second-student", SheetSerial: "second-sheet", Ordinal: 2, Pages: []PrintPackagePage{invalidPage},
+				})
 			}
 			audit := &collectionAuditRecorder{}
 			mux := http.NewServeMux()
@@ -99,4 +110,38 @@ func TestStudentPrintDownloadRejectsUnavailableLedgerWithoutDownloadAudit(t *tes
 			}
 		})
 	}
+}
+
+func TestStudentPrintDownloadRejectsUnavailableTempDirectoryWithoutAudit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	store := &printDownloadStore{packageValue: printDownloadFixture()}
+	store.packageValue.background = samplePrintBackground(t)
+	audit := &collectionAuditRecorder{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/answer-sheet-print-batches/{id}/package.pdf", NewHandler(store, nil, nil, nil, audit).DownloadStudentPrintPackage)
+	response := captureWorkflowRequest(t, mux, "GET", "/api/v1/answer-sheet-print-batches/batch/package.pdf", "", nil, nil)
+	requireCaptureWorkflowError(t, response, http.StatusInternalServerError, "print_package_failed")
+	if response.Header().Get("ETag") != "" || len(audit.events) != 0 {
+		t.Fatalf("storage failure exposed an artifact or recorded successful delivery: headers=%v audit=%+v", response.Header(), audit.events)
+	}
+}
+
+func trackPrintDownloadTempFiles(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	t.Cleanup(func() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("temporary print files remain after the request: %v", entries)
+		}
+	})
 }

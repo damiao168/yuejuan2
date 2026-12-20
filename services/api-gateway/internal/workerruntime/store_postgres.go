@@ -5,14 +5,46 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
-	db *sql.DB
+	db                  *sql.DB
+	maintenanceDB       *sql.DB
+	maintenanceRequired bool
 }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
+}
+
+// WithMaintenancePool 接入已存在的维护池。只有明确的跨租户操作使用这个池。
+func (s *PostgresStore) WithMaintenancePool(pool *sql.DB) *PostgresStore {
+	s.maintenanceDB = pool
+	s.maintenanceRequired = true
+	return s
+}
+
+func (s *PostgresStore) crossTenantDB(ctx context.Context) (*sql.DB, context.Context, error) {
+	if s.maintenanceDB == nil {
+		if s.maintenanceRequired {
+			return nil, ctx, errors.New("worker runtime maintenance pool is unavailable")
+		}
+		// 独立后台调用方已绑定维护上下文。隔离测试的原生 PostgreSQL 连接沿用调用方身份。
+		return s.db, ctx, nil
+	}
+	// 已认证的非空租户优先于维护标记。仅为这次查询清除它，调用方的上下文不变。
+	return s.maintenanceDB, db.WithTenantMaintenance(db.WithTenant(ctx, "")), nil
+}
+
+func (s *PostgresStore) leaseAuthorizationDB(ctx context.Context) (*sql.DB, context.Context, error) {
+	if user, ok := auth.UserFromContext(ctx); ok && auth.IsPlatformWorker(user) {
+		return s.crossTenantDB(ctx)
+	}
+	return s.db, ctx, nil
 }
 
 type taskQueryRower interface {
@@ -30,6 +62,9 @@ started_at, completed_at, cancelled_at, COALESCE(duration_ms, 0),
 COALESCE(error_code, ''), error_detail, COALESCE(created_by::text, ''), created_at, updated_at, revision`
 
 func (s *PostgresStore) CreateTask(ctx context.Context, tenantID string, actorID string, input CreateTaskInput) (Task, error) {
+	if reservedRubricDraft(input.TaskType, input.QueueName, input.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	return createTask(ctx, s.db, tenantID, actorID, input)
 }
 
@@ -46,7 +81,14 @@ func createTask(ctx context.Context, queryer taskQueryRower, tenantID string, ac
 	if tenantID == "" || validateCreateInput(input) != nil {
 		return Task{}, ErrInvalidInput
 	}
-	payload, _ := json.Marshal(input.Payload)
+	payload, err := json.Marshal(input.Payload)
+	if err != nil {
+		return Task{}, ErrInvalidInput
+	}
+	// 普通创建可直接提交 INSERT。先按读取契约验证，避免落库后才发现任务无法回读。
+	if _, err := decodeTaskObject(payload); err != nil {
+		return Task{}, ErrInvalidInput
+	}
 	row := queryer.QueryRowContext(ctx, `
 INSERT INTO agent_worker_task (
   tenant_id, task_type, queue_name, source_type, source_id, priority, payload,
@@ -66,10 +108,13 @@ RETURNING `+taskColumns,
 // CreateSucceededTaskInTx 预置可信的已完成任务，不虚构 worker 租约。
 // 它比 Complete 更严格：只有从未尝试的 queued 任务可提升状态，相同的 succeeded 任务则幂等返回。
 func CreateSucceededTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, actorID string, create CreateTaskInput, complete CompleteInput) (Task, error) {
+	if reservedRubricDraft(create.TaskType, create.QueueName, create.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	if tx == nil || complete.ResultSchemaVersion == "" || complete.DurationMS < 0 {
 		return Task{}, ErrInvalidInput
 	}
-	hash, err := ResultPayloadHash(complete.ResultSchemaVersion, complete.Result)
+	result, hash, err := encodeTaskResult(complete.ResultSchemaVersion, complete.Result)
 	if err != nil {
 		return Task{}, ErrInvalidInput
 	}
@@ -85,10 +130,6 @@ func CreateSucceededTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, a
 	}
 	if task.Status != StatusQueued || task.AttemptCount != 0 {
 		return Task{}, ErrInvalidTransition
-	}
-	result, err := json.Marshal(complete.Result)
-	if err != nil {
-		return Task{}, ErrInvalidInput
 	}
 	row := tx.QueryRowContext(ctx, `
 UPDATE agent_worker_task
@@ -119,6 +160,9 @@ func RequeueTaskInTx(ctx context.Context, tx *sql.Tx, tenantID, taskID string) (
 	if err != nil {
 		return Task{}, err
 	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	if task.Status != StatusDeadLetter && task.Status != StatusFailed {
 		return Task{}, ErrInvalidTransition
 	}
@@ -143,7 +187,10 @@ func (s *PostgresStore) Get(ctx context.Context, tenantID string, taskID string)
 		return Task{}, err
 	}
 	task.Attempts, err = s.listAttempts(ctx, tenantID, taskID)
-	return task, err
+	if err != nil {
+		return Task{}, err
+	}
+	return task, nil
 }
 
 func (s *PostgresStore) GetBySource(ctx context.Context, tenantID string, sourceType string, sourceID string) (Task, error) {
@@ -183,7 +230,9 @@ WHERE tenant_id = $1 AND task_id = $2::uuid ORDER BY attempt_no
 			value := completed.Time.UTC()
 			item.CompletedAt = &value
 		}
-		_ = json.Unmarshal(detail, &item.ErrorDetail)
+		if err := json.Unmarshal(detail, &item.ErrorDetail); err != nil {
+			return nil, fmt.Errorf("decode worker attempt error_detail: %w", err)
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -230,21 +279,22 @@ func scanTask(row rowScanner) (Task, error) {
 		value := cancelled.Time.UTC()
 		task.CancelledAt = &value
 	}
-	_ = json.Unmarshal(payload, &task.Payload)
-	_ = json.Unmarshal(result, &task.Result)
-	_ = json.Unmarshal(progress, &task.Progress)
-	_ = json.Unmarshal(errorDetail, &task.ErrorDetail)
-	if task.Payload == nil {
-		task.Payload = map[string]any{}
-	}
-	if task.Result == nil {
-		task.Result = map[string]any{}
-	}
-	if task.Progress == nil {
-		task.Progress = map[string]any{}
-	}
-	if task.ErrorDetail == nil {
-		task.ErrorDetail = map[string]any{}
+	// 历史 JSON null 继续表示空对象；类型错误的字段不能作为空任务数据交给 Worker。
+	for _, field := range []struct {
+		name   string
+		raw    []byte
+		target *map[string]any
+	}{
+		{"payload", payload, &task.Payload},
+		{"result", result, &task.Result},
+		{"progress", progress, &task.Progress},
+		{"error_detail", errorDetail, &task.ErrorDetail},
+	} {
+		object, err := decodeTaskObject(field.raw)
+		if err != nil {
+			return Task{}, fmt.Errorf("decode worker task %s: %w", field.name, err)
+		}
+		*field.target = object
 	}
 	return task, nil
 }

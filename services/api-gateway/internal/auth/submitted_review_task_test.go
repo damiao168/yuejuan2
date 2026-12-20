@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,18 @@ type submittedTaskBoundaryStore struct {
 func (s *submittedTaskBoundaryStore) CanReadSubmittedReviewTask(_ context.Context, tenantID, taskID, reviewerID string) (bool, error) {
 	s.calls++
 	return s.allowed && tenantID == "tenant-1" && taskID == "history-1" && reviewerID == "grader-1", s.err
+}
+
+func (s *submittedTaskBoundaryStore) SubmittedReviewGradeID(ctx context.Context, tenantID, taskID, reviewerID string) (string, error) {
+	allowed, err := s.CanReadSubmittedReviewTask(ctx, tenantID, taskID, reviewerID)
+	if allowed {
+		return "grade-1", err
+	}
+	return "", err
+}
+
+func (s *submittedTaskBoundaryStore) SubmittedArbitrationGradeID(ctx context.Context, tenantID, taskID, actorID string) (string, error) {
+	return s.SubmittedReviewGradeID(ctx, tenantID, taskID, actorID)
 }
 
 func TestSubmittedReviewTaskReadBoundaryDoesNotExpandWriteOrSiblingAccess(t *testing.T) {
@@ -46,7 +59,8 @@ func TestSubmittedReviewTaskReadBoundaryDoesNotExpandWriteOrSiblingAccess(t *tes
 			store := &submittedTaskBoundaryStore{MemoryStore: NewMemoryStore(), allowed: tc.proof, err: tc.lookupError}
 			store.AddResourceBoundary("review_task", "history-1", ResourceBoundary{TenantID: tc.tenant, AssignedTo: tc.owner})
 			mux := http.NewServeMux()
-			mux.Handle(tc.method+" /review-tasks/{id}/{action}", RequireRequestResourceBoundary(store)(RequirePermission("review:work")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))))
+			pattern := strings.Replace(tc.path, "/history-1/", "/{id}/", 1)
+			mux.Handle(tc.method+" "+pattern, RequireRequestResourceBoundary(store)(RequirePermission("review:work")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))))
 			user := User{ID: "grader-1", TenantID: "tenant-1"}
 			if tc.permitted {
 				user.Permissions = []string{"review:work"}
@@ -66,14 +80,78 @@ func TestSubmittedReviewTaskReadBoundaryDoesNotExpandWriteOrSiblingAccess(t *tes
 
 func TestSubmittedReviewTaskProofIsBoundToCurrentOwnerAndFormalGrade(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
+		var rows [][]driver.Value
+		if allowed {
+			rows = [][]driver.Value{{"grade-1"}}
+		}
 		store, script := openAuthBatch49Store(t, []authBatch49Step{{
-			kind: "query", fragment: "AND t.status IN ('submitted','completed') AND t.deleted_at IS NULL\n    AND g.reviewer_id=$3::uuid AND g.deleted_at IS NULL",
-			args: []any{"tenant-1", "task-1", "reviewer-1"}, columns: 1, rows: [][]driver.Value{{allowed}},
+			kind: "query", fragment: "AND t.status IN ('submitted','completed') AND t.deleted_at IS NULL\n  AND g.reviewer_id=$3::uuid AND g.deleted_at IS NULL",
+			args: []any{"tenant-1", "task-1", "reviewer-1"}, columns: 1, rows: rows,
 		}})
 		got, err := store.CanReadSubmittedReviewTask(t.Context(), "tenant-1", "task-1", "reviewer-1")
 		if err != nil || got != allowed {
 			t.Fatalf("proof=%v err=%v want=%v", got, err, allowed)
 		}
 		assertAuthBatch49Script(t, script, "")
+	}
+}
+
+func TestTenantWideReviewSubmitChecksTaskStateAndFormalGrade(t *testing.T) {
+	for _, tc := range []struct {
+		status, receiptGrade string
+		hasGrade             bool
+		wantStatus, calls    int
+	}{
+		{"assigned", "", false, 200, 0},
+		{"completed", "grade-1", true, 200, 1},
+		{"submitted", "", false, 403, 1},
+		{"cancelled", "", false, 403, 0},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			store := &submittedTaskBoundaryStore{MemoryStore: NewMemoryStore(), allowed: tc.hasGrade}
+			user := User{ID: "grader-1", TenantID: "tenant-1", Permissions: []string{"review:manage"}}
+			store.AddResourceBoundary("review_task", "history-1", ResourceBoundary{TenantID: user.TenantID, AssignedTo: user.ID, TaskStatus: tc.status})
+			scope := AccessScope{TenantID: user.TenantID, ActorID: user.ID, TenantWide: true}
+			mux := http.NewServeMux()
+			mux.Handle("POST /review-tasks/{id}/submit", RequireReviewSubmissionBoundary(store)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, gradeID, ok := TaskSubmissionBoundaryFromContext(r.Context(), user, "history-1"); !ok || gradeID != tc.receiptGrade {
+					t.Fatalf("receipt grade = %q, scoped = %v", gradeID, ok)
+				}
+				w.WriteHeader(http.StatusOK)
+			})))
+			request := httptest.NewRequest(http.MethodPost, "/review-tasks/history-1/submit", nil)
+			request = request.WithContext(WithAccessScope(WithUser(request.Context(), user), scope))
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if response.Code != tc.wantStatus || store.calls != tc.calls {
+				t.Fatalf("status=%d calls=%d, want %d/%d", response.Code, store.calls, tc.wantStatus, tc.calls)
+			}
+		})
+	}
+}
+
+func TestTenantWideArbitrationSubmitRequiresActiveTaskOrCurrentFinalGrade(t *testing.T) {
+	for _, tc := range []struct {
+		status, owner, gradeID string
+		proof, allowed         bool
+		wantLookups            int
+	}{
+		{"assigned", "grader-1", "", false, true, 0},
+		{"assigned", "grader-2", "", true, false, 0},
+		{"submitted", "grader-1", "grade-1", true, true, 1},
+		{"submitted", "grader-1", "", false, false, 1},
+		{"pending", "grader-1", "", true, false, 0},
+		{"cancelled", "grader-1", "", true, false, 0},
+		{"completed", "grader-1", "", true, false, 0},
+	} {
+		t.Run(tc.status+"/"+tc.owner+"/"+tc.gradeID, func(t *testing.T) {
+			store := &submittedTaskBoundaryStore{MemoryStore: NewMemoryStore(), allowed: tc.proof}
+			scope := AccessScope{TenantID: "tenant-1", ActorID: "grader-1", TenantWide: true}
+			boundary := ResourceBoundary{TenantID: scope.TenantID, AssignedTo: tc.owner, ResourceType: "arbitration_task", ResourceID: "history-1", TaskStatus: tc.status}
+			submission, allowed, err := authorizeTaskSubmission(store, httptest.NewRequest(http.MethodPost, "/arbitration-tasks/history-1/submit", nil), scope, boundary, true)
+			if err != nil || allowed != tc.allowed || submission.gradeID != tc.gradeID || store.calls != tc.wantLookups {
+				t.Fatalf("allowed=%v grade=%s lookups=%d err=%v", allowed, submission.gradeID, store.calls, err)
+			}
+		})
 	}
 }

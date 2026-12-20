@@ -79,6 +79,10 @@ func (h *Handler) SuggestQuestionMathRubricDraft(w http.ResponseWriter, r *http.
 	}
 	result, err := suggestQuestionMathRubricDraft(r.Context(), h.questions, h.documentImport, user.TenantID, item.ID, r.PathValue("questionId"), input)
 	if err != nil {
+		if errors.Is(err, ErrRubricDraftModelRequired) {
+			httpx.Error(w, r, http.StatusServiceUnavailable, "rubric_draft_model_required", "请配置试卷解析模型后再生成分值建议")
+			return
+		}
 		if errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrRubricLocked) {
 			writeStoreError(w, r, err)
 			return

@@ -138,6 +138,7 @@ func TestQualityManagementRoutesDoNotExposeGoldOrSeedEvidenceToGraders(t *testin
 	for _, path := range []string{
 		"/api/v1/gold-papers",
 		"/api/v1/exams/exam-1/questions/question-1/answer-groups",
+		"/api/v1/exams/exam-1/questions/question-1/answer-groups/summary",
 		"/api/v1/exams/exam-1/questions/question-1/answer-group-metrics",
 		"/api/v1/seed-observations",
 		"/api/v1/grading-quality-incidents",

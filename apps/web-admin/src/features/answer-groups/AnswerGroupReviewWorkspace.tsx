@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Alert, Button, Select, Space, Tag } from "antd";
 import type { AnswerGroup, AnswerGroupMemberContext } from "../../api/answerGroups";
-import { TaskScoringReference } from "../../components/TaskScoringReference";
+import { TaskScoringReference } from "../shared/TaskScoringReference";
 import { AnswerGroupSampleEvidence } from "./AnswerGroupSampleEvidence";
 import { AnswerGroupManualHandoff } from "./AnswerGroupManualHandoff";
 import { sampleRoleLabels } from "./answerGroupingPresentation";

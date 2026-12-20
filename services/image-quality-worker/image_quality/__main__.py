@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-import time
+
+from edugrade_worker_runtime import WorkerLoopRunner, configure_json_logging
+from edugrade_worker_runtime.gateway import SessionRefreshError
 
 from image_quality.api import APIError, AuthenticationError, EduGradeImageQualityClient
 from image_quality.config import load_api_config, load_engine_config
@@ -9,10 +11,10 @@ from image_quality.runner import ImageQualityRunner
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    log = logging.getLogger("edugrade.image_quality_worker")
     api_config = load_api_config()
     engine_config = load_engine_config()
+    configure_json_logging(engine_config.worker_instance_id)
+    log = logging.getLogger("edugrade.image_quality_worker")
     client = EduGradeImageQualityClient(
         base_url=api_config.base_url,
         tenant_code=api_config.tenant_code,
@@ -20,24 +22,31 @@ def main() -> None:
         password=api_config.password,
     )
     runner = ImageQualityRunner(client, engine_config)
-    while True:
-        try:
-            if client.token is None:
+
+    with WorkerLoopRunner.handling_signals(engine_config.poll_interval) as loop:
+        authenticated = False
+
+        def before_claim() -> None:
+            nonlocal authenticated
+            if not authenticated:
+                # 首次登录在认领前完成。任务开始后，所有重登交给客户端的会话锁。
                 client.login()
+                authenticated = True
                 log.info("worker authenticated")
-            processed = runner.run_once()
-            if processed == 0:
-                time.sleep(engine_config.poll_interval)
-        except AuthenticationError:
-            client.token = None
-            log.warning("worker authentication expired; login will be retried")
-            time.sleep(engine_config.poll_interval)
-        except APIError as exc:
-            log.warning("worker API request failed; polling will continue", extra={"error_type": type(exc).__name__})
-            time.sleep(engine_config.poll_interval)
-        except Exception:
-            log.exception("unexpected image-quality worker error; polling will continue")
-            time.sleep(engine_config.poll_interval)
+
+        def on_error(exc: Exception) -> float | None:
+            if isinstance(exc, AuthenticationError):
+                if not authenticated or (isinstance(exc.__cause__, SessionRefreshError) and client.token is None):
+                    log.warning("worker authentication expired; login will be retried")
+                else:
+                    log.warning("worker request authentication failed; polling will continue")
+            elif isinstance(exc, APIError):
+                log.warning("worker API request failed; polling will continue", extra={"error_type": type(exc).__name__})
+            else:
+                log.exception("unexpected image-quality worker error; polling will continue")
+            return getattr(exc, "retry_after", None)
+
+        runner.run(loop, before_claim=before_claim, on_error=on_error)
 
 
 if __name__ == "__main__":

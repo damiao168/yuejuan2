@@ -60,6 +60,9 @@ func (s *MemoryStore) RunAtomic(fn func(*MemoryTx) error) (err error) {
 }
 
 func (s *MemoryStore) CreateTask(_ context.Context, tenantID string, actorID string, input CreateTaskInput) (Task, error) {
+	if reservedRubricDraft(input.TaskType, input.QueueName, input.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.createTaskLocked(tenantID, actorID, input)
@@ -74,6 +77,10 @@ func (s *MemoryStore) createTaskLocked(tenantID string, actorID string, input Cr
 	if tenantID == "" || validateCreateInput(input) != nil {
 		return Task{}, ErrInvalidInput
 	}
+	payload, err := prepareMemoryObject(input.Payload)
+	if err != nil {
+		return Task{}, err
+	}
 	key := tenantID + "|" + input.TaskType + "|" + input.IdempotencyKey
 	if id := s.idempotent[key]; id != "" {
 		return cloneTask(s.tasks[id]), nil
@@ -82,7 +89,7 @@ func (s *MemoryStore) createTaskLocked(tenantID string, actorID string, input Cr
 	task := Task{
 		ID: s.id("worker-task"), TenantID: tenantID, TaskType: input.TaskType, QueueName: input.QueueName,
 		SourceType: input.SourceType, SourceID: input.SourceID, Status: StatusQueued, Priority: input.Priority,
-		Payload: cloneMap(input.Payload), PayloadSchemaVersion: input.PayloadSchemaVersion, Result: map[string]any{},
+		Payload: payload, PayloadSchemaVersion: input.PayloadSchemaVersion, Result: map[string]any{},
 		IdempotencyKey: input.IdempotencyKey, DedupeKey: input.DedupeKey, MaxAttempts: input.MaxAttempts,
 		RetryBackoffSeconds: input.RetryBackoffSeconds, ErrorDetail: map[string]any{}, CreatedBy: actorID,
 		Revision: 1, CreatedAt: now, UpdatedAt: now, Attempts: []Attempt{},
@@ -108,14 +115,20 @@ func (tx *MemoryTx) CreateSucceededTask(_ context.Context, tenantID string, acto
 }
 
 func (s *MemoryStore) createSucceededTaskLocked(tenantID string, actorID string, create CreateTaskInput, complete CompleteInput) (Task, error) {
+	if reservedRubricDraft(create.TaskType, create.QueueName, create.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	if complete.ResultSchemaVersion == "" || complete.DurationMS < 0 {
 		return Task{}, ErrInvalidInput
+	}
+	result, hash, err := prepareMemoryResult(complete)
+	if err != nil {
+		return Task{}, err
 	}
 	task, err := s.createTaskLocked(tenantID, actorID, create)
 	if err != nil {
 		return Task{}, err
 	}
-	hash := payloadHash(complete.ResultSchemaVersion, complete.Result)
 	if task.Status == StatusSucceeded {
 		if task.ResultPayloadHash != hash {
 			return Task{}, ErrConflict
@@ -127,7 +140,7 @@ func (s *MemoryStore) createSucceededTaskLocked(tenantID string, actorID string,
 	}
 	now := time.Now().UTC()
 	task.Status = StatusSucceeded
-	task.Result = cloneMap(complete.Result)
+	task.Result = result
 	task.ResultSchemaVersion = complete.ResultSchemaVersion
 	task.ResultPayloadHash = hash
 	task.DurationMS = complete.DurationMS
@@ -156,6 +169,9 @@ func (s *MemoryStore) requeueLocked(tenantID, taskID string) (Task, error) {
 	if !ok || task.TenantID != tenantID {
 		return Task{}, ErrNotFound
 	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	if task.Status != StatusDeadLetter && task.Status != StatusFailed {
 		return Task{}, ErrInvalidTransition
 	}
@@ -179,11 +195,15 @@ func (s *MemoryStore) Get(_ context.Context, tenantID string, taskID string) (Ta
 	return s.getLocked(tenantID, taskID)
 }
 
-func (s *MemoryStore) AuthorizeLease(_ context.Context, taskID string, leaseToken string, workerService string, workerInstanceID string, now time.Time) (Task, error) {
+func (s *MemoryStore) AuthorizeLease(_ context.Context, taskID string, leaseToken string, workerService string, workerInstanceID string) (Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.authorizeLeaseAt(taskID, leaseToken, workerService, workerInstanceID, time.Now().UTC())
+}
+
+func (s *MemoryStore) authorizeLeaseAt(taskID, leaseToken, workerService, workerInstanceID string, now time.Time) (Task, error) {
 	task, ok := s.tasks[taskID]
-	if !ok || task.LeaseToken == "" || task.LeaseToken != leaseToken ||
+	if !ok || reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) || task.LeaseToken == "" || task.LeaseToken != leaseToken ||
 		task.WorkerService != workerService || task.WorkerInstanceID != workerInstanceID ||
 		(task.Status != StatusLeased && task.Status != StatusRunning) ||
 		task.LeaseExpiresAt == nil || !task.LeaseExpiresAt.After(now) {
@@ -201,6 +221,9 @@ func (tx *MemoryTx) LockTaskForCompletion(_ context.Context, tenantID, taskID, l
 	task, err := tx.store.getLocked(tenantID, taskID)
 	if err != nil {
 		return Task{}, err
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
 	}
 	if task.Status == StatusSucceeded {
 		if leaseToken == "" || task.LeaseToken != leaseToken {
@@ -339,10 +362,26 @@ func cloneMap(input map[string]any) map[string]any {
 	if len(input) == 0 {
 		return map[string]any{}
 	}
-	raw, _ := json.Marshal(input)
+	raw, err := json.Marshal(input)
+	if err != nil {
+		// 复制仅用于已经验证的数据，遇到损坏快照时沿用空对象回退。
+		return map[string]any{}
+	}
 	var output map[string]any
 	if json.Unmarshal(raw, &output) != nil {
 		return map[string]any{}
 	}
 	return output
+}
+
+func prepareMemoryObject(input map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil, ErrInvalidInput
+	}
+	object, err := decodeTaskObject(raw)
+	if err != nil {
+		return nil, ErrInvalidInput
+	}
+	return object, nil
 }

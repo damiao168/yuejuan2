@@ -48,11 +48,11 @@ func (s *PublishedQuestionAppealPostgresStore) RestartPublishedQuestionAppealRev
 	if err != nil {
 		return PublishedQuestionAppeal{}, mapRestartLockError(err)
 	}
+	defer rows.Close()
 	itemCount := 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return PublishedQuestionAppeal{}, err
 		}
 		itemCount++

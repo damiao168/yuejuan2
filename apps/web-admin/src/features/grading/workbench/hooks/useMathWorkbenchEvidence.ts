@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, getUserErrorMessage } from "../../../../api/client";
 import { getMathRubricScore, getMathUnderstanding, type MathCorrectionResponse, type MathRubricScoreResponse, type MathUnderstandingResponse } from "../../../../api/mathUnderstanding";
-import { isFormulaEvidenceSubject } from "../mathEvidenceSubjects";
+import { isFormulaEvidenceSubject } from "../../../shared/mathEvidenceSubjects";
 import { mathScoreMatchesUnderstanding, type MathWorkbenchEvidence } from "../mathWorkbenchEvidence";
 
 function applyMathRubricScore(next: MathWorkbenchEvidence, score: MathRubricScoreResponse, understanding: MathUnderstandingResponse): void {

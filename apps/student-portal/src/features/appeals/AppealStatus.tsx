@@ -6,7 +6,7 @@ import { friendlyError, sessionExpired } from "../../errors";
 import { formatDateTime, formatScore } from "../../formatting";
 import { appealReasonLabels } from "./appealPresentation";
 
-function closedAppealWindowText(state: StudentResult["appeal_window"]["state"], opensAt: string | undefined, closesAt: string | undefined) {
+function closedAppealWindowText({ state, opens_at: opensAt, closes_at: closesAt }: StudentResult["appeal_window"]) {
   // 状态以服务端为准；只格式化当前分支用到的日期，未开放时不读取无关日期。
   if (state === "upcoming") {
     const start = opensAt ? formatDateTime(opensAt) : "学校指定时间";
@@ -27,7 +27,7 @@ export function AppealWindow({ result, onStart }: Readonly<{ result: StudentResu
     if (!result.questions?.length) return <section className="appeal-notice"><div><h2>成绩复核</h2><p>学校已开启复核窗口，但当前未公开可申请的逐题成绩。请联系学校考试负责人公开逐题得分后，再选择题目申请复核。</p></div></section>;
     return <section className="appeal-notice open"><div><h2>成绩复核</h2><p>本次成绩的复核窗口已开启{windowState.closes_at ? `，截止至 ${formatDateTime(windowState.closes_at)}` : ""}。请在需要复核的题目下提交申请。</p>{onStart ? <button type="button" className="primary-action" disabled={submitting} onClick={onStart}>申请成绩复核</button> : null}</div><span>对应第 {result.release_version} 版成绩</span></section>;
   }
-  return <section className="appeal-notice"><div><h2>成绩复核</h2><p>{closedAppealWindowText(windowState.state, windowState.opens_at, windowState.closes_at)}</p></div></section>;
+  return <section className="appeal-notice"><div><h2>成绩复核</h2><p>{closedAppealWindowText(windowState)}</p></div></section>;
 }
 
 function appealDecisionText(appeal: StudentQuestionAppeal) {

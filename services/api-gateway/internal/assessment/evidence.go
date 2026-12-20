@@ -1,6 +1,11 @@
 package assessment
 
-import "time"
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+)
 
 type BoundingBox struct {
 	X      float64 `json:"x"`
@@ -42,12 +47,31 @@ func ValidateScoringEvidence(input CreateScoringEvidenceInput) error {
 		input.SourceArtifactID == "" || !input.EvidenceType.Valid() {
 		return ErrInvalidInput
 	}
-	if input.Quality != nil && (*input.Quality < 0 || *input.Quality > 1) {
+	if input.Quality != nil && !(*input.Quality >= 0 && *input.Quality <= 1) {
 		return ErrInvalidInput
 	}
-	if input.BoundingBox != nil && (input.BoundingBox.X < 0 || input.BoundingBox.Y < 0 ||
-		input.BoundingBox.Width <= 0 || input.BoundingBox.Height <= 0) {
+	// Go 调用方可传入非有限坐标。必须在写入前拒绝，数据库允许省略坐标。
+	if box := input.BoundingBox; box != nil &&
+		(!finiteEvidenceNumber(box.X) || !finiteEvidenceNumber(box.Y) || !finiteEvidenceNumber(box.Width) || !finiteEvidenceNumber(box.Height) ||
+			box.X < 0 || box.Y < 0 || box.Width <= 0 || box.Height <= 0) {
 		return ErrInvalidInput
 	}
 	return nil
+}
+
+func finiteEvidenceNumber(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+func prepareScoringEvidencePayload(value map[string]any) ([]byte, map[string]any, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: encode scoring evidence payload: %w", ErrInvalidInput, err)
+	}
+	// JSON 可包含超出 float64 范围的数字。写入前按读取时的规则解码，避免落库后才发现无法回读。
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, nil, fmt.Errorf("%w: decode scoring evidence payload: %w", ErrInvalidInput, err)
+	}
+	return raw, payload, nil
 }

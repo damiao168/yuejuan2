@@ -1,32 +1,21 @@
-import type { AiGrade, HumanGrade, ReviewTask, RubricSelection } from "../types";
+import { EduGradeApi, type operations, type ReviewCommandSubmitGradeInput } from "@edugrade/sdk";
+import type { AiGrade, ReviewTask, RubricSelection } from "../types";
 import type { DesktopApiClient } from "./client";
-import type { BusinessCommandReceipt, ReviewTaskContext } from "@edugrade/sdk";
 
-export interface ReviewTaskFilter {
-  status?: string;
-  assigned_to?: string;
-}
+export type ReviewTaskFilter = Pick<NonNullable<operations["listReviewTasks"]["args"]["query"]>, "status" | "assigned_to">;
 
-export async function listReviewTasks(client: DesktopApiClient, filter: ReviewTaskFilter = {}) {
-  const params = new URLSearchParams();
-  if (filter.status) {
-    params.set("status", filter.status);
-  }
-  if (filter.assigned_to) {
-    params.set("assigned_to", filter.assigned_to);
-  }
-  const query = params.toString();
-  const querySuffix = query ? `?${query}` : "";
-  return client.request<{ tasks: ReviewTask[] }>(`/api/v1/review-tasks${querySuffix}`);
+export async function listReviewTasks(client: DesktopApiClient, filter: ReviewTaskFilter = {}): Promise<{ tasks: ReviewTask[] }> {
+  const { status, assigned_to } = filter;
+  return new EduGradeApi(client).listReviewTasks({ query: { status, assigned_to } });
 }
 
 export async function getReviewTask(client: DesktopApiClient, id: string) {
-  return client.request<{ task: ReviewTask }>(`/api/v1/review-tasks/${encodeURIComponent(id)}`);
+  return new EduGradeApi(client).getReviewTask({ path: { id } });
 }
 
 // 离线包和同步预检都读取任务绑定的冻结题目及细则，不回查可继续编辑的考试题库。
 export async function getReviewTaskContext(client: DesktopApiClient, id: string) {
-  return client.request<{ context: ReviewTaskContext }>(`/api/v1/review-tasks/${encodeURIComponent(id)}/context`);
+  return new EduGradeApi(client).getReviewTaskContext({ path: { taskId: id } });
 }
 
 /**
@@ -44,29 +33,24 @@ export async function downloadReviewTaskImage(client: DesktopApiClient, imagePat
 }
 
 /** AI 评分仅作为当前阅卷任务的辅助证据，不能替代教师填写最终分。 */
-export async function listAiGrades(client: DesktopApiClient, segmentId: string) {
-  return client.request<{ grades: AiGrade[] }>(`/api/v1/answer-segments/${encodeURIComponent(segmentId)}/ai-grades`);
+export async function listAiGrades(client: DesktopApiClient, segmentId: string): Promise<{ grades: AiGrade[] }> {
+  return new EduGradeApi(client).listSegmentAIGrades({ path: { id: segmentId } });
 }
 
-export interface SubmitHumanGradePayload {
-  // 必须使用下载任务包时的版本；服务端据此阻止旧草稿覆盖后续评分。
-  expected_revision: number;
-  score: number;
-  rubric_selections: RubricSelection[];
-  comments: string;
-  private_note: string;
-  student_feedback: string;
-  reason: string;
-}
+// 必须使用下载任务包时的版本，服务端据此阻止旧草稿覆盖后续评分。离线端始终保留采分点数组。
+export type SubmitHumanGradePayload = Pick<ReviewCommandSubmitGradeInput,
+  "expected_revision" | "score" | "comments" | "private_note" | "student_feedback" | "reason"
+> & { rubric_selections: RubricSelection[] };
 
 export async function submitHumanGrade(client: DesktopApiClient, taskId: string, payload: SubmitHumanGradePayload, commandId?: string) {
-  return client.request<{ task: ReviewTask; human_grade: HumanGrade }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/submit`, {
-    method: "POST",
-    ...(commandId ? { headers: { "Idempotency-Key": commandId } } : {}),
-    body: JSON.stringify(payload)
+  // 离线重试沿用已持久化的命令键；缺省键只用于本次请求。
+  return new EduGradeApi(client).submitHumanGrade({
+    path: { id: taskId },
+    headers: { "Idempotency-Key": commandId || crypto.randomUUID() },
+    body: payload,
   });
 }
 
-export function getReviewCommand(client: DesktopApiClient, commandId: string) {
-  return client.request<BusinessCommandReceipt>(`/api/v1/review-commands/${encodeURIComponent(commandId)}`);
+export async function getReviewCommand(client: DesktopApiClient, commandId: string) {
+  return new EduGradeApi(client).recoverReviewCommand({ path: { commandId } });
 }

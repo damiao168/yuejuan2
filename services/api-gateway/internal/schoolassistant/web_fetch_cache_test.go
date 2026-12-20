@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,7 +141,7 @@ func TestPublicPageCacheChecksURLBeforeLookupAndKeepsRedirectProvenance(t *testi
 	}
 	for _, unsafe := range []string{"http://127.0.0.1/private", "http://169.254.169.254/latest/meta-data", "https://example.org:9443/page", "file:///private"} {
 		// 即使缓存表被同包错误写入，也必须先拒绝非法入口，不能由命中绕过 URL 规则。
-		reader.cache.entries[publicWebPageCacheKey(unsafe)] = publicWebPageCacheEntry{content: first, expiresAt: time.Now().Add(time.Minute)}
+		reader.cache.entries[testPublicWebPageCacheKey(t, unsafe)] = publicWebPageCacheEntry{content: first, expiresAt: time.Now().Add(time.Minute)}
 		if content, err := reader.Read(t.Context(), unsafe); err == nil || content.Text != "" || calls != 2 {
 			t.Fatalf("unsafe URL bypassed validation through cache: %s err=%v", unsafe, err)
 		}
@@ -157,11 +158,11 @@ func TestPublicPageCacheBoundsEntriesAndTextBytes(t *testing.T) {
 			if large {
 				content.Text = strings.Repeat("字", webPageMaxRunes)
 			}
-			firstKey := publicWebPageCacheKey("https://example.org/first")
+			firstKey := testPublicWebPageCacheKey(t, "https://example.org/first")
 			cache.put(firstKey, content, publicWebPageCacheTTL)
 			for index := range publicWebPageCacheMaxItems {
 				now = now.Add(time.Nanosecond)
-				cache.put(publicWebPageCacheKey(fmt.Sprintf("https://example.org/%d", index)), content, publicWebPageCacheTTL)
+				cache.put(testPublicWebPageCacheKey(t, fmt.Sprintf("https://example.org/%d", index)), content, publicWebPageCacheTTL)
 			}
 			if len(cache.entries) > publicWebPageCacheMaxItems || cache.bytes > publicWebPageCacheMaxBytes || cache.bytes <= 0 {
 				t.Fatalf("unbounded cache: entries=%d bytes=%d", len(cache.entries), cache.bytes)
@@ -220,4 +221,13 @@ func TestPublicPageCacheConcurrentMissCancellationDoesNotCancelOtherReader(t *te
 	if _, err := reader.Read(t.Context(), "https://example.org/page"); err != nil || calls.Load() != 1 {
 		t.Fatalf("successful shared call was not cached: calls=%d err=%v", calls.Load(), err)
 	}
+}
+
+func testPublicWebPageCacheKey(t testing.TB, raw string) [32]byte {
+	t.Helper()
+	address, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return publicWebPageCacheKey(*address)
 }

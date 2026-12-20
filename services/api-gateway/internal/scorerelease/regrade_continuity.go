@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
+
+	"edugrade-enterprise/services/api-gateway/internal/scoreunit"
 )
 
 func questionFactKey(submissionID, questionID string) string {
@@ -104,13 +105,69 @@ WHERE cq.tenant_id=$1 AND cq.release_id=$2::uuid AND r.exam_id=$3::uuid
 }
 
 func sameQuestionFact(first, second QuestionFact) bool {
-	a, _ := json.Marshal(first)
-	b, _ := json.Marshal(second)
-	return string(a) == string(b)
+	a, firstErr := json.Marshal(first)
+	b, secondErr := json.Marshal(second)
+	return firstErr == nil && secondErr == nil && string(a) == string(b)
 }
 
 func sameQuestionScore(first, second QuestionFact) bool {
-	return math.Abs(first.Score-second.Score) <= 0.000001 && math.Abs(first.MaxScore-second.MaxScore) <= 0.000001
+	return sameStoredScore(first.Score, second.Score) && sameStoredScore(first.MaxScore, second.MaxScore)
+}
+
+func sameStoredScore(first, second float64) bool {
+	left, leftOK := scoreunit.FromStored(first)
+	right, rightOK := scoreunit.FromStored(second)
+	return leftOK && rightOK && left == right
+}
+
+func reconcileRegradeTotal(fact *SubmissionFact) bool {
+	limit, ok := scoreunit.FromStored(fact.MaxScore)
+	if !ok {
+		return false
+	}
+	var total scoreunit.Cent
+	for _, question := range fact.Questions {
+		score, scoreOK := scoreunit.FromStored(question.Score)
+		maximum, maxOK := scoreunit.FromStored(question.MaxScore)
+		if !scoreOK || !maxOK || score > maximum || score > limit-total {
+			return false
+		}
+		total += score
+	}
+	// 草稿重试会对照数据库读回的快照。以百分位求和，避免等值成绩产生不同快照和重复草稿。
+	fact.TotalScore = total.Float64()
+	return true
+}
+
+// 调用方传入来源快照的副本，只有复核题目和满分完全匹配时才保留本次更正。
+func applyRegradeChanges(facts []SubmissionFact, input CreateRegradeInput) bool {
+	changes := make(map[string]RegradeChange, len(input.Changes))
+	for _, change := range input.Changes {
+		changes[questionFactKey(change.SubmissionID, change.QuestionID)] = change
+	}
+	matched := 0
+	for factIndex := range facts {
+		fact := &facts[factIndex]
+		for questionIndex := range fact.Questions {
+			question := &fact.Questions[questionIndex]
+			change, found := changes[questionFactKey(fact.SubmissionID, question.QuestionID)]
+			if !found {
+				continue
+			}
+			if question.QuestionID != input.QuestionID || !sameStoredScore(question.MaxScore, change.MaxScore) {
+				return false
+			}
+			question.Score, question.SourceType, question.SourceID = change.Score, "single_review", change.ReviewedGradeID
+			// 已复核重评计划没有获批的学生反馈。来源发布的说明属于旧分数。
+			question.Explanation.Feedback = ""
+			question.Explanation.RubricSummary = nil
+			matched++
+		}
+		if !reconcileRegradeTotal(fact) {
+			return false
+		}
+	}
+	return matched == len(changes)
 }
 
 // rebaseRegradeFacts 只搬运本次重评相对原发布的变化。其他任务先发布的题分沿用当前版本；
@@ -124,7 +181,7 @@ func rebaseRegradeFacts(base, draft, current []SubmissionFact) ([]SubmissionFact
 	for key, old := range before {
 		next, hasNext := proposed[key]
 		now, hasNow := present[key]
-		if !hasNext || !hasNow || old.MaxScore != next.MaxScore || old.MaxScore != now.MaxScore {
+		if !hasNext || !hasNow || !sameStoredScore(old.MaxScore, next.MaxScore) || !sameStoredScore(old.MaxScore, now.MaxScore) {
 			return nil, false
 		}
 		if !sameQuestionFact(old, next) {
@@ -136,16 +193,12 @@ func rebaseRegradeFacts(base, draft, current []SubmissionFact) ([]SubmissionFact
 	}
 	out := cloneFacts(current)
 	for i := range out {
-		var totalHundredths int64
 		for j := range out[i].Questions {
 			if change, ok := changes[questionFactKey(out[i].SubmissionID, out[i].Questions[j].QuestionID)]; ok {
 				out[i].Questions[j] = change
 			}
-			// 题分来自 NUMERIC(8,2) 的已发布快照。用整数分位求和，使预览及落库总分都与题分一致。
-			totalHundredths += int64(math.Round(out[i].Questions[j].Score * 100))
 		}
-		out[i].TotalScore = float64(totalHundredths) / 100
-		if out[i].TotalScore > out[i].MaxScore+0.000001 {
+		if !reconcileRegradeTotal(&out[i]) {
 			return nil, false
 		}
 	}
@@ -160,7 +213,7 @@ func preservesRegradeScores(facts, current []SubmissionFact, protected map[strin
 			continue
 		}
 		next, ok := proposed[key]
-		if !ok || math.Abs(next.Score-question.Score) > 0.000001 || math.Abs(next.MaxScore-question.MaxScore) > 0.000001 {
+		if !ok || !sameQuestionScore(next, question) {
 			return false
 		}
 	}

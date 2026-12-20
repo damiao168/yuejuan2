@@ -7,8 +7,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/logger"
 )
 
-// auditFailureLogger 专用于记录审计写入失败，直接输出到 stderr，
-// 便于运维通过日志采集（level=error, message=audit_write_failed）配置告警。
+// auditFailureLogger 把审计存储和导出响应的写入故障直接输出到 stderr，供运维告警。
 var auditFailureLogger = logger.New(os.Stderr, "error")
 
 // RecordAudit 写入一条审计事件，并保证失败不会被静默丢弃。

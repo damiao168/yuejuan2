@@ -12,6 +12,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/review"
 	"edugrade-enterprise/services/api-gateway/internal/score"
 	"edugrade-enterprise/services/api-gateway/internal/scorerelease"
+	"edugrade-enterprise/services/api-gateway/internal/segment"
 	"edugrade-enterprise/services/api-gateway/internal/subjective"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
 	"net/http"
@@ -26,6 +27,7 @@ type e2eMemoryFixture struct {
 	examStore         *exam.MemoryStore
 	paperStore        *paper.MemoryStore
 	submissionStore   *submission.MemoryStore
+	segmentStore      *segment.MemoryStore
 	gradingStore      *grading.MemoryStore
 	subjectiveStore   *subjective.MemoryStore
 	evidenceStore     *evidence.MemoryStore
@@ -49,7 +51,7 @@ func TestCoreWorkflowE2EWithSyntheticMemoryStores(t *testing.T) {
 
 	actors := memoryWorkflowActors{Admin: adminToken, Teacher: teacherToken, Student: studentToken, OtherStudent: otherStudentToken}
 	exam := e2ePrepareMemoryWorkflowExam(t, fixture, adminToken)
-	answer := e2eCollectMemoryWorkflowAnswer(t, fixture, adminToken, exam.ExamID)
+	answer := e2eCollectMemoryWorkflowAnswer(t, fixture, adminToken, exam)
 	aiGradeID := e2eReviewMemoryWorkflowEvidence(t, fixture, actors, exam, answer)
 	e2ePublishAndAppealMemoryWorkflow(t, fixture, actors, exam, answer, aiGradeID)
 }
@@ -109,11 +111,11 @@ func e2ePrepareMemoryWorkflowExam(t *testing.T, fixture *e2eMemoryFixture, admin
 	return memoryWorkflowExam{ExamID: examID, PaperID: paperID, QuestionID: questionID, RubricID: rubricID}
 }
 
-// 采集质量先通过，才领取 OCR Runtime 租约、回传低置信结果并生成答题片段。
-func e2eCollectMemoryWorkflowAnswer(t *testing.T, fixture *e2eMemoryFixture, adminToken, examID string) memoryWorkflowAnswer {
+// 采集质量先通过，才领取 OCR Runtime 租约并回传低置信结果；题块由夹具提供给后续阅卷。
+func e2eCollectMemoryWorkflowAnswer(t *testing.T, fixture *e2eMemoryFixture, adminToken string, exam memoryWorkflowExam) memoryWorkflowAnswer {
 	t.Helper()
 	answerFileID := e2eUploadSyntheticPDF(t, fixture.router, adminToken, "synthetic-answer.pdf", "%PDF-1.4\n% synthetic answer sheet\n")
-	submissionResp := e2ePostJSON(t, fixture.router, http.MethodPost, "/api/v1/exams/"+examID+"/submissions", adminToken, `{"student_id":"`+e2eStudentID+`","candidate_no":"SYN-001","source_type":"pdf_upload","expected_page_count":1}`, http.StatusCreated)["submission"].(map[string]any)
+	submissionResp := e2ePostJSON(t, fixture.router, http.MethodPost, "/api/v1/exams/"+exam.ExamID+"/submissions", adminToken, `{"student_id":"`+e2eStudentID+`","candidate_no":"SYN-001","source_type":"pdf_upload","expected_page_count":1}`, http.StatusCreated)["submission"].(map[string]any)
 	submissionID := e2eString(t, submissionResp, "id")
 	if submissionResp["status"] != "created" {
 		t.Fatalf("submission should be created: %#v", submissionResp)
@@ -164,19 +166,7 @@ func e2eCollectMemoryWorkflowAnswer(t *testing.T, fixture *e2eMemoryFixture, adm
 		t.Fatalf("ocr task should complete with low-confidence review requirement: %#v", completedOCR)
 	}
 
-	segmentResult := e2ePostJSON(t, fixture.router, http.MethodPost, "/api/v1/submissions/"+submissionID+"/segment-answers", adminToken, `{}`, http.StatusOK)["result"].(map[string]any)
-	if segmentResult["valid"] != true {
-		t.Fatalf("answer segmentation should be valid: %#v", segmentResult)
-	}
-	segments := segmentResult["segments"].([]any)
-	if len(segments) != 1 {
-		t.Fatalf("expected one segment, got %#v", segments)
-	}
-	segmentResp := segments[0].(map[string]any)
-	segmentID := e2eString(t, segmentResp, "id")
-	if segmentResp["status"] != "generated" {
-		t.Fatalf("segment should be generated: %#v", segmentResp)
-	}
+	segmentID := e2eSeedOCRAnswerSegment(t, fixture.router, fixture.segmentStore, adminToken, e2eTenantID, submissionID, pageID, exam.QuestionID)
 
 	return memoryWorkflowAnswer{SubmissionID: submissionID, PageID: pageID, AnswerFileID: answerFileID, AnswerText: answerText, SegmentID: segmentID}
 }

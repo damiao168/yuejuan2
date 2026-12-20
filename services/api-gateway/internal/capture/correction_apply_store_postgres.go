@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -128,9 +129,11 @@ func snapshotCorrectionSourceTx(ctx context.Context, tx *sql.Tx, tenantID string
 		return nil, err
 	}
 	previous := correctionPreviousSnapshot{PageStatus: source.PageStatus, BaseProcessingStatus: source.ProcessingStatus, BaseMatchStatus: source.MatchStatus, Segments: []correctionSegmentSnapshot{}}
-	_ = json.Unmarshal(segmentRaw, &previous.Segments)
-	previousRaw, _ := json.Marshal(previous)
-	return previousRaw, nil
+	// JSONB 可以保存形状错误的历史坐标。无法完整保存旧切片时，应在写入新配准前停止。
+	if err := json.Unmarshal(segmentRaw, &previous.Segments); err != nil {
+		return nil, fmt.Errorf("decode registration correction rollback segments: %w", err)
+	}
+	return json.Marshal(previous)
 }
 
 func createAppliedCorrectionRunTx(ctx context.Context, tx *sql.Tx, tenantID string, current RegistrationCorrection, source correctionApplySource) (string, error) {
@@ -221,8 +224,12 @@ func correctionUndoSnapshot(current RegistrationCorrection, revision int) (corre
 	if current.Status != "applied" || current.AppliedRegistrationRunID == "" {
 		return previous, ErrInvalidTransition
 	}
-	raw, _ := json.Marshal(current.PreviousRegistrationSnapshot)
-	if json.Unmarshal(raw, &previous) != nil {
+	raw, err := json.Marshal(current.PreviousRegistrationSnapshot)
+	if err != nil {
+		return previous, ErrInvalidInput
+	}
+	// 没有旧切片时会保存空数组；缺失快照字段时不能把它当成有效的无切片状态。
+	if json.Unmarshal(raw, &previous) != nil || previous.Segments == nil || previous.PageStatus == "" || previous.BaseProcessingStatus == "" {
 		return previous, ErrInvalidInput
 	}
 	return previous, nil

@@ -82,11 +82,16 @@ func TestLegacyProductionHTTPAdapterRemainsOnGradingAgentV1(t *testing.T) {
 
 func loadGradingAgentV2Fixture(t *testing.T, name string) map[string]any {
 	t.Helper()
+	return loadGradingAgentV2JSON(t, filepath.Join("fixtures", name))
+}
+
+func loadGradingAgentV2JSON(t *testing.T, relativePath string) map[string]any {
+	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot resolve test source path")
 	}
-	path := filepath.Join(filepath.Dir(source), "..", "..", "..", "..", "contracts", "grading-agent", "v2", "fixtures", name)
+	path := filepath.Join(filepath.Dir(source), "..", "..", "..", "..", "contracts", "grading-agent", "v2", relativePath)
 	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +106,7 @@ func loadGradingAgentV2Fixture(t *testing.T, name string) map[string]any {
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		t.Fatalf("fixture contains trailing JSON: %v", err)
+		t.Fatalf("%s contains trailing JSON: %v", relativePath, err)
 	}
 	return value
 }

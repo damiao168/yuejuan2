@@ -2,135 +2,75 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
-	"edugrade-enterprise/services/api-gateway/internal/server"
 )
 
-// 主进程同时管理公网和可选内部 TLS 监听器；收到终止信号后统一执行有超时的优雅停机。
+// 主进程统一管理业务、内部 TLS 和独立指标监听器；退出前先停监听，再释放基础设施。
 func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) > 0 && args[0] == "--check-schema-version" {
+		if len(args) != 2 {
+			log.Print("usage: api-gateway --check-schema-version VERSION")
+			return 2
+		}
+		// 离线检查只读取编译范围，不加载部署配置或连接数据库。
+		if err := db.CheckSchemaVersion(args[1]); err != nil {
+			log.Print(err)
+			return 1
+		}
+		return 0
+	}
+	// 未识别的维护命令必须在加载配置和启动监听器前退出，不能误启动业务服务。
+	if len(args) > 0 && args[0] != "provision-local-workers" && args[0] != "bootstrap-admin" {
+		log.Printf("unknown api-gateway command %q", args[0])
+		return 2
+	}
+	passwordsFromStdin := len(args) == 2 && args[0] == "provision-local-workers" && args[1] == "--passwords-stdin"
+	if len(args) > 1 && args[0] == "provision-local-workers" && !passwordsFromStdin {
+		log.Print("usage: api-gateway provision-local-workers [--passwords-stdin]")
+		return 2
+	}
 	cfg, err := config.Load(".env")
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		log.Printf("load config: %v", err)
+		return 1
 	}
 
 	logg := logger.New(os.Stdout, cfg.Service.LogLevel)
-	if len(os.Args) > 1 && os.Args[1] == "provision-local-workers" {
-		if err := runProvisionLocalWorkers(context.Background(), cfg); err != nil {
+	if len(args) > 0 && args[0] == "provision-local-workers" {
+		if err := runProvisionLocalWorkers(context.Background(), cfg, passwordsFromStdin); err != nil {
 			details := map[string]any{}
 			if errors.Is(err, auth.ErrLocalWorkerProvision) {
 				details["reason"] = err.Error()
 			}
 			logg.Error(context.Background(), "local worker provisioning failed; existing accounts were preserved", details)
-			os.Exit(1)
+			return 1
 		}
 		logg.Info(context.Background(), "restricted local worker accounts verified", nil)
-		return
+		return 0
 	}
-	if len(os.Args) > 1 && os.Args[1] == "bootstrap-admin" {
+	if len(args) > 0 && args[0] == "bootstrap-admin" {
 		if err := runBootstrapAdmin(context.Background(), cfg, logg); err != nil {
 			logg.Error(context.Background(), "bootstrap admin failed", map[string]any{"error": err.Error()})
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
-	// STORY-060 账号只允许在 test 环境批量创建，避免运维参数误用于真实租户。
-	if len(os.Args) > 1 && os.Args[1] == "provision-story060-users" {
-		if cfg.Service.Environment != "test" {
-			logg.Error(context.Background(), "STORY-060 provisioning refused outside test", nil)
-			os.Exit(1)
-		}
-		if err := runProvisionStory060Users(context.Background(), cfg); err != nil {
-			logg.Error(context.Background(), "STORY-060 provisioning failed", map[string]any{"error": err.Error()})
-			os.Exit(1)
-		}
-		return
+	if err := runGateway(cfg, logg); err != nil {
+		logg.Error(context.Background(), "api gateway stopped unexpectedly", map[string]any{"error": err.Error()})
+		return 1
 	}
-	srv, cleanup, err := server.New(cfg, logg)
-	if err != nil {
-		logg.Error(context.Background(), "create server failed", map[string]any{"error": err.Error()})
-		os.Exit(1)
-	}
-	defer cleanup()
-
-	httpServer := &http.Server{
-		Addr:              cfg.Service.Addr(),
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: cfg.Service.ReadHeaderTimeout,
-		ReadTimeout:       cfg.Service.ReadTimeout,
-		WriteTimeout:      cfg.Service.WriteTimeout,
-		IdleTimeout:       cfg.Service.IdleTimeout,
-		MaxHeaderBytes:    cfg.Security.MaxHeaderBytes,
-	}
-	servers := []*http.Server{httpServer}
-	if cfg.Service.InternalTLSPort > 0 {
-		servers = append(servers, &http.Server{
-			Addr:              cfg.Service.InternalTLSAddr(),
-			Handler:           srv.Handler(),
-			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
-			ReadHeaderTimeout: cfg.Service.ReadHeaderTimeout,
-			ReadTimeout:       cfg.Service.ReadTimeout,
-			WriteTimeout:      cfg.Service.WriteTimeout,
-			IdleTimeout:       cfg.Service.IdleTimeout,
-			MaxHeaderBytes:    cfg.Security.MaxHeaderBytes,
-		})
-	}
-
-	errCh := make(chan error, len(servers))
-	go func() {
-		logg.Info(context.Background(), "api gateway starting", map[string]any{"addr": cfg.Service.Addr()})
-		errCh <- httpServer.ListenAndServe()
-	}()
-	if len(servers) > 1 {
-		internalServer := servers[1]
-		go func() {
-			logg.Info(context.Background(), "api gateway internal TLS listener starting", map[string]any{"addr": cfg.Service.InternalTLSAddr()})
-			errCh <- internalServer.ListenAndServeTLS(cfg.Service.InternalTLSCertFile, cfg.Service.InternalTLSKeyFile)
-		}()
-	}
-
-	signalCh := make(chan os.Signal, 1)
-	signal.Notify(signalCh, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case sig := <-signalCh:
-		logg.Info(context.Background(), "shutdown signal received", map[string]any{"signal": sig.String()})
-	case err := <-errCh:
-		if err != nil && err != http.ErrServerClosed {
-			logg.Error(context.Background(), "server stopped unexpectedly", map[string]any{"error": err.Error()})
-			os.Exit(1)
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Service.ShutdownTimeout)
-	defer cancel()
-	for _, activeServer := range servers {
-		if err := activeServer.Shutdown(ctx); err != nil {
-			logg.Error(context.Background(), "graceful shutdown failed", map[string]any{"error": err.Error(), "addr": activeServer.Addr})
-			os.Exit(1)
-		}
-	}
-	logg.Info(context.Background(), "api gateway stopped", nil)
-}
-
-func runProvisionStory060Users(ctx context.Context, cfg config.Config) error {
-	ctx = db.WithTenantMaintenance(ctx)
-	postgresDB, closePostgres, err := db.OpenPostgres(cfg.Postgres)
-	if err != nil {
-		return err
-	}
-	defer closePostgres()
-	return auth.ProvisionStory060Users(ctx, auth.NewPostgresStore(postgresDB), os.Getenv("EDUGRADE_E2E_SCHOOL_ADMIN_PASSWORD"), os.Getenv("EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD"))
+	return 0
 }
 
 func runBootstrapAdmin(ctx context.Context, cfg config.Config, logg *logger.Logger) error {
@@ -139,7 +79,7 @@ func runBootstrapAdmin(ctx context.Context, cfg config.Config, logg *logger.Logg
 	if password == "" {
 		return errors.New("EDUGRADE_BOOTSTRAP_PASSWORD is required")
 	}
-	postgresDB, closePostgres, err := db.OpenPostgres(cfg.Postgres)
+	postgresDB, closePostgres, err := db.OpenMaintenancePostgres(cfg.Postgres)
 	if err != nil {
 		return err
 	}

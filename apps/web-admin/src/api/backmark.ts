@@ -13,10 +13,7 @@ const generatedApi = new EduGradeApi(apiClient);
 
 export type { BackmarkBatch, BackmarkGraderContext, BackmarkGraderItem, BackmarkPolicy, BackmarkPreview, BackmarkSelector, BackmarkSummary, BackmarkRegradeInput } from "@edugrade/sdk";
 
-export interface BackmarkPageOptions {
-  limit?: number;
-  cursor?: string;
-}
+export type BackmarkPageOptions = NonNullable<import("@edugrade/sdk").operations["listMyBackmarkItems"]["args"]["query"]>;
 
 export function previewBackmarkBatch(examId: string, questionId: string, selector: BackmarkSelector) {
   return generatedApi.previewBackmarkBatch({ path: { examId, questionId }, body: { selector } });
@@ -30,12 +27,21 @@ export function createBackmarkBatch(
   return generatedApi.createBackmarkBatch({ path: { examId, questionId }, body: payload });
 }
 
-export function listBackmarkBatches(examId: string, questionId?: string, page: BackmarkPageOptions = {}) {
-  return generatedApi.listBackmarkBatches({ query: { exam_id: examId, question_id: questionId, ...page } });
+export function listBackmarkBatches(
+  examId: string,
+  questionId?: string,
+  page: BackmarkPageOptions = {},
+  signal?: AbortSignal
+) {
+  return generatedApi.listBackmarkBatches({ query: { exam_id: examId, question_id: questionId, ...page }, signal });
 }
 
-export function getBackmarkBatch(batchId: string, page: NonNullable<Parameters<typeof generatedApi.getBackmarkBatch>[0]["query"]> = {}) {
-  return generatedApi.getBackmarkBatch({ path: { batchId }, query: page });
+export function getBackmarkBatch(
+  batchId: string,
+  page: NonNullable<Parameters<typeof generatedApi.getBackmarkBatch>[0]["query"]> = {},
+  signal?: AbortSignal
+) {
+  return generatedApi.getBackmarkBatch({ path: { batchId }, query: page, signal });
 }
 
 export function previewBackmarkBatchRegrade(batchId: string, payload: BackmarkRegradeInput): Promise<{ preview: RegradePreview }> {

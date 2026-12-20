@@ -34,11 +34,6 @@ function Invoke-Minio([string]$Script) {
 
 New-Item -ItemType Directory -Path $composeDirectory | Out-Null
 try {
-  # 备份从 Compose 家目录解析迁移版本。镜像与数据卷都隔离，迁移文件复制到相同相对位置。
-  $migrationFixture = Join-Path $work 'services/api-gateway/migrations'
-  New-Item -ItemType Directory -Path $migrationFixture | Out-Null
-  $latestMigration = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../../../../services/api-gateway/migrations') -File -Filter '*.sql' | Sort-Object Name | Select-Object -Last 1
-  Copy-Item -LiteralPath $latestMigration.FullName -Destination $migrationFixture
   @('EDUGRADE_ENV=test', 'EDUGRADE_POSTGRES_USER=fixture', 'EDUGRADE_POSTGRES_DB=source', 'EDUGRADE_FILE_BUCKET=source-bucket') | Set-Content -LiteralPath $envPath
   @"
 name: $project
@@ -106,8 +101,8 @@ CREATE TABLE tenant (id uuid PRIMARY KEY);
 CREATE TABLE school (id uuid PRIMARY KEY,tenant_id uuid);
 CREATE TABLE exam (id uuid PRIMARY KEY,tenant_id uuid,school_id uuid);
 CREATE TABLE submission (id uuid PRIMARY KEY,tenant_id uuid,exam_id uuid);
-CREATE TABLE schema_migration (version text);
-INSERT INTO schema_migration VALUES ('fixture');
+CREATE TABLE schema_migration (filename text);
+INSERT INTO schema_migration VALUES ('000001_fixture.sql');
 INSERT INTO tenant VALUES ('00000000-0000-4000-8000-000000000010');
 CREATE TABLE file_asset (id uuid PRIMARY KEY,tenant_id uuid,storage_bucket text,storage_key text,size_bytes bigint,hash_sha256 text,original_name text,content_type text,deleted_at timestamptz,lifecycle_status text);
 CREATE TABLE question_bank_item_asset (tenant_id uuid,file_asset_id uuid REFERENCES file_asset(id));
@@ -152,9 +147,9 @@ INSERT INTO question_reference_manifest_item SELECT tenant_id,id,id,id FROM file
   Assert ((Invoke-RecoverySQL $context 'fixture' 'source' "SELECT count(*) FROM file_asset WHERE storage_bucket='source-bucket'") -eq '4') 'Original database must be unchanged.'
   Pass 'restore remaps protected bank, template, and reference assets after verifying actual target bytes'
 
-  $drillOutput = @(& (Join-Path $scriptDirectory 'restore-drill.ps1') -ComposeFile $composePath -EnvFile $envPath -BackupDirectory $backup)
+  $drillOutput = @(& (Join-Path $scriptDirectory 'restore-drill.ps1') -ComposeFile $composePath -EnvFile $envPath -ExpectedComposeProject $project -BackupDirectory $backup)
   $drill = ($drillOutput -join "`n" | ConvertFrom-Json)
-  Assert ($drill.succeeded -and $drill.reference_bytes_and_hashes_verified -and $drill.verified_file_references -eq 3) 'Restore drill must verify actual referenced bytes.'
+  Assert ($drill.succeeded -and $drill.cleanup -eq 'removed' -and $drill.reference_bytes_and_hashes_verified -and $drill.verified_file_references -eq 3) 'Restore drill must verify actual referenced bytes and clean its resources.'
   Assert ((Invoke-RecoverySQL $context 'fixture' 'source' "SELECT count(*) FROM pg_database WHERE datname='$($drill.database)'") -eq '0') 'Drill database must be cleaned.'
   Assert-WriterState
   Pass 'restore drill verifies reference integrity and cleans isolated database and bucket'

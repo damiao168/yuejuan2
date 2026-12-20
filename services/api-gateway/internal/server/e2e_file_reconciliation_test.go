@@ -6,13 +6,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/config"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/org"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -125,6 +131,116 @@ VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,'synthetic_forged_tenant')`, report.ID, 
 	deleting, err := store.BeginDelete(ctx, scope, recoverable.ID, storedRecoverable.Revision)
 	if err != nil || deleting.Lifecycle != files.LifecyclePendingDelete {
 		t.Fatalf("reconciliation history must not pin an unbound generic asset: %#v err=%v", deleting, err)
+	}
+	// 重跑修复巡检不能用已有待删标记代替授权。真实元数据和对象都须保留并产生单独记录。
+	rechecked, err := reconciler.Run(ctx, files.ReconciliationOptions{Bucket: "reconcile-test", BatchSize: 10, ObjectScanLimit: 10, Repair: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferred, err := store.GetScoped(ctx, scope, deleting.ID)
+	if err != nil || deferred.Lifecycle != deleting.Lifecycle || deferred.Revision != deleting.Revision {
+		t.Fatalf("repair mutated the deferred asset: %#v err=%v", deferred, err)
+	}
+	if _, err := objects.Stat(ctx, deleting.StorageBucket, deleting.StorageKey); err != nil {
+		t.Fatalf("repair removed the deferred object: %v", err)
+	}
+	var deferredFindings int
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM file_reconciliation_finding
+WHERE run_id=$1 AND file_asset_id=$2 AND code='delete_cleanup_pending' AND NOT repaired`, rechecked.ID, deleting.ID).Scan(&deferredFindings); err != nil || deferredFindings != 1 {
+		t.Fatalf("expected one deferred deletion finding, got %d: %v", deferredFindings, err)
+	}
+}
+
+func TestFileReconciliationTenantRLSWithPostgresTestDatabase(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("EDUGRADE_E2E_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("EDUGRADE_E2E_DATABASE_URL is required")
+	}
+	admin := e2eOpenMigratedPostgresTestDB(t, dsn)
+	e2eActivatePostgresDemoUsers(t, admin, []string{"tenant_admin"})
+	e2eActivatePostgresUsers(t, admin, "platform", []string{"platform_admin"})
+	runtime := panelRoleRLSPostgresDB(t, admin, dsn)
+	maintenance := maintenanceRLSFixturePool(t, admin, dsn)
+	ctx := t.Context()
+	other, err := org.NewPostgresStore(admin).CreateTenant(ctx, org.TenantProvision{
+		Name: "Synthetic reconciliation tenant", Code: "reconcile-other", AdminUsername: "other_admin",
+		AdminDisplayName: "Synthetic administrator", PasswordHash: "unused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	demoUser := e2eLookupUserID(t, admin, "demo", "tenant_admin")
+	otherUser := e2eLookupUserID(t, admin, other.Code, "other_admin")
+	var demoTenant string
+	if err := admin.QueryRowContext(ctx, `SELECT tenant_id::text FROM app_user WHERE id=$1`, demoUser).Scan(&demoTenant); err != nil {
+		t.Fatal(err)
+	}
+	store := files.NewPostgresStore(admin)
+	owned := []files.FileAsset{
+		createReconciliationAsset(t, ctx, store, reconciliationAssetSpec{TenantID: demoTenant, UserID: demoUser, Name: "tenant-a.pdf", Body: []byte("synthetic file A"), Lifecycle: files.LifecycleActive}),
+		createReconciliationAsset(t, ctx, store, reconciliationAssetSpec{TenantID: other.ID, UserID: otherUser, Name: "tenant-b.pdf", Body: []byte("synthetic file B"), Lifecycle: files.LifecycleActive}),
+	}
+	const bucket = "reconcile-test"
+	orphan := "tenant/" + demoTenant + "/files/unattributed.pdf"
+	objects := files.NewMemoryObjectStorage()
+	if err := objects.Put(ctx, bucket, orphan, strings.NewReader("orphan"), 6, "application/pdf"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 上次巡检丢失会话时可能已提交多个租户的发现项。接管后须按全部存量记录恢复计数。
+	var interrupted string
+	if err := admin.QueryRowContext(ctx, `INSERT INTO file_reconciliation_run(mode) VALUES('repair') RETURNING id::text`).Scan(&interrupted); err != nil {
+		t.Fatal(err)
+	}
+	bookmarkExec(t, admin, `INSERT INTO file_reconciliation_finding(run_id,tenant_id,storage_bucket,storage_key,code,repaired)
+VALUES($1,$2,$4,'prior-a','synthetic_repair',true),($1,$3,$4,'prior-b','synthetic_missing',false),
+      ($1,NULL,$4,'prior-orphan','orphan_object',false)`, interrupted, demoTenant, other.ID, bucket)
+	run, err := files.NewReconciler(maintenance, objects).Run(db.WithTenantMaintenance(ctx), files.ReconciliationOptions{Bucket: bucket})
+	if err != nil || run.Status != "completed" {
+		t.Fatalf("maintenance reconciliation did not complete: %+v err=%v", run, err)
+	}
+	var status string
+	var findingCount, repairedCount int
+	err = admin.QueryRowContext(ctx, `SELECT status,finding_count,repaired_count FROM file_reconciliation_run WHERE id=$1`, interrupted).
+		Scan(&status, &findingCount, &repairedCount)
+	if err != nil || status != "failed" || findingCount != 3 || repairedCount != 1 {
+		t.Fatalf("interrupted run recovery lost findings: %q findings=%d repaired=%d err=%v", status, findingCount, repairedCount, err)
+	}
+
+	keyring := e2eBarcodeKeyring()
+	cfg := config.Config{
+		Service: config.ServiceConfig{Environment: "test"}, Auth: config.AuthConfig{SessionTTL: time.Hour},
+		Barcode: config.BarcodeConfig{ActiveKeyID: keyring.ActiveKeyID, HMACKeys: keyring.Keys},
+		Files:   e2ePostgresFileConfig(bucket), Security: config.SecurityConfig{MaxRequestBodyBytes: 2 * 1024 * 1024},
+		ModelSecrets: config.ModelSecretConfig{MasterKey: "postgres-e2e-model-credential-master-key", ReviewEvidenceKey: "postgres-e2e-independent-review-evidence-key"},
+	}
+	modules, err := NewPostgresApplicationModules(&Infrastructure{Config: cfg, DB: runtime, MaintenanceDB: maintenance, ObjectStore: objects})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouterComplete(RouterDependencies{Config: cfg, Logger: logger.New(io.Discard, "error"), Modules: modules})
+	platform := e2eLoginWithTenant(t, router, "platform", "platform_admin", "ChangeMe123!")
+	tenantAdmin := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
+	const path = "/api/v1/system/file-reconciliation"
+	e2eExpectStatus(t, router, http.MethodGet, path, "", "", http.StatusUnauthorized)
+	e2eExpectStatus(t, router, http.MethodGet, path, tenantAdmin, "", http.StatusForbidden)
+	response := e2eGetJSON(t, router, path, platform, http.StatusOK)
+	if response["run"].(map[string]any)["id"] != run.ID {
+		t.Fatalf("platform received the wrong run: %#v", response["run"])
+	}
+	// 由正常扫描生成的两种资产归属和无归属孤立对象都必须出现在全局结果中。
+	findings := map[string]map[string]any{}
+	for _, value := range response["findings"].([]any) {
+		finding := value.(map[string]any)
+		findings[e2eString(t, finding, "storage_key")] = finding
+	}
+	for _, asset := range owned {
+		if finding := findings[asset.StorageKey]; finding["tenant_id"] != asset.TenantID || finding["file_asset_id"] != asset.ID || finding["code"] != "object_missing" {
+			t.Fatalf("platform missed tenant asset finding for %s: %#v", asset.ID, finding)
+		}
+	}
+	if finding := findings[orphan]; finding["code"] != "orphan_object" || finding["tenant_id"] != nil || finding["file_asset_id"] != nil {
+		t.Fatalf("platform missed the unattributed orphan: %#v", finding)
 	}
 }
 

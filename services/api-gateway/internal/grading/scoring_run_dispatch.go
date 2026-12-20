@@ -26,6 +26,7 @@ ORDER BY u.id::text`, tenantID, examID)
 		if graderErr != nil {
 			return nil, graderErr
 		}
+		defer graderRows.Close()
 		for graderRows.Next() {
 			var reviewerID string
 			if err := graderRows.Scan(&reviewerID); err != nil {

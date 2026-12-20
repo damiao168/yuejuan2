@@ -16,7 +16,7 @@ func (s *PostgresStore) totalIntegrityIssuesTx(ctx context.Context, tx *sql.Tx, 
 	const strict = `WITH latest AS (
  SELECT DISTINCT ON (answer_segment_id) submission_id,score,max_score
  FROM final_grade WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND deleted_at IS NULL
- ORDER BY answer_segment_id,created_at DESC,id DESC
+ ORDER BY answer_segment_id,grade_sequence DESC,created_at DESC,id DESC
 ), totals AS (
  SELECT submission_id,SUM(score) AS score,SUM(max_score) AS max_score FROM latest GROUP BY submission_id
 )
@@ -30,7 +30,7 @@ AND (totals.submission_id IS NULL OR grade.total_score IS DISTINCT FROM totals.s
 		query = `WITH ` + autoprep.FinalSourcesCTE + `, existing_latest AS (
  SELECT DISTINCT ON (answer_segment_id) submission_id,score,max_score
  FROM final_grade WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND deleted_at IS NULL
- ORDER BY answer_segment_id,created_at DESC,id DESC
+ ORDER BY answer_segment_id,grade_sequence DESC,created_at DESC,id DESC
 ), latest AS (
  SELECT submission_id,score,max_score FROM existing_latest
  UNION ALL

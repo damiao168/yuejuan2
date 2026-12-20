@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Checkbox, InputNumber, Space, type GetRef } from "antd";
 import type { RubricPoint } from "../../api/papers";
-import { MathMarkdown } from "../../components/MathMarkdown";
-import { newRubricPointId } from "./rubricPointIdentity";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
+import { newRubricPointId } from "../shared/rubricPointIdentity";
 import type { RubricSolutionLine } from "./rubricSolutionLines";
-import "./paper-rubric-step-allocator.css";
+import styles from "./paper-rubric-step-allocator.module.css";
 
 interface StepGroup {
   id: string;
@@ -158,22 +158,22 @@ export function PaperRubricStepAllocator({ lines, maxScore, disabled = false, on
     <Alert type="info" showIcon message="请先补充参考解答" description="暂无可分段的解答内容。请先核对并保存参考解答或文字标准答案，再按步骤分配分值。" />
   </Space>;
 
-  return <section className="paper-rubric-step-allocator" aria-label="按解答步骤分配分值">
-    <p className="paper-rubric-step-help">从上往下点击“在此结束采分段”，填写本段分值；也可勾选首末行，自行选择连续步骤。</p>
+  return <section className={styles.stepAllocator} aria-label="按解答步骤分配分值">
+    <p className={styles.stepHelp}>从上往下点击“在此结束采分段”，填写本段分值；也可勾选首末行，自行选择连续步骤。</p>
     {!validMaxScore && <Alert type="warning" showIcon message="请先保存本题分值，再分配步骤分值" />}
     {state.invalidatedNotice && <Alert type="warning" showIcon message={state.invalidatedNotice} closable={!disabled} onClose={() => updateState((current) => ({ ...current, invalidatedNotice: "" }))} />}
-    <ol className="paper-rubric-solution-lines">{lines.map((line, index) => {
+    <ol className={styles.solutionLines}>{lines.map((line, index) => {
       const group = lineGroup(index);
       const used = Boolean(group);
       const groupIndex = group ? state.groups.indexOf(group) : -1;
       const groupEnd = group?.lineIds[group.lineIds.length - 1] === line.id;
       const checked = Boolean(state.selection && index >= state.selection[0] && index <= state.selection[1]);
       return <li key={line.id} className={`${checked ? "is-selected" : ""} ${used ? `is-assigned is-group-${groupIndex % 2}` : ""} ${groupEnd ? "is-group-end" : ""}`.trim()}>
-        <span className="paper-rubric-line-number">{line.position}</span>
-        <MathMarkdown className="paper-rubric-line-content">{line.content}</MathMarkdown>
-        <div className="paper-rubric-line-action">
-          {groupEnd && group && <strong className="paper-rubric-assigned-score">采分点 {groupIndex + 1} · {group.score === null ? "待配分" : `${scoreText(group.score)} 分`}</strong>}
-          <div className="paper-rubric-line-selection">
+        <span className={styles.lineNumber}>{line.position}</span>
+        <MathMarkdown className={styles.lineContent}>{line.content}</MathMarkdown>
+        <div className={styles.lineAction}>
+          {groupEnd && group && <strong className={styles.assignedScore}>采分点 {groupIndex + 1} · {group.score === null ? "待配分" : `${scoreText(group.score)} 分`}</strong>}
+          <div className={styles.lineSelection}>
             {!used && <Button size="small" disabled={editingDisabled} aria-label={`在第 ${line.position} 行结束采分段`} onClick={() => endSegment(index)}>在此结束采分段</Button>}
             <Checkbox checked={checked} disabled={editingDisabled || used} aria-label={`选择第 ${line.position} 行`} onChange={() => selectLine(index)} />
           </div>
@@ -181,31 +181,31 @@ export function PaperRubricStepAllocator({ lines, maxScore, disabled = false, on
         </div>
       </li>;
     })}</ol>
-    <div className="paper-rubric-selection-controls">
+    <div className={styles.selectionControls}>
       <span aria-live="polite">{state.selection ? `已选${rangeText(state.selection[0], state.selection[1], lines)}` : "请选择解答步骤"}</span>
       <Space wrap>
-        <InputNumber ref={scoreInput} className="paper-rubric-score-input" aria-label="本段分值" min={0} max={maxScore} precision={2} step={0.5} value={state.selectionScore} disabled={editingDisabled} placeholder="本段分值"
+        <InputNumber ref={scoreInput} className={styles.scoreInput} aria-label="本段分值" min={0} max={maxScore} precision={2} step={0.5} value={state.selectionScore} disabled={editingDisabled} placeholder="本段分值"
           onChange={(score) => updateState((current) => ({ ...current, selectionScore: score, error: "" }))} suffix="分" />
         <Button disabled={editingDisabled || !state.selection} onClick={addGroup}>添加为采分点</Button>
         {(state.selection || state.selectionScore !== null) && <Button type="text" disabled={editingDisabled} onClick={() => updateState((current) => ({ ...current, selection: null, selectionScore: null, error: "" }))}>清除选择</Button>}
       </Space>
     </div>
     {state.error && <Alert type="error" showIcon message={state.error} />}
-    {state.groups.length > 0 && <div className="paper-rubric-step-groups">{state.groups.map((group, index) => <div className="paper-rubric-step-group" key={group.id}>
+    {state.groups.length > 0 && <div className={styles.stepGroups}>{state.groups.map((group, index) => <div className={styles.stepGroup} key={group.id}>
       <span><strong>采分点 {index + 1}</strong> · {rangeText(...groupRange(group), lines)}</span>
       <Space wrap>
-        <InputNumber className="paper-rubric-score-input" aria-label={`采分点 ${index + 1} 分值`} min={0} max={maxScore} precision={2} step={0.5} value={group.score} disabled={editingDisabled} suffix="分"
+        <InputNumber className={styles.scoreInput} aria-label={`采分点 ${index + 1} 分值`} min={0} max={maxScore} precision={2} step={0.5} value={group.score} disabled={editingDisabled} suffix="分"
           onChange={(score) => updateState((current) => ({ ...current, groups: current.groups.map((item) => item.id === group.id ? { ...item, score } : item), error: "" }))} />
         <Button danger size="small" disabled={editingDisabled} aria-label={`删除分段采分点 ${index + 1}`}
           onClick={() => updateState((current) => ({ ...current, groups: current.groups.filter((item) => item.id !== group.id), error: "" }))}>删除</Button>
       </Space>
     </div>)}</div>}
-    <div className="paper-rubric-step-footer">
-      <div aria-live="polite"><strong>已分配 {scoreText(total)} / {scoreText(maxScore)} 分</strong><span className="paper-rubric-step-remaining">剩余 {scoreText(remaining)} 分</span>
+    <div className={styles.stepFooter}>
+      <div aria-live="polite"><strong>已分配 {scoreText(total)} / {scoreText(maxScore)} 分</strong><span className={styles.stepRemaining}>剩余 {scoreText(remaining)} 分</span>
         {state.groups.length > 0 && (!balanced || !groupScoresValid) && <p>每段分值须大于 0，且合计等于本题满分后才能采用。</p>}
       </div>
       <Button type="primary" disabled={editingDisabled || !state.groups.length || !groupScoresValid || !balanced} onClick={applyGroups}>采用分段结果</Button>
     </div>
-    <p className="paper-rubric-step-help">采用后可继续编辑得分条件，核对无误后再保存并锁定评分细则。</p>
+    <p className={styles.stepHelp}>采用后可继续编辑得分条件，核对无误后再保存并锁定评分细则。</p>
   </section>;
 }

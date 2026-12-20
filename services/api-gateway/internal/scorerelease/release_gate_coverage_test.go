@@ -32,8 +32,8 @@ func sqlGateCounts(prepared bool, reviewCount, unconfirmedCount int64) []student
 	if !prepared {
 		steps = append(steps, count("status NOT IN ('confirmed', 'published', 'locked')", unconfirmedCount))
 	}
-	steps = append(steps, count("BOOL_OR(ABS", 0))
-	return append(steps, count("WHERE ABS(sg.total_score", 0))
+	steps = append(steps, count("cf.max_score<>q.score", 0))
+	return append(steps, count("sg.total_score<>COALESCE(total.total,0)", 0))
 }
 
 func TestSQLPublicationGateSeparatesPreparationFromActualRelease(t *testing.T) {
@@ -57,7 +57,7 @@ func TestSQLPublicationGateSeparatesPreparationFromActualRelease(t *testing.T) {
 		const draftID = "draft-id"
 		steps := append(sqlGateCounts(false, 0, 1),
 			studentBatch50Step{fragment: "AND NOT EXISTS (SELECT 1 FROM score_release_question", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(2)}}},
-			studentBatch50Step{fragment: "abs(item.total_score", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(3)}}},
+			studentBatch50Step{fragment: "item.total_score <> questions.total", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(3)}}},
 		)
 		store := studentBatch50Store(t, steps)
 		tx, err := store.db.BeginTx(t.Context(), nil)

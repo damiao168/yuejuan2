@@ -1,10 +1,12 @@
 package capture
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"errors"
 	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 func (h *Handler) RegisterFile(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +34,12 @@ func (h *Handler) CompleteFile(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
 	fileID := r.PathValue("fileId")
 	var input FileResultInput
-	if !decodeStrict(w, r, &input) {
+	if !decodeStrict(w, r, &input) || !requireCaptureResultLease(w, r, input.TaskID, input.LeaseToken) {
+		return
+	}
+	direct, err := decodeResultUploadMode(input)
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
 	item, err := h.store.GetFile(r.Context(), user.TenantID, fileID)
@@ -40,23 +47,14 @@ func (h *Handler) CompleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	sourceAsset, err := h.files.Get(r.Context(), user.TenantID, item.FileAssetID)
-	if err != nil || sourceAsset.ExamID == "" {
-		httpx.Error(w, r, http.StatusConflict, "capture_source_asset_invalid", "capture source asset is missing or lacks exam ownership")
-		return
-	}
 	task, err := h.runtime.Get(r.Context(), user.TenantID, input.TaskID)
 	if err != nil || task.SourceType != "capture_file" || task.SourceID != fileID {
 		httpx.Error(w, r, http.StatusConflict, "capture_task_mismatch", "worker task does not belong to this capture file")
 		return
 	}
-	// 先核对任务归属和每个产物的考试、哈希，再把解码页面写入数据库。
-	for _, page := range input.Pages {
-		asset, assetErr := h.files.Get(r.Context(), user.TenantID, page.FileAssetID)
-		if assetErr != nil || asset.ExamID != sourceAsset.ExamID || asset.HashSHA256 != page.SHA256 {
-			httpx.Error(w, r, http.StatusBadRequest, "decoded_page_asset_invalid", "decoded page asset is missing, has a different hash, or lacks exam ownership")
-			return
-		}
+	// 直传意图还不是普通资产，归属与摘要由结果事务检查。旧代理路径继续检查已登记资产。
+	if !direct && !h.validateLegacyDecodedPageAssets(w, r, user.TenantID, item.FileAssetID, input.Pages) {
+		return
 	}
 	result := map[string]any{"capture_file_id": fileID, "decoder_profile": input.DecoderProfile, "original_page_count": input.OriginalPageCount, "detected_content_type": input.DetectedContentType, "pages": input.Pages, "result_version": input.ResultVersion}
 	coordinator, ok := h.store.(FileResultCommandStore)
@@ -65,17 +63,38 @@ func (h *Handler) CompleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 领域页面和租约终态同一次提交；已成功回执只允许同指纹重放，不按页数接受不同产物。
-	out, err := coordinator.SubmitFileResultCommand(r.Context(), user.TenantID, item.ID, input, h.runtime, result)
+	out, applied, err := coordinator.SubmitFileResultCommand(r.Context(), user.TenantID, item.ID, input, h.runtime, result)
 	if err != nil {
-		if errors.Is(err, workerruntime.ErrLeaseExpired) || errors.Is(err, workerruntime.ErrLeaseMismatch) || errors.Is(err, workerruntime.ErrConflict) || errors.Is(err, workerruntime.ErrInvalidTransition) {
+		if errors.Is(err, files.ErrUploadReceiptObjectBusy) {
+			// 对象暂不可发布时回滚结果，保留原租约。Worker 仍可按现有 503 重试策略恢复。
+			httpx.Error(w, r, http.StatusServiceUnavailable, "capture_decode_upload_object_unavailable", "capture decode upload object is temporarily unavailable")
+		} else if errors.Is(err, workerruntime.ErrLeaseExpired) || errors.Is(err, workerruntime.ErrLeaseMismatch) || errors.Is(err, workerruntime.ErrConflict) || errors.Is(err, workerruntime.ErrInvalidTransition) {
 			writeRuntimeError(w, r, err)
 		} else {
 			writeError(w, r, err)
 		}
 		return
 	}
-	h.auditAction(r, "capture_file.decoded", "capture_file", out.ID, "materialize decoded capture pages")
+	if applied {
+		h.auditAction(r, "capture_file.decoded", "capture_file", out.ID, "materialize decoded capture pages")
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"file": out})
+}
+
+func (h *Handler) validateLegacyDecodedPageAssets(w http.ResponseWriter, r *http.Request, tenantID, sourceAssetID string, pages []DecodedPageInput) bool {
+	source, err := h.files.Get(r.Context(), tenantID, sourceAssetID)
+	if err != nil || source.ExamID == "" {
+		httpx.Error(w, r, http.StatusConflict, "capture_source_asset_invalid", "capture source asset is missing or lacks exam ownership")
+		return false
+	}
+	for _, page := range pages {
+		asset, err := h.files.Get(r.Context(), tenantID, page.FileAssetID)
+		if err != nil || asset.ExamID != source.ExamID || asset.HashSHA256 != page.SHA256 {
+			httpx.Error(w, r, http.StatusBadRequest, "decoded_page_asset_invalid", "decoded page asset is missing, has a different hash, or lacks exam ownership")
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) FailFile(w http.ResponseWriter, r *http.Request) {

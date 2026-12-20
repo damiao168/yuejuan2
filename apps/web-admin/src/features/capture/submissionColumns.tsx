@@ -2,7 +2,7 @@ import { Button, Dropdown, Space, Tooltip, Upload, type TableColumnsType } from 
 import { Eye, FileSearch, Image as ImageIcon, MoreHorizontal, RotateCcw } from "lucide-react";
 import { getSafeUserText } from "../../api/client";
 import type { OcrTask, Submission, SubmissionPage } from "../../api/submissions";
-import { StatusTag } from "../../components/StatusTag";
+import { StatusTag } from "../../components/common/StatusTag";
 import type { SubmissionView } from "./captureQueries";
 import { latestTask, summaryString, processingState, statusTone, derivedIssues, issueTone, pageStatusTone, pageStatusLabels, ocrTone, ocrLabel, formatTime } from "./submissionPresentation";
 
@@ -114,10 +114,11 @@ export function capturePageColumns({ previewLoading, previewPage, replacePage, c
     {
       title: "质量问题",
       width: 180,
-      render: (_, page) =>
-        page.quality_issues.length > 0 ? (
+      render: (_, page) => {
+        const issues = page.quality_issues ?? [];
+        return issues.length > 0 ? (
           <Space wrap>
-            {page.quality_issues.map((issue, index) => (
+            {issues.map((issue, index) => (
               <StatusTag key={`${issue.code}-${index}`} tone={issueTone(issue.code)}>
                 {getSafeUserText(issue.message, "图片质量检查未通过")}
               </StatusTag>
@@ -125,7 +126,8 @@ export function capturePageColumns({ previewLoading, previewPage, replacePage, c
           </Space>
         ) : (
           <StatusTag tone="success">无</StatusTag>
-        )
+        );
+      }
     },
     {
       title: "操作",

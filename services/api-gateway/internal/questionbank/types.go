@@ -221,6 +221,7 @@ type SearchFilter struct {
 	WorkflowStatus, DifficultyBand, CognitiveLevel, Copyright, IntendedUse string
 	UsePolicy, MetadataKey, MetadataValue, Mode, Sort                      string
 	PendingAction                                                          string
+	Cursor                                                                 string
 	StatisticsAvailable                                                    *bool
 	Limit, Offset                                                          int
 }
@@ -230,10 +231,11 @@ type SearchItem struct {
 	StatisticsAvailable bool    `json:"statistics_available"`
 }
 type SearchPage struct {
-	Items  []SearchItem `json:"items"`
-	Total  int          `json:"total"`
-	Limit  int          `json:"limit"`
-	Offset int          `json:"offset"`
+	Items      []SearchItem `json:"items"`
+	Total      int          `json:"total"`
+	Limit      int          `json:"limit"`
+	Offset     int          `json:"offset"`
+	NextCursor string       `json:"next_cursor,omitempty"`
 }
 type BankPage struct {
 	Banks  []Bank `json:"banks"`

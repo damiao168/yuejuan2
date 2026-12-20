@@ -1,0 +1,28 @@
+# 叠加在启用了 Redis TLS 的主栈。多副本共享回执和密钥，仅允许评分服务解密。
+services:
+  redis:
+    environment:
+      EDUGRADE_GRADING_RECEIPT_REDIS_PASSWORD_FILE: /run/secrets/grading-receipt-redis-password
+    secrets:
+      - grading-receipt-redis-password
+  grading-agent:
+    environment:
+      EDUGRADE_GRADING_RECEIPT_REDIS_HOST: redis
+      EDUGRADE_GRADING_RECEIPT_REDIS_CA_FILE: /run/secrets/redis-ca/ca.crt
+      EDUGRADE_GRADING_RECEIPT_REDIS_PASSWORD_FILE: /run/secrets/grading-receipt-redis-password
+      EDUGRADE_GRADING_RECEIPT_KEY_FILE: /run/secrets/grading-receipt-key
+      EDUGRADE_GRADING_IDEMPOTENCY_TTL_SECONDS: ${EDUGRADE_GRADING_IDEMPOTENCY_TTL_SECONDS:-900}
+    volumes:
+      - ${EDUGRADE_REDIS_CA_DIR:-./certs/redis-ca}:/run/secrets/redis-ca:ro
+    secrets:
+      - grading-receipt-redis-password
+      - grading-receipt-key
+    depends_on:
+      redis:
+        condition: service_healthy
+
+secrets:
+  grading-receipt-redis-password:
+    file: ${EDUGRADE_GRADING_RECEIPT_REDIS_PASSWORD_HOST_FILE:?provide a dedicated grading Redis password file}
+  grading-receipt-key:
+    file: ${EDUGRADE_GRADING_RECEIPT_KEY_HOST_FILE:?provide the shared grading receipt encryption key file}

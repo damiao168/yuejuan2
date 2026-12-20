@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/opiniondraft"
 	"edugrade-enterprise/services/api-gateway/internal/processing"
 )
 
@@ -55,6 +57,35 @@ func TestProductionStoreGraphRequiresPersonalReviewBookmarkStore(t *testing.T) {
 	stores.Grading.ReviewBookmark = nil
 	if err := validatePostgresStoreValue(reflect.ValueOf(stores.Grading), "stores.Grading"); err == nil || !strings.Contains(err.Error(), "stores.Grading.ReviewBookmark is not configured") {
 		t.Fatalf("production graph accepted missing personal bookmark persistence: %v", err)
+	}
+}
+
+func TestTransactionalApplicationRequiresPostgresPrivateOpinionDrafts(t *testing.T) {
+	// 这里只验证装配边界，存储构造不需要连接数据库。
+	stores, err := NewPostgresApplicationStores(&Infrastructure{
+		Config: config.Config{ModelSecrets: config.ModelSecretConfig{MasterKey: strings.Repeat("x", 32)}},
+		DB:     &sql.DB{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		store opiniondraft.Store
+		want  string
+	}{
+		{name: "missing", want: "is not configured"},
+		{name: "typed nil", store: (*opiniondraft.PostgresStore)(nil), want: "is not configured"},
+		{name: "in memory", store: opiniondraft.NewMemoryStore(), want: "must use PostgreSQL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := stores
+			graph.PrivateOpinionDrafts = tc.store
+			_, err := NewTransactionalApplicationModules(ApplicationDependencies{}, graph)
+			if err == nil || !strings.Contains(err.Error(), "stores.PrivateOpinionDrafts "+tc.want) {
+				t.Fatalf("expected the private opinion draft store to be rejected before assembling routes, got %v", err)
+			}
+		})
 	}
 }
 

@@ -35,11 +35,11 @@ ORDER BY segment.id FOR UPDATE OF segment`, tenantID, group.ID)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return err
 		}
 		count++
@@ -55,7 +55,13 @@ ORDER BY segment.id FOR UPDATE OF segment`, tenantID, group.ID)
 	if count != group.MemberCount {
 		return ErrRevisionConflict
 	}
-	answers, err := s.sourceAnswersWith(ctx, tx, tenantID, group.ExamID, group.QuestionID)
+	// 确认只验证该组的冻结快照和全部成员。同题其他答卷或更晚快照不参与本组决定。
+	answers, err := readPostgresSourceAnswers(ctx, tx, `SELECT `+postgresSourceAnswerColumns+`
+FROM answer_group_member member
+JOIN answer_segment segment ON segment.tenant_id=member.tenant_id AND segment.id=member.segment_id`+postgresSourceAnswerJoins+`
+WHERE member.tenant_id=$1::uuid AND member.group_id=$4::uuid
+  AND segment.question_id=$3::uuid AND segment.deleted_at IS NULL AND snapshot.id=$5::uuid`,
+		tenantID, group.ExamID, group.QuestionID, group.ID, group.ExamQuestionSnapshotID)
 	if err != nil {
 		return err
 	}

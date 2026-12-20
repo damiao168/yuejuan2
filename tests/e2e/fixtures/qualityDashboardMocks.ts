@@ -1,5 +1,5 @@
 import type { Page, Route } from "@playwright/test";
-import type { BackmarkBatch, BackmarkPreviewResponse, BackmarkSummaryResponse, CreateBackmarkBatchRequest, QualityDashboardResponse } from "@edugrade/sdk";
+import type { BackmarkBatch, BackmarkPreviewRequest, BackmarkPreviewResponse, BackmarkSummaryResponse, CreateBackmarkBatchRequest, QualityDashboardResponse } from "@edugrade/sdk";
 import type { SeedPolicy } from "../../../apps/web-admin/src/api/qualityOperations";
 import { installApiMocks } from "./apiMocks";
 
@@ -74,7 +74,8 @@ export async function installQualityDashboardMocks(page: Page, policyStatus: See
     if (path.endsWith("/backmark-preview")) {
       state.previews++;
       await state.previewWait;
-      return json(route, { preview: { affected_count: 20, score_bands: [{ score: 80, count: 20 }], time_range: { from: now, to: now }, selector_hash: "a".repeat(64) } } satisfies BackmarkPreviewResponse);
+      const { selector } = route.request().postDataJSON() as BackmarkPreviewRequest;
+      return json(route, { preview: { affected_count: 20, score_bands: [{ score: 80, count: 20 }], time_range: { from: now, to: now }, school_timezone: selector.school_date_range ? "Asia/Shanghai" : undefined, selector_hash: "a".repeat(64) } } satisfies BackmarkPreviewResponse);
     }
     if (path.endsWith("/backmark-batches") && method === "POST") {
       const body = route.request().postDataJSON() as CreateBackmarkBatchRequest;

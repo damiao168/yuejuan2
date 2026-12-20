@@ -3,16 +3,21 @@ package appeal
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PublishedQuestionAppealPostgresStore) GetPublishedQuestionAppeal(ctx context.Context, tenantID, appealID string) (PublishedQuestionAppeal, error) {
+	if !db.IsCanonicalUUID(appealID) {
+		return PublishedQuestionAppeal{}, ErrNotFound
+	}
 	item, err := scanPublishedQuestionAppeal(s.db.QueryRowContext(ctx, `
 SELECT `+publishedQuestionAppealColumns("")+`
 FROM question_appeal
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, appealID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return PublishedQuestionAppeal{}, ErrNotFound
@@ -97,17 +102,24 @@ func (s *PublishedQuestionAppealPostgresStore) ListPublishedQuestionAppeals(ctx 
 	if err != nil {
 		return nil, err
 	}
+	// 筛选只缩小已验证的考试范围，非规范 UUID 延续原查询的零匹配。
+	exam, validExam := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	student, validStudent := db.OptionalCanonicalUUIDFilter(filter.StudentID)
+	assignee, validAssignee := db.OptionalCanonicalUUIDFilter(filter.AssignedTo)
+	if !validExam || !validStudent || !validAssignee {
+		return []PublishedQuestionAppeal{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+publishedQuestionAppealColumns("")+`
 FROM question_appeal
 WHERE tenant_id = $1
-  AND ($2 = '' OR exam_id::text = $2)
-  AND ($3 = '' OR student_id::text = $3)
-  AND ($4 = '' OR assigned_to::text = $4)
+  AND ($2::uuid IS NULL OR exam_id = $2::uuid)
+  AND ($3::uuid IS NULL OR student_id = $3::uuid)
+  AND ($4::uuid IS NULL OR assigned_to = $4::uuid)
   AND ($5 = '' OR status = $5)
   AND `+auth.ExamCollectionPredicate("question_appeal.exam_id", 6)+`
 ORDER BY created_at DESC, id DESC
-`, append([]any{tenantID, filter.ExamID, filter.StudentID, filter.AssignedTo, filter.Status}, accessArgs...)...)
+`, append([]any{tenantID, exam, student, assignee, filter.Status}, accessArgs...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Drawer } from "antd";
 import { Bot, LoaderCircle } from "lucide-react";
-import { ErrorBoundary } from "../../components/ErrorBoundary";
+import { ErrorBoundary } from "../../components/common/ErrorBoundary";
 import type { SessionUser } from "../../auth/session";
 import { canUseSchoolAssistant } from "./navigation";
 import { useSchoolAssistant, type AssistantContext } from "./useSchoolAssistant";
@@ -53,7 +53,7 @@ function AccountAssistant({ user, accountKey, onNavigate, locationKey, children 
   return <AssistantState.Provider value={value}>
     <ConversationSessionContext.Provider value={session}>
     {children}
-    <Drawer title="学校 AI 助手" open={drawerOpen} onClose={close} width="min(620px, 100vw)" className="school-assistant-drawer" styles={{ body: { padding: 0 } }}>
+    <Drawer title="学校 AI 助手" open={drawerOpen} onClose={close} size="min(620px, 100vw)" className="school-assistant-drawer" styles={{ body: { padding: 0 } }}>
       {/* 模块加载失败只影响助手抽屉；关闭它不能重载或丢弃主页面正在编辑的工作。 */}
       {drawerOpen && <ErrorBoundary fallback={<div role="alert" className="school-assistant-loading"><p>助手暂时无法加载。可以关闭助手继续当前工作，保存后刷新页面再试。</p><Button onClick={close}>关闭助手</Button></div>}>
         <Suspense fallback={<output aria-live="polite" aria-atomic="true" className="school-assistant-loading" style={{ display: "block" }}>正在加载学校 AI 助手</output>}><SchoolConversation user={user} initialContext={assistant.context} compact onNavigate={value.navigate} /></Suspense>

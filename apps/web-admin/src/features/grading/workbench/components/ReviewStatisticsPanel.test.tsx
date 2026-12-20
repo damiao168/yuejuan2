@@ -14,14 +14,17 @@ const state = vi.hoisted(() => ({ statistics: {
 vi.mock("../hooks/useReviewStatistics", () => ({ useReviewStatistics: () => ({ ...state, focused: true, refresh: vi.fn() }) }));
 const scope = { examId: "exam", tenantId: "tenant", actorId: "teacher", personalScope: true };
 beforeEach(() => {
-  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn() })));
+  // Ant Design 会探测滚动条伪元素，jsdom 只支持普通元素。这里仍用实际元素样式计算表格。
+  const elementStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation(element => elementStyle(element));
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("逐题平均分展示", () => {
   it("只显示当前题的平均分和份数，换题后不沿用其他题或全场指标", () => {
     const { rerender } = render(<ReviewStatisticsPanel {...scope} questionId="first" questionNo="1" />);
-    const summary = screen.getByRole("region", { name: "本人逐题平均分" }).querySelector(".review-statistics-totals")!;
+    const summary = screen.getByRole("region", { name: "本人逐题平均分" }).querySelector('[aria-live="polite"]')!;
     expect(summary.textContent).toContain("第 1 题平均分0 分");
     expect(summary.textContent).toContain("已评分2 份");
     expect(summary.textContent).not.toMatch(/99|88|100/);

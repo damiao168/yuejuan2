@@ -3,7 +3,7 @@ import { Alert, App, Button, InputNumber, Select, Space, Spin } from "antd";
 import { getBusinessCommandSession } from "../../../../api/businessCommand";
 import { getGradingAIPlan, probeGradingAIModel, saveGradingAIPlan, type GradingAIModel, type GradingAIPlan, type GradingAIPlanResponse } from "../../../../api/gradingAIPlan";
 import { formatError } from "../gradingWorkbench.model";
-import "./gradingAI.css";
+import styles from "./gradingAI.module.css";
 
 export const gradingAIModeLabels: Record<string, string> = {
   single: "单模型评分",
@@ -17,7 +17,7 @@ export function GradingAIPlanDescription({ plan, showScope = true, showConfirmat
   const primary = plan.decision_config.primary_allowed_diff_points;
   const teacher = plan.decision_config.teacher_allowed_diff_points;
   const multiModel = plan.effective_mode === "dual" || plan.effective_mode === "dual_conditional_arbiter";
-  return <div className="grading-ai-plan-summary">
+  return <div className={styles.summary}>
     <strong>{gradingAIModeLabels[plan.effective_mode] ?? "AI 评分"}</strong>
     {showScope ? <p>仅用于解答、计算、证明等大题；选择题和填空题不使用本方案。</p> : null}
     <p>{plan.effective_mode === "single" ? `使用 ${plan.single_model?.display_name || plan.single_model?.model_name || "当前可用模型"}。确认后按单模型生成建议分。` : names}</p>
@@ -48,7 +48,7 @@ export function GradingAIPlanSummary({ examId, onConfigure }: Readonly<{ examId:
     void getGradingAIPlan(examId).then(result => { if (!disposed && session === getBusinessCommandSession()) setData(result); }).catch(reason => { if (!disposed && session === getBusinessCommandSession()) setError(formatError(reason)); });
     return () => { disposed = true; };
   }, [examId]);
-  return <section aria-label="本次大题 AI 评分方式" className="grading-ai-plan-before-start">
+  return <section aria-label="本次大题 AI 评分方式" className={styles.beforeStart}>
     {data ? data.plan.confirmed_at ? <details><summary>已确认 · {gradingAIModeLabels[data.plan.effective_mode] ?? "AI 评分"} · 查看本次方案</summary><GradingAIPlanDescription plan={data.plan} /></details> : <GradingAIPlanDescription plan={data.plan} /> : error ? <Alert type="warning" message="AI 方案暂未读到" description={error} /> : <Spin size="small" />}
     {onConfigure ? <Button type="link" onClick={onConfigure}>{data?.can_configure === false ? "查看本场 AI 评分方案" : "配置本场 AI 评分"}</Button> : null}
   </section>;
@@ -149,7 +149,7 @@ function ScopedGradingAIPlanSettings({ examId, onSaved }: Readonly<{ examId: str
   const selectedModels = data?.available_models.filter(model => [a, b, c].includes(model.model_config_id)) ?? [];
   const unverifiedModels = selectedModels.filter(model => model.vision_probe_status !== "passed" && !probeRows.some(row => row.key === probeKey(model) && row.status === "passed"));
   const failedModels = selectedModels.filter(model => probeRows.some(row => row.key === probeKey(model) && row.status === "failed") && model.vision_probe_status !== "passed");
-  return <section className="grading-ai-plan-settings" aria-label="本场大题 AI 评分方案">
+  return <section className={styles.settings} aria-label="本场大题 AI 评分方案">
     <h2>本场大题 AI 评分方案</h2>
     <p>仅用于解答、计算、证明题；选择题和填空题不使用。可确认单模型方案。</p>
     {error ? <Alert type="warning" showIcon message={error} /> : null}
@@ -159,7 +159,7 @@ function ScopedGradingAIPlanSettings({ examId, onSaved }: Readonly<{ examId: str
       {/* 服务端明确只读时，不展示保存和主动探测入口；旧响应缺少字段时保留原有交互。 */}
       {data.can_configure === false ? <p>{data.plan.confirmed_at ? "方案已确认。如需修改，请联系学校管理员。" : "方案尚未确认，请联系学校管理员。"}</p> : <>
       <details open={!data.plan.confirmed_at}><summary>{data.plan.confirmed_at ? "修改评分方案" : "设置评分方案"}</summary>
-      <div className="grading-ai-plan-fields">
+      <div className={styles.fields}>
         <label>评分模型 A<Select disabled={Boolean(probing) || saving} aria-label="评分模型 A" value={a || undefined} options={options} onChange={setA} placeholder="选择可用模型" /></label>
         <label>评分模型 B（可选）<Select disabled={Boolean(probing) || saving} aria-label="评分模型 B（可选）" allowClear value={b || undefined} options={options} onChange={value => setB(value || "")} placeholder="未配置时采用单模型" /></label>
         <label>第三评分模型（可选）<Select disabled={Boolean(probing) || saving} aria-label="第三评分模型（可选）" allowClear value={c || undefined} options={options} onChange={value => setC(value || "")} placeholder="选择能力更强的模型" /></label>
@@ -167,17 +167,17 @@ function ScopedGradingAIPlanSettings({ examId, onSaved }: Readonly<{ examId: str
       <Button loading={Boolean(probing)} disabled={saving || !unverifiedModels.length} onClick={() => void probe(unverifiedModels)}>{unverifiedModels.length ? `检测所选模型图片能力（${unverifiedModels.length} 个）` : "所选模型图片能力均已通过"}</Button>
       {failedModels.length ? <Button disabled={Boolean(probing) || saving} onClick={() => void probe(failedModels)}>只重试未通过模型（{failedModels.length} 个）</Button> : null}
       {probeRows.length ? <ul aria-label="本次图片能力检测结果">{probeRows.filter(row => selectedModels.some(model => row.key === probeKey(model))).map(row => <li key={row.key}>{row.name}：{row.message}</li>)}</ul> : null}
-      <details><summary>逐个模型检查</summary><div className="grading-ai-probe-list">{selectedModels.map(model => <div key={model.model_config_id}><span>{model.display_name || model.model_name} · {model.vision_probe_status === "passed" ? "图片能力已检测" : model.vision_probe_status === "failed" ? "图片能力检测未通过" : "图片能力尚未检测"}</span><Button size="small" disabled={Boolean(probing) || saving} onClick={() => void probe([model])}>检测图片能力</Button>{model.vision_probe_reason && model.vision_probe_status !== "passed" ? <small>{model.vision_probe_reason}</small> : null}</div>)}</div></details>
+      <details><summary>逐个模型检查</summary><div className={styles.probeList}>{selectedModels.map(model => <div key={model.model_config_id}><span>{model.display_name || model.model_name} · {model.vision_probe_status === "passed" ? "图片能力已检测" : model.vision_probe_status === "failed" ? "图片能力检测未通过" : "图片能力尚未检测"}</span><Button size="small" disabled={Boolean(probing) || saving} onClick={() => void probe([model])}>检测图片能力</Button>{model.vision_probe_reason && model.vision_probe_status !== "passed" ? <small>{model.vision_probe_reason}</small> : null}</div>)}</div></details>
       {selectedModels.length ? <small>检测可能调用模型；同配置的检测结果可复用。保存方案不会调用模型。</small> : null}
       {probeNotice ? <p role="status">{probeNotice}</p> : null}
       <section aria-label="编辑中的分差设置">
         <h3>编辑中的分差设置</h3>
-        <div className="grading-ai-plan-fields">
+        <div className={styles.fields}>
           <label>前两模型允许分差<InputNumber aria-label="前两模型允许分差" min={0} max={1000} value={primary} suffix="分" disabled={!requiresThresholds} placeholder="请手动填写" onChange={value => setPrimary(value)} /></label>
           {hasIndependentThirdModel ? <label>三评后允许分差<InputNumber aria-label="三评后允许分差" min={primary ?? 0} max={1000} value={teacher} suffix="分" placeholder="请手动填写" onChange={value => setTeacher(value)} /></label> : null}
         </div>
         {requiresThresholds ? <p>{hasIndependentThirdModel ? "两个分差均必填，可填 0；第二项不得小于第一项。A、B 分差超过第一项时才调用第三模型。" : "填写 A、B 允许分差，可填 0；分差以内取均分，超过则转教师处理。"}</p> : <p>{modelA ? "当前为单模型，无需填写分差。" : "请先选择评分模型。"}</p>}
-        <details className="grading-ai-thresholds"><summary>计算规则</summary>
+        <details className={styles.thresholds}><summary>计算规则</summary>
           {requiresThresholds ? <>
             <p>按未取整分比较；相差恰好等于第一项时，{hasIndependentThirdModel ? "不触发第三评分。" : "取 A、B 均分。"}最终向上取整，不超过满分。</p>
             {hasIndependentThirdModel ? <p>三评按 A 25%、B 25%、C 50% 汇总。C 与 A、B 均分的差值超过第二项，或三者极差超过第二项的两倍时，转教师处理。</p> : null}

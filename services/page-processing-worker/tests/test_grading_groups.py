@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from page_processing.grading_groups import grading_group_crops
 from page_processing.registration import (
     RegistrationError,
@@ -11,6 +12,8 @@ from page_processing.registration import (
     required_template_regions,
 )
 from page_processing.runner import Runner
+
+LEASE = TaskLeaseContext("task-1", "lease-1", "page-processing", "worker-1")
 
 
 def _fixture():
@@ -62,12 +65,12 @@ def test_individual_mode_requires_no_shared_image_and_keeps_existing_crops():
 def test_runner_uploads_group_once_and_attaches_same_version_to_each_child():
     image, regions = _fixture()
     uploads = []
-    def upload(task, owner_type, owner_id, name, png):
+    def upload(task, owner_type, owner_id, name, png, *, lease):
         uploads.append((owner_type, owner_id, name, png))
         return {"id": name, "hash_sha256": "a" * 64}
     runner = Runner(SimpleNamespace(upload_asset=upload), None)
     heartbeat = SimpleNamespace(raise_if_failed=lambda: None)
-    result = runner._upload_segment_crops({}, image, regions, "answer_segment_crop", "run-1", heartbeat)
+    result = runner._upload_segment_crops({}, image, regions, "answer_segment_crop", "run-1", LEASE, heartbeat)
     assert len(uploads) == 4
     assert sum(name.startswith("grading-group") for _, _, name, _ in uploads) == 1
     assert [row["question_id"] for row in result] == ["q12", "q13", "q14"]
@@ -86,12 +89,12 @@ def test_independent_group_creates_missing_member_without_fabricating_child_crop
     frozen = copy.deepcopy((regions, group))
     uploads = []
 
-    def upload(_task, _owner_type, _owner_id, name, _png):
+    def upload(_task, _owner_type, _owner_id, name, _png, *, lease):
         uploads.append(name)
         return {"id": name, "hash_sha256": "a" * 64}
 
     runner = Runner(SimpleNamespace(upload_asset=upload), None)
-    rows = runner._upload_segment_crops({}, image, regions, "answer_segment_crop", "run-1",
+    rows = runner._upload_segment_crops({}, image, regions, "answer_segment_crop", "run-1", LEASE,
                                        SimpleNamespace(raise_if_failed=lambda: None), [group])
     assert (regions, group) == frozen
     assert len(uploads) == 1 + len(regions)

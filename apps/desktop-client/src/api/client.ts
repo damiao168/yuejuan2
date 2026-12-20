@@ -1,78 +1,31 @@
-import { getApiErrorMessage } from "./userError";
+import { ApiClientError, createEduGradeTransport, getDesktopApiErrorMessage, isSessionExpiryResponse, readTransportError, type TransportErrorDetails } from "@edugrade/auth-client";
+import { EduGradeApi } from "@edugrade/sdk";
 
-export interface ApiErrorPayload {
-  error?: {
-    code?: string;
-    message?: string;
-  };
-  code?: string;
-  message?: string;
-  request_id?: string;
-  trace_id?: string;
-  field_errors?: Record<string, string[]>;
-  conflict_revision?: number;
-}
-
-export class ApiClientError extends Error {
-  status: number;
-  code: string;
-  requestId?: string;
-  traceId?: string;
-  fieldErrors?: Record<string, string[]>;
-  conflictRevision?: number;
-
-  constructor(status: number, code: string, message: string, context: Pick<ApiErrorPayload, "request_id" | "trace_id" | "field_errors" | "conflict_revision"> = {}) {
-    super(message);
-    this.name = "ApiClientError";
-    this.status = status;
-    this.code = code;
-    this.requestId = context.request_id;
-    this.traceId = context.trace_id;
-    this.fieldErrors = context.field_errors;
-    this.conflictRevision = context.conflict_revision;
-  }
-}
+export { ApiClientError, type ApiErrorPayload } from "@edugrade/auth-client";
+export type { SystemStatusResponse as SystemStatus } from "@edugrade/sdk";
 
 export interface DesktopApiClientOptions {
   baseUrl: string;
   getToken?: () => string | null;
-}
-
-export interface SystemStatus {
-  status: "healthy" | "degraded";
-  service: string;
-  environment: string;
-  version: string;
-  started_at: string;
-  generated_at: string;
-  uptime_sec: number;
-  dependencies: {
-    name: string;
-    status: "ok" | "error" | "not_configured";
-    error?: string;
-    detail?: string;
-    duration_ms: number;
-    checked_at: string;
-  }[];
-  observability: {
-    log_format: string;
-    system_log_stream: string;
-    audit_log_stream: string;
-    request_id_header: string;
-    trace_id_header: string;
-    slow_request_threshold_ms: number;
-    slow_query_log: string;
-    sensitive_log_policy: string;
-  };
+  onSessionExpired?: () => void;
 }
 
 export class DesktopApiClient {
   private readonly baseUrl: string;
   private readonly getToken?: () => string | null;
+  private readonly onSessionExpired?: () => void;
+  private readonly transport = createEduGradeTransport({
+    url: (path) => this.url(path),
+    authMode: "bearer",
+    getToken: () => this.getToken?.() ?? null,
+    createError: toError,
+    watchSession: (path, _credentials, authorization) => this.watchSessionExpiry(path, authorization ?? null),
+  });
 
   constructor(options: DesktopApiClientOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
     this.getToken = options.getToken;
+    this.onSessionExpired = options.onSessionExpired;
   }
 
   url(path: string): string {
@@ -87,63 +40,39 @@ export class DesktopApiClient {
     return token ? `Bearer ${token}` : null;
   }
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
-    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
-    if (init.body && !headers.has("Content-Type") && !isFormData) {
-      headers.set("Content-Type", "application/json");
-    }
-    const authorization = this.authorizationHeader();
-    if (authorization) {
-      headers.set("Authorization", authorization);
-    }
-    addIdempotencyHeader(path, init.method, headers);
-    const response = await fetch(this.url(path), { ...init, headers });
-    if (!response.ok) {
-      throw await apiClientErrorFromResponse(response);
-    }
-    if (response.status === 204) {
-      return undefined as T;
-    }
-    return (await response.json()) as T;
+  /** 只报告本次请求携带令牌时的 401，普通请求和上传共用此判断。 */
+  watchSessionExpiry(path: string, authorization: string | null) {
+    return (error: ApiClientError) => {
+      if (!authorization || authorization !== this.authorizationHeader() || !isSessionExpiryResponse(path, error)) return;
+      this.onSessionExpired?.();
+    };
+  }
+
+  request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.transport.request<T>(path, init);
+  }
+
+  upload<T>(path: string, body: FormData, onProgress: (percent: number) => void): Promise<T> {
+    // 保留桌面旧直传的无幂等头行为。扫描队列使用按偏移确认的分片协议。
+    return this.transport.upload<T>(path, body, onProgress, { requiresIdempotency: false });
   }
 
   async health() {
-    return this.request<Record<string, unknown>>("/health");
+    // 登录前只检查网关连通性，不调用需要 system:read 的系统诊断。
+    return new EduGradeApi(this).getGatewayHealth();
   }
 
   async systemStatus() {
-    return this.request<SystemStatus>("/api/v1/system/status");
+    return new EduGradeApi(this).getSystemStatus();
   }
 
   async requestBlob(path: string, init: RequestInit = {}) {
-    const headers = new Headers(init.headers);
-    const authorization = this.authorizationHeader();
-    if (authorization) {
-      headers.set("Authorization", authorization);
-    }
-    addIdempotencyHeader(path, init.method, headers);
-    const response = await fetch(this.url(path), { ...init, headers });
-    if (!response.ok) {
-      throw await apiClientErrorFromResponse(response);
-    }
+    const response = await this.transport.send(path, init);
     return {
       blob: await response.blob(),
       contentType: response.headers.get("Content-Type") ?? "application/octet-stream",
       filename: filenameFromDisposition(response.headers.get("Content-Disposition"))
     };
-  }
-}
-
-function addIdempotencyHeader(path: string, method: string | undefined, headers: Headers) {
-  // 默认键只覆盖这一次请求；跨重试保持同一业务操作时，调用方必须传入已保存的键。
-  const normalizedMethod = (method ?? "GET").toUpperCase();
-  if (!["POST", "PUT", "PATCH", "DELETE"].includes(normalizedMethod) || path.startsWith("/api/v1/auth/")) {
-    return;
-  }
-  if (!headers.has("Idempotency-Key")) {
-    headers.set("Idempotency-Key", crypto.randomUUID());
   }
 }
 
@@ -188,14 +117,12 @@ function isLoopbackHost(hostname: string) {
 }
 
 export async function apiClientErrorFromResponse(response: Response): Promise<ApiClientError> {
-  try {
-    const payload = (await response.json()) as ApiErrorPayload;
-    // 页面只展示已知错误码的本地文案，追踪号和字段冲突信息另存，避免直接显示服务端内部消息。
-    const code = payload.error?.code ?? payload.code ?? "request_failed";
-    return new ApiClientError(response.status, code, getApiErrorMessage(code, response.status), payload);
-  } catch {
-    return new ApiClientError(response.status, "request_failed", getApiErrorMessage("request_failed", response.status));
-  }
+  return toError(await readTransportError(response));
+}
+
+function toError({ status, code, payload, retryAfterSeconds }: TransportErrorDetails): ApiClientError {
+  // 页面展示本地文案，追踪号和冲突信息独立传递。
+  return new ApiClientError(status, code, getDesktopApiErrorMessage(code, status), payload, retryAfterSeconds);
 }
 
 function filenameFromDisposition(disposition: string | null): string | undefined {

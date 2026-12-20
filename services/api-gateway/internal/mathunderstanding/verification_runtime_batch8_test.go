@@ -120,6 +120,9 @@ func assertBatch8AcceptedVerification(t *testing.T, f batch8VerificationFixture)
 		t.Fatalf("lease completion changed: %#v", task)
 	}
 	want := map[string]any{"artifact_id": current.ID, "artifact_version": float64(2), "parent_artifact_id": parent.ID, "correction_revision": float64(0), "superseded": false}
+	want["callback_payload_sha256"], _ = mathCompletionFingerprint([]MathVerification{batch8VerificationCheck()})
+	want["artifact_sha256"], _ = mathCompletionFingerprint(current)
+	want["artifact_was_current"] = true
 	if !reflect.DeepEqual(task.Result, want) || task.ResultPayloadHash == "" || len(f.artifacts.artifacts) != 2 || f.artifacts.next != 3 {
 		t.Fatalf("activation receipt changed: task=%#v artifacts=%#v next=%d", task, f.artifacts.artifacts, f.artifacts.next)
 	}
@@ -213,11 +216,20 @@ func TestVerificationBatch8SupersededCompletionRetainsCurrentEvidence(t *testing
 			response := completeBatch8Verification(t, f, f.lease, 18, batch8VerificationCheck())
 			current, _, task := batch8StoredState(t, f)
 			want := map[string]any{"artifact_id": f.parent.ID, "artifact_version": float64(1), "correction_revision": float64(0), "superseded": true}
+			want["callback_payload_sha256"], _ = mathCompletionFingerprint([]MathVerification{batch8VerificationCheck()})
 			if response.Code != http.StatusOK || response.Body.String() != "{\"superseded\":true}\n" || !reflect.DeepEqual(current, before) || !reflect.DeepEqual(task.Result, want) {
 				t.Fatalf("superseded task activated stale evidence: http=%d body=%s current=%#v task=%#v", response.Code, response.Body.String(), current, task)
 			}
 			if task.Status != workerruntime.StatusSucceeded || task.DurationMS != 18 || len(f.artifacts.artifacts) != beforeCount || f.artifacts.next != beforeNext {
 				t.Fatalf("superseded completion changed artifact history: %#v", task)
+			}
+			// 旧核验没有派生产物，仍须拒绝改变过的核验内容。
+			replay := completeBatch8Verification(t, f, f.lease, 18, batch8VerificationCheck())
+			check := batch8VerificationCheck()
+			check.ReasonCode = "different_result"
+			changed := completeBatch8Verification(t, f, f.lease, 18, check)
+			if replay.Code != http.StatusOK || replay.Body.String() != response.Body.String() || changed.Code != http.StatusConflict {
+				t.Fatalf("superseded outcome replay=%d changed=%d", replay.Code, changed.Code)
 			}
 			reportBatch8VerificationState(t, f, response)
 		})

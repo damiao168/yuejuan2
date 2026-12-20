@@ -12,6 +12,10 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/grading"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"edugrade-enterprise/services/api-gateway/internal/scoreunit"
 )
 
 const ImageProtocolVersion = "grading-image-v3"
@@ -139,59 +143,59 @@ func imageRequest(input AdapterInput) (imageAgentRequest, error) {
 	return request, nil
 }
 
-func (a *HTTPAdapter) imageRequest(ctx context.Context, path string, request imageAgentRequest) (imageAgentResponse, error) {
+func (a *HTTPAdapter) imageRequest(ctx context.Context, path string, request imageAgentRequest) (imageAgentResponse, bool, error) {
+	var result imageAgentResponse
 	if a.baseURL == "" || len(a.token) < 32 || a.policy.ModelVersion == "" {
-		return imageAgentResponse{}, &GradingAgentError{Code: "visual_model_not_configured"}
+		return result, false, &GradingAgentError{Code: "visual_model_not_configured"}
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return imageAgentResponse{}, err
+		return result, false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+path, bytes.NewReader(body))
+	req, err := httpx.NewInternalRequest(ctx, http.MethodPost, a.baseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return imageAgentResponse{}, err
+		return result, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Idempotency-Key", request.RequestID)
 	response, err := a.client.Do(req)
 	if err != nil {
-		return imageAgentResponse{}, &GradingAgentError{Code: "adapter_transport_error", Retryable: false, cause: err}
+		return result, true, &GradingAgentError{Code: "adapter_transport_error", Retryable: false, cause: err}
 	}
 	defer response.Body.Close()
 	var raw bytes.Buffer
 	if _, err := raw.ReadFrom(http.MaxBytesReader(nil, response.Body, maxGradingAgentResponseBytes)); err != nil {
-		return imageAgentResponse{}, &GradingAgentError{Code: "agent_response_too_large", cause: err}
+		return result, true, &GradingAgentError{Code: "agent_response_too_large", cause: err}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return imageAgentResponse{}, parseAgentError(raw.Bytes(), response.StatusCode, ImageProtocolVersion, request.RequestID)
+		return result, true, parseAgentError(raw.Bytes(), response.StatusCode, ImageProtocolVersion, request.RequestID)
 	}
-	var result imageAgentResponse
 	decoder := json.NewDecoder(&raw)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil {
-		return result, &GradingAgentError{Code: "agent_response_invalid", cause: err}
+		return result, true, &GradingAgentError{Code: "agent_response_invalid", cause: err}
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
-		return result, ErrInvalidModelOutput
+		return result, true, ErrInvalidModelOutput
 	}
 	if result.SchemaVersion != ImageProtocolVersion || result.RequestID != request.RequestID {
-		return result, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
+		return result, true, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
 	}
 	if result.Telemetry.Attempts < 1 || result.Telemetry.Attempts > 2 || result.Telemetry.Adapter != a.adapterType || result.Telemetry.Provider != a.providerKey || result.Telemetry.Deployment != a.deploymentKey || result.Telemetry.Region != a.deploymentRegion || validateSuccessDiagnostics(result.Telemetry) != nil {
-		return result, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
+		return result, true, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
 	}
 	if err := ValidateStudentObservation(result.Observation, request.InputVersionID, request.StudentImage.SHA256, request.Members); err != nil {
-		return result, attachResponseDiagnostics(err, result.Telemetry)
+		return result, true, attachResponseDiagnostics(err, result.Telemetry)
 	}
 	expectedBinding := imageModelBinding(request.ManagedModel)
 	if request.Observation != nil {
 		expectedBinding = request.Observation.ModelBinding
 	}
 	if request.ManagedModel == nil || result.Observation.ModelBinding != expectedBinding {
-		return result, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
+		return result, true, attachResponseDiagnostics(ErrInvalidModelOutput, result.Telemetry)
 	}
-	return result, nil
+	return result, true, nil
 }
 
 // ValidateStudentObservation 按成员校验证据，不允许漏题、重复证据身份或用空字符串把不清晰当成空白。
@@ -251,7 +255,7 @@ func ValidateStudentObservation(observation StudentObservation, inputVersionID, 
 			return ErrInvalidModelOutput
 		}
 		for _, evidence := range member.Evidence {
-			if evidence.EvidenceID == "" || seenEvidence[evidence.EvidenceID] || !validObservationBBox(evidence.BBox) {
+			if evidence.EvidenceID == "" || seenEvidence[evidence.EvidenceID] || !gradingevidence.ValidNormalizedCropBox(evidence.BBox) {
 				return ErrInvalidModelOutput
 			}
 			seenEvidence[evidence.EvidenceID] = true
@@ -260,19 +264,7 @@ func ValidateStudentObservation(observation StudentObservation, inputVersionID, 
 	return nil
 }
 
-func validObservationBBox(bbox []float64) bool {
-	if len(bbox) != 4 {
-		return false
-	}
-	for _, value := range bbox {
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			return false
-		}
-	}
-	return bbox[2] > 0 && bbox[3] > 0 && bbox[0]+bbox[2] <= 1.000001 && bbox[1]+bbox[3] <= 1.000001
-}
-
-func (a *HTTPAdapter) gradeImage(ctx context.Context, input AdapterInput) (AdapterOutput, error) {
+func (a *HTTPAdapter) gradeImage(ctx context.Context, input AdapterInput) (result AdapterOutput, gradeErr error) {
 	// 待处理任务沿用创建时冻结的版本；不能因部署开关变化而换用另一套比较提示词。
 	if !supportedImageComparisonPrompt(a.policy.PromptVersion) || input.ModelPolicy.PromptVersion != a.policy.PromptVersion {
 		return AdapterOutput{}, ErrWorkerResultVersionConflict
@@ -282,7 +274,11 @@ func (a *HTTPAdapter) gradeImage(ctx context.Context, input AdapterInput) (Adapt
 		return AdapterOutput{}, err
 	}
 	request.ModelPolicy = a.policy
-	response, err := a.imageRequest(ctx, "/grading/grade-image-v3", request)
+	response, attempted, err := a.imageRequest(ctx, "/grading/grade-image-v3", request)
+	if attempted && a.requestObserver != nil {
+		// 以最终量规校验结果记账。探测、独立观察和发送前校验失败不算评分调用。
+		defer func() { a.requestObserver.ObserveAIGradingRequest("v3", gradeErr == nil) }()
+	}
 	if err != nil {
 		return a.failureOutput(input.RequestID, err), err
 	}
@@ -308,19 +304,15 @@ func projectImageJudgments(output *AdapterOutput, input AdapterInput) error {
 	if len(input.Rubric.Deductions) > 0 {
 		return &GradingAgentError{Code: "image_rubric_deductions_unsupported"}
 	}
-	points := map[string]float64{}
-	labels := map[string]string{}
-	var maximum float64
-	for _, point := range input.Rubric.Points {
-		if point.ID == "" || points[point.ID] != 0 || point.Score <= 0 || math.IsNaN(point.Score) || math.IsInf(point.Score, 0) {
-			return ErrInvalidModelOutput
-		}
-		points[point.ID] = point.Score
-		labels[point.ID] = point.Description
-		maximum += point.Score
-	}
-	if len(points) == 0 || maximum > input.Question.Score+0.000001 {
+	maximum, validRubric := gradingevidence.RubricPointsTotal(input.Rubric.Points)
+	questionScore, validQuestion := scoreunit.FromStored(input.Question.Score)
+	// 图像比较允许量规只覆盖可评分的部分，所有权重相加仍不能超过冻结题分。
+	if !validRubric || !validQuestion || maximum > questionScore {
 		return ErrInvalidModelOutput
+	}
+	points := make(map[string]paper.RubricPoint, len(input.Rubric.Points))
+	for _, point := range input.Rubric.Points {
+		points[point.ID] = point
 	}
 	if len(output.ImageJudgments) != len(points) || output.Observation == nil {
 		return ErrInvalidModelOutput
@@ -343,7 +335,7 @@ func projectImageJudgments(output *AdapterOutput, input AdapterInput) error {
 	output.Evidence = nil
 	output.Confidence = member.Confidence
 	for _, judgment := range output.ImageJudgments {
-		weight, ok := points[judgment.CriterionID]
+		point, ok := points[judgment.CriterionID]
 		if !ok || strings.TrimSpace(judgment.Reason) == "" {
 			return ErrInvalidModelOutput
 		}
@@ -370,15 +362,17 @@ func projectImageJudgments(output *AdapterOutput, input AdapterInput) error {
 				ids = append(ids, unique)
 				output.Evidence = append(output.Evidence, grading.Evidence{Type: "observation", EvidenceID: unique, RubricPointID: judgment.CriterionID, AnswerSegment: input.SegmentID, AnswerText: item.Text, Location: "student_image:" + input.CropSHA256, BBox: item.BBox, Confidence: 0})
 			}
-			output.MatchedPoints = append(output.MatchedPoints, grading.PointResult{Code: judgment.CriterionID, Label: labels[judgment.CriterionID], Score: weight, Reason: judgment.Reason, EvidenceIDs: ids})
+			output.MatchedPoints = append(output.MatchedPoints, grading.PointResult{Code: judgment.CriterionID, Label: point.Description, Score: point.Score, Reason: judgment.Reason, EvidenceIDs: ids})
 		case "contradicted", "uncertain":
 			// 未得分项的 Score 表示该项可得分值；总分只累加 MatchedPoints，不能把它当已得分。
-			output.MissingPoints = append(output.MissingPoints, grading.PointResult{Code: judgment.CriterionID, Label: labels[judgment.CriterionID], Score: weight, Reason: judgment.Status + ": " + judgment.Reason})
+			output.MissingPoints = append(output.MissingPoints, grading.PointResult{Code: judgment.CriterionID, Label: point.Description, Score: point.Score, Reason: judgment.Status + ": " + judgment.Reason})
 		default:
 			return ErrInvalidModelOutput
 		}
 	}
-	DeriveSuggestedScore(output)
+	if err := DeriveSuggestedScore(output); err != nil {
+		return err
+	}
 	output.NeedsHumanReview = true
 	output.RiskFlags = appendFlag(output.RiskFlags, "human_review_required")
 	if member.Presence != "present" {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { act, type ComponentProps, type PropsWithChildren } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAllReviewDraftFallbacks, loadReviewDraftFallback, saveReviewDraftFallback } from "../../../auth/reviewDraftFallback";
@@ -30,7 +30,15 @@ const mocks = vi.hoisted(() => ({
   offset: { x: 0, y: 0 }, viewportRef: { current: null }
 }));
 
-vi.mock("antd", () => ({ App: { useApp: () => ({ message: mocks.notify, modal: { confirm: mocks.confirm } }) }, Alert: () => null, Button: () => null, Space: () => null, Drawer: () => null }));
+vi.mock("antd", () => ({
+  App: { useApp: () => ({ message: mocks.notify, modal: { confirm: mocks.confirm } }) },
+  Alert: () => null,
+  Button: () => null,
+  Space: () => null,
+  Drawer: () => null,
+  // 此套件验证阅卷状态与竞态，主题渲染由使用真实组件的浏览器检查覆盖。
+  ConfigProvider: ({ children }: PropsWithChildren) => children
+}));
 vi.mock("./components/ReviewStatisticsPanel", () => ({ ReviewStatisticsPanel: () => null }));
 vi.mock("./components/ReviewBookmarks", () => ({ ReviewBookmarkControls: () => null, ReviewBookmarksDrawer: () => null }));
 vi.mock("./hooks/usePersonalReviewBookmarks", () => ({ usePersonalReviewBookmarks: () => ({ state: { isSuccess: true, data: { marked: mocks.bookmarkMarked } }, busy: false, error: "", uncertainTask: "" }) }));
@@ -85,7 +93,7 @@ vi.mock("./components/RegionScoreEditor", () => ({
   RegionScoreEditor: (value: Record<string, unknown>) => { mocks.region = value; return null; }
 }));
 vi.mock("./components/FrozenQuestionReference", () => ({ FrozenQuestionReference: () => null }));
-vi.mock("../../../components/PageState", () => ({ LoadingState: () => null, ErrorState: () => null, EmptyState: () => null }));
+vi.mock("../../../components/common/PageState", () => ({ LoadingState: () => null, ErrorState: () => null, EmptyState: () => null }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

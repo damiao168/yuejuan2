@@ -154,6 +154,56 @@ func TestHTTPAgentNativeToolRoundTripForBothAdapters(t *testing.T) {
 	}
 }
 
+func TestHTTPAgentDispatchHookRunsOnlyAfterLocalValidation(t *testing.T) {
+	var requests, admissions atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if sent := requests.Add(1); admissions.Load() != sent {
+			t.Errorf("HTTP reached provider before local admission: requests=%d admissions=%d", sent, admissions.Load())
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	model, connection := agentTestModel(t, server), agentTestConnection(server, "openai_compatible")
+	request := AgentRequest{Messages: []AgentMessage{{Role: "user", Content: "测试准入"}}}
+	denial := errors.New("local dispatch refused")
+	checks := 0
+	refusedCtx := WithAgentBeforeDispatch(t.Context(), func(context.Context) error {
+		checks++
+		return denial
+	})
+	badConfig := connection
+	badConfig.Config.AdapterType = "unrecognized"
+	if _, err := model.Complete(refusedCtx, badConfig, request); !errors.Is(err, ErrInvalidManagedConfig) || checks != 0 {
+		t.Fatalf("local validation used dispatch quota: err=%v checks=%d", err, checks)
+	}
+	stream := func(ctx context.Context) (AgentResponse, error) {
+		return model.Stream(ctx, connection, request, func(AgentEvent) error { return nil })
+	}
+	complete := func(ctx context.Context) (AgentResponse, error) { return model.Complete(ctx, connection, request) }
+	for _, call := range []func(context.Context) (AgentResponse, error){complete, stream} {
+		if _, err := call(refusedCtx); !errors.Is(err, denial) {
+			t.Fatalf("dispatch did not preserve the local rejection: %v", err)
+		}
+	}
+	if checks != 2 || requests.Load() != 0 {
+		t.Fatalf("local rejections reached the provider: checks=%d requests=%d", checks, requests.Load())
+	}
+	allowedCtx := WithAgentBeforeDispatch(t.Context(), func(context.Context) error {
+		admissions.Add(1)
+		return nil
+	})
+	for _, call := range []func(context.Context) (AgentResponse, error){complete, stream} {
+		_, err := call(allowedCtx)
+		var response ManagedChatProviderError
+		if !errors.As(err, &response) || response.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("provider 429 was changed to a local rejection: %v", err)
+		}
+	}
+	if admissions.Load() != 2 || requests.Load() != 2 {
+		t.Fatalf("unexpected paid dispatch counts: admissions=%d requests=%d", admissions.Load(), requests.Load())
+	}
+}
+
 func TestHTTPAgentRejectsMalformedOrTruncatedToolOutput(t *testing.T) {
 	for _, test := range []struct {
 		name, message, finish string

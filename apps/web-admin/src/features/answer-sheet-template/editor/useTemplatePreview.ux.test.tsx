@@ -81,11 +81,11 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
   async function render(paper?: PaperVersion) { await act(async () => { root.render(<Probe paper={paper} />); }); }
   const candidateButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "识别区域");
 
-  it("checks every PDF page and enables question-number assistance when the cover has no text", async () => {
+  it("offers page recognition independently of the PDF text layer", async () => {
     const document = pdf([[], [{ str: "2. 请作答" }], []]); mocks.getDocument.mockReturnValue({ promise: Promise.resolve(document.document) });
     await render(source("multi-page"));
-    expect(current.preview).toMatchObject({ pageCount: 3, textLayerAvailable: true, textLayerChecking: false });
-    for (const page of document.pages) expect(page.getTextContent).toHaveBeenCalledOnce();
+    expect(current.preview).toMatchObject({ pageCount: 3 });
+    for (const page of document.pages) expect(page.getTextContent).not.toHaveBeenCalled();
     expect(candidateButton()?.disabled).toBe(false);
 		expect(mocks.suggest).not.toHaveBeenCalled();
     await act(async () => candidateButton()!.click()); expect(mocks.suggest).toHaveBeenCalledOnce();
@@ -95,7 +95,7 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
   it("offers whole-document recognition for a scanned PDF without readable text", async () => {
     const document = pdf([[], [{ str: "   " }, { type: "marked-content" }]]); mocks.getDocument.mockReturnValue({ promise: Promise.resolve(document.document) });
     await render(source("scanned"));
-    expect(current.preview).toMatchObject({ pageCount: 2, textLayerAvailable: false, textLayerChecking: false });
+    expect(current.preview).toMatchObject({ pageCount: 2 });
     expect(candidateButton()?.disabled).toBe(false);
     expect(host.textContent).not.toContain("按印刷边框与题号定位");
     await act(async () => candidateButton()!.click()); expect(mocks.suggest).toHaveBeenCalledOnce();
@@ -104,21 +104,9 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
 
   it("offers recognition for a handwritten image and keeps its real dimensions", async () => {
     mocks.download.mockResolvedValue(download("image/png")); await render(source("image", "image/png"));
-    expect(current.preview).toMatchObject({ width: 1000, height: 2000, pageCount: 1, textLayerAvailable: false, textLayerChecking: false });
+    expect(current.preview).toMatchObject({ width: 1000, height: 2000, pageCount: 1 });
     expect(mocks.getDocument).not.toHaveBeenCalled(); expect(candidateButton()?.disabled).toBe(false);
     expect(host.textContent).not.toContain("已填写答题卡");
-  });
-
-  it("shows checking feedback and ignores old text-layer results after switching to an image", async () => {
-    const waiting = deferred<{ items: unknown[] }>(); const old = pdf([waiting.promise]);
-    mocks.getDocument.mockReturnValue({ promise: Promise.resolve(old.document) }); await render(source("checking"));
-    expect(current.preview.textLayerChecking).toBe(true);
-    expect(candidateButton()?.disabled).toBe(false);
-    mocks.download.mockResolvedValue(download("image/png")); await render(source("replacement", "image/png"));
-    const imageUrl = current.preview.imageUrl;
-    await act(async () => waiting.resolve({ items: [{ str: "旧答题卡第1题" }] }));
-    expect(current.preview).toMatchObject({ imageUrl, width: 1000, height: 2000, textLayerAvailable: false, textLayerChecking: false });
-    expect(candidateButton()?.disabled).toBe(false); expect(old.destroy).toHaveBeenCalled();
   });
 
   it("destroys a PDF parsed after a source switch without replacing the new document", async () => {
@@ -127,7 +115,7 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
     await render(source("old-parse")); await render(source("new-parse"));
     await act(async () => parsing.resolve(old.document));
     expect(old.destroy).toHaveBeenCalledOnce(); expect(current.pdfRef.current).toBe(next.document);
-    expect(current.preview.textLayerAvailable).toBe(false); expect(candidateButton()?.disabled).toBe(false);
+    expect(candidateButton()?.disabled).toBe(false);
   });
 
   it("ignores a download finishing after a source switch", async () => {
@@ -138,7 +126,7 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
     const previewUrl = current.preview.imageUrl;
     await act(async () => waiting.resolve(download()));
     expect(mocks.getDocument).toHaveBeenCalledOnce(); expect(current.pdfRef.current).toBe(next.document);
-    expect(current.preview).toMatchObject({ imageUrl: previewUrl, textLayerAvailable: true, textLayerChecking: false });
+    expect(current.preview).toMatchObject({ imageUrl: previewUrl });
   });
 
   it("does not let an obsolete delayed PDF destruction clear the newest source", async () => {
@@ -150,9 +138,9 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
     mocks.download.mockResolvedValue(download("image/png"));
     await render(source("obsolete-image", "image/png")); await render(source("newest-image", "image/png"));
     const latest = current.preview.imageUrl;
-    expect(current.preview).toMatchObject({ loading: false, width: 1000, height: 2000, textLayerAvailable: false });
+    expect(current.preview).toMatchObject({ loading: false, width: 1000, height: 2000 });
     await act(async () => olderDestroy.resolve());
-    expect(current.preview).toMatchObject({ loading: false, imageUrl: latest, textLayerAvailable: false, textLayerChecking: false });
+    expect(current.preview).toMatchObject({ loading: false, imageUrl: latest });
     expect(mocks.download).not.toHaveBeenCalledWith("asset-obsolete-image");
   });
 
@@ -161,7 +149,7 @@ describe("R15 answer-sheet source preview and real toolbar", () => {
     await render(source("failed-cleanup-pdf"));
     old.destroy.mockRejectedValueOnce(new Error("obsolete cleanup failure"));
     mocks.download.mockResolvedValue(download("image/png")); await render(source("replacement-image", "image/png"));
-    expect(current.preview).toMatchObject({ loading: false, width: 1000, height: 2000, textLayerAvailable: false, textLayerChecking: false });
+    expect(current.preview).toMatchObject({ loading: false, width: 1000, height: 2000 });
     expect(current.preview.error).toBeUndefined(); expect(candidateButton()?.disabled).toBe(false);
     expect(host.textContent).not.toContain("已填写答题卡");
   });

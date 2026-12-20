@@ -1,3 +1,4 @@
+import { ApiClientError as SharedApiClientError, getApiErrorMessage, getDesktopApiErrorMessage, getStudentApiErrorMessage } from "@edugrade/auth-client";
 import { describe, expect, it } from "vitest";
 import zhCN from "antd/locale/zh_CN";
 import { ApiClient, ApiClientError } from "./client";
@@ -12,6 +13,17 @@ function response(body: unknown, status: number, statusText = "") {
 }
 
 describe("user-facing API errors", () => {
+  it("resolves the shared catalog with the established login wording for each client", () => {
+    expect(ApiClientError).toBe(SharedApiClientError);
+    expect(getUserErrorMessage(new ApiClientError(401, "invalid_credentials", "private")))
+      .toBe("学校或登录信息不正确。");
+    expect(getDesktopApiErrorMessage("invalid_credentials", 401)).toBe("学校代码、账号或密码不正确。");
+    expect(getStudentApiErrorMessage("invalid_credentials", 401))
+      .toBe("学校代码、账号或密码不正确，请核对学校发放的登录信息。");
+    expect(getApiErrorMessage("appeal_window_closed")).toContain("已截止");
+    expect(getApiErrorMessage("__proto__", 403)).toBe("当前账号没有执行此操作的权限。");
+  });
+
   it.each([
     ["password_change_required", "首次登录需要先修改学校发放的初始密码。"],
     ["initial_password_confirmation_required", "请填写初始密码和确认密码，并确保两次输入一致。"],
@@ -26,6 +38,8 @@ describe("user-facing API errors", () => {
     ["web_search_unavailable", "联网搜索暂不可用，请关闭联网搜索后提问。"],
     ["web_search_failed", "公开资料搜索未完成，请稍后重试。"],
     ["web_search_timeout", "联网搜索处理超时，请重试或切换模型。"],
+    ["model_quota_exceeded", "已达到每分钟模型请求上限，请稍后再试。"],
+    ["model_quota_unavailable", "暂时无法确认模型请求额度，请稍后再试。"],
     ["ai_chat_timeout", "模型响应超时，请重试或切换模型。"],
     ["ai_chat_model_timeout", "模型响应超时，请重试或切换模型。"],
     ["ai_chat_budget_exceeded", "本次问题需要的处理步骤过多，请分成更具体的问题。"],
@@ -58,11 +72,16 @@ describe("user-facing API errors", () => {
     ["seed_quality_conflict", "盲投标准卷已变化，请重新读取并确认本题盲投策略；普通阅卷可继续。"],
     ["seed_gold_set_missing", "本题缺少可用的盲投标准卷，请补齐并重新确认盲投策略；普通阅卷可继续。"],
     ["ai_output_incomplete", "AI 建议未完成，请人工评分。"],
+    ["visual_model_unavailable", "请平台管理员配置本校自动阅卷 API 模型，系统不会回退本地模型。"],
+    ["template_analysis_unavailable", "答题卡后台分析暂不可用，可继续核对本地候选。"],
+    ["template_analysis_failed", "后台分析未完成，已有本地候选仍然保留，可核对或重试。"],
+    ["template_analysis_invalid", "后台候选未通过校验，请核对本地候选。"],
     ["template_vision_model_required", "尚未配置可用的答题卡多模态模型，请平台管理员在学校模型库分配答题卡识别用途。"],
     ["answer_sheet_model_required", "请选择已启用且已配置密钥的模型，用于答题卡多模态识别。"],
     ["answer_sheet_model_selection_changed", "答题卡模型分配已被更新，请刷新学校配置后重新操作。"],
     ["managed_model_credential_source_disabled", "密钥来源配置已停用，请先启用该配置，再使用已保存的密钥获取模型列表或添加模型。"],
     ["managed_model_credential_origin_changed", "更换 API 域名或端口时，请重新输入 API Key（可以使用原密钥）。"],
+    ["managed_model_current_active_required", "请先清除默认设置或切换默认模型，然后停用或删除此配置。"],
     ["managed_model_text_required", "请先通过普通回复检测，再设为日常对话模型。"],
     ["managed_model_capability_required", "请先通过结构化输出检测，再用于评分或试卷解析。"],
     ["panel_model_binding_unavailable", "阅卷角色配置服务暂不可用，请稍后重试。"],
@@ -84,8 +103,8 @@ describe("user-facing API errors", () => {
     expect(getUserErrorMessage(new ApiClientError(409, code, "English backend message"))).toBe(expected);
   });
 
-  it("uses the HTTP fallback for an unknown conflict code", () => {
-    expect(getUserErrorMessage(new ApiClientError(409, "new_conflict", "resource changed")))
+  it.each(["new_conflict", "constructor", "__proto__"])("uses the HTTP fallback for unknown conflict code %s", (code) => {
+    expect(getUserErrorMessage(new ApiClientError(409, code, "resource changed")))
       .toBe("当前数据状态已发生变化，请刷新后重试。");
   });
 
@@ -149,6 +168,31 @@ describe("user-facing API errors", () => {
     expect(getPaperImportUserMessage("扫描文档 OCR 失败：page_processing_failed"))
       .toBe("扫描文档文字识别失败：页面处理失败");
     expect(getPaperImportUserMessage("exam has no questions")).toBe("试卷尚未配置题目");
+  });
+
+  it.each([
+    ["page_processing_failed", "页面处理失败"],
+    ["source_ocr_failed", "图片文字识别失败"],
+    ["paper_ocr_unavailable", "文字识别服务暂不可用"],
+    ["ai_parse_failed", "考试资料解析失败"],
+    ["source_text_unavailable", "资料文字读取失败"],
+    ["paper_import_no_sources", "已删除全部考试资料，请重新上传正确的资料"],
+  ])("保留含 %s 的导入结果上下文和未知片段", (code, translated) => {
+    expect(getPaperImportUserMessage(`  第 2 页：${code}；第 3 页：${code}；unknown_issue  `))
+      .toBe(`第 2 页：${translated}；第 3 页：${translated}；unknown_issue`);
+  });
+
+  it("导入结果片段保留页面兜底和原有 HTTP 失败提示", async () => {
+    expect(getPaperImportUserMessage("unknown_issue", "请重新导入资料")).toBe("请重新导入资料");
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => response({ error: { code: "paper_ocr_unavailable", message: "internal text" } }, 503);
+    try {
+      await expect(new ApiClient().request("/api/v1/exams/exam-1/papers")).rejects.toMatchObject({
+        code: "paper_ocr_unavailable", message: "系统暂时无法完成操作，请稍后重试。"
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("provides Chinese Ant Design modal defaults", () => {

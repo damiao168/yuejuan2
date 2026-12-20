@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::paths::durable_data_exists;
 
@@ -47,7 +47,7 @@ fn with_master_key_lock<T>(
     }
 }
 
-const DURABLE_CREDENTIAL_SERVICE: &str = "com.edugrade.enterprise.desktop";
+pub(super) const DURABLE_CREDENTIAL_SERVICE: &str = "com.edugrade.enterprise.desktop";
 const LEGACY_DURABLE_CREDENTIAL_ACCOUNT: &str = "desktop-offline-master-key-v1";
 
 pub(crate) fn durable_credential_account(root: &Path) -> Result<String, String> {
@@ -84,8 +84,9 @@ fn read_key_for_account(account: &str) -> Result<Option<[u8; 32]>, String> {
     };
     let decoded = BASE64.decode(&stored);
     stored.zeroize();
-    let decoded = decoded.map_err(|_| "durable master key is corrupt")?;
+    let decoded = Zeroizing::new(decoded.map_err(|_| "durable master key is corrupt")?);
     decoded
+        .as_slice()
         .try_into()
         .map(Some)
         .map_err(|_| "durable master key has an invalid length".to_string())
@@ -170,14 +171,14 @@ pub(crate) fn decrypt_bytes(
 }
 
 #[cfg(windows)]
-pub(crate) fn master_key(root: &Path) -> Result<[u8; 32], String> {
+pub(crate) fn master_key(root: &Path) -> Result<Zeroizing<[u8; 32]>, String> {
     // 每个 v2 账号作用域都有独立的凭据管理器密钥，使账号密文
     // 在加密层面彼此隔离，同时不会覆盖
     // 恢复隔离数据所需的旧版 v1 凭据。
     let account = durable_credential_account(root)?;
     // 取得跨进程锁后重新读取；第二个首次启动者复用已经写入的密钥，不得覆盖。
     with_master_key_lock(root, || match read_key_for_account(&account)? {
-        Some(key) => Ok(key),
+        Some(key) => Ok(Zeroizing::new(key)),
         None => {
             // 站点已有存储时，不能用新密钥替代丢失的凭据。
             // 否则队列中的扫描件会看似可恢复，
@@ -186,8 +187,8 @@ pub(crate) fn master_key(root: &Path) -> Result<[u8; 32], String> {
             if durable_data_exists(root)? {
                 return Err("durable master key is missing while encrypted local data exists; recovery requires the original Windows Credential Manager entry and the client will not create a replacement key".into());
             }
-            let mut key = [0_u8; 32];
-            OsRng.fill_bytes(&mut key);
+            let mut key = Zeroizing::new([0_u8; 32]);
+            OsRng.fill_bytes(&mut *key);
             write_key_for_account(&account, &key)?;
             Ok(key)
         }
@@ -195,7 +196,7 @@ pub(crate) fn master_key(root: &Path) -> Result<[u8; 32], String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn master_key(_root: &Path) -> Result<[u8; 32], String> {
+pub(crate) fn master_key(_root: &Path) -> Result<Zeroizing<[u8; 32]>, String> {
     Err("durable local storage requires Windows Credential Manager and will not fall back to plaintext storage".into())
 }
 
@@ -221,11 +222,15 @@ mod tests {
         let root = std::path::PathBuf::from(root);
         let output = root.join(std::env::var("EDUGRADE_MASTER_KEY_TEST_OUTPUT").unwrap());
         let key = master_key(&root).expect("initialize isolated test account key");
-        fs::write(output, sha256_hex(&key)).unwrap();
+        fs::write(output, sha256_hex(&*key)).unwrap();
     }
 
     #[test]
     fn simultaneous_processes_keep_the_same_initial_master_key() {
+        // 测试只让指定的两个子进程并发访问 Windows 凭据库。
+        let _test = crate::durable_store::paths::SESSION_TEST_LOCK
+            .lock()
+            .unwrap();
         let scope = uuid::Uuid::new_v4().simple().to_string().repeat(2);
         let data = std::env::temp_dir().join(format!("edugrade-master-key-{scope}"));
         let root = data.join("accounts").join(scope);

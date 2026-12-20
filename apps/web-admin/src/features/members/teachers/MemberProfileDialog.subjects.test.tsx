@@ -14,7 +14,7 @@ vi.mock("antd", () => ({
   Form: Object.assign(({ initialValues, onFinish, children }: { initialValues: Record<string, unknown>; onFinish: (values: Record<string, unknown>) => void; children: ReactNode }) => <form onSubmit={event => { event.preventDefault(); onFinish({ ...initialValues, ...mocks.values }); }}>{children}</form>, {
     Item: ({ label, children }: { label: string; children: ReactNode }) => <label>{label}{children}</label>
   }),
-  Modal: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
+  Modal: ({ title, children }: { title: string; children: ReactNode }) => <div role="dialog" aria-label={title}>{children}</div>,
   Input: ({ value }: { value?: string }) => <input readOnly value={value || ""} />,
   Select: () => <select multiple />,
   Space: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -30,6 +30,10 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("人员资料中的任教学科", () => {
+  it.each(["", "????"])("姓名为“%s”时用用户名标明正在编辑的成员", displayName => {
+    render(<MemberProfileDialog user={{ ...teacher, display_name: displayName }} onCancel={vi.fn()} onSaved={mocks.saved} />);
+    expect(screen.getByRole("dialog", { name: "编辑资料 · teacher" })).toBeTruthy();
+  });
   async function save(user = teacher) {
     render(<MemberProfileDialog user={user} onCancel={vi.fn()} onSaved={mocks.saved} />);
     await act(async () => { fireEvent.submit(screen.getByRole("button", { name: "保存资料" }).closest("form")!); });

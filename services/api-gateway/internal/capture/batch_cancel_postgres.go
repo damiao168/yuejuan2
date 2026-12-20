@@ -79,7 +79,7 @@ func cancelBatchMaterialsTx(ctx context.Context, tx *sql.Tx, batch Batch, actorI
 		`SELECT s.id FROM submission s WHERE s.tenant_id=$1 AND s.deleted_at IS NULL AND s.id IN (SELECT p.submission_id FROM (` + batchCancellationActivePages + `) p) ORDER BY s.id FOR UPDATE NOWAIT`,
 		`SELECT sp.id FROM submission_page sp WHERE sp.tenant_id=$1 AND sp.deleted_at IS NULL AND sp.id IN (SELECT p.submission_page_id FROM (` + batchCancellationActivePages + `) p) ORDER BY sp.id FOR UPDATE NOWAIT`,
 	} {
-		if err := lockBatchCancellationRows(ctx, tx, query, args...); err != nil {
+		if err := lockCaptureRowsNowait(ctx, tx, query, args...); err != nil {
 			return err
 		}
 	}
@@ -163,7 +163,7 @@ const batchCancellationPageIDs = `
 func ensureBatchCancellationUngradedTx(ctx context.Context, tx *sql.Tx, args ...any) error {
 	byPage := ` FROM answer_segment a WHERE a.tenant_id=$1 AND a.submission_page_id IN (` + batchCancellationPageIDs + `)`
 	// 成绩写入触发器会锁定有效题块；先锁后检查，防止刚通过校验又产生新成绩。
-	if err := lockBatchCancellationRows(ctx, tx, `SELECT a.id`+byPage+` ORDER BY a.id FOR UPDATE NOWAIT`, args...); err != nil {
+	if err := lockCaptureRowsNowait(ctx, tx, `SELECT a.id`+byPage+` ORDER BY a.id FOR UPDATE NOWAIT`, args...); err != nil {
 		return err
 	}
 	var graded bool
@@ -196,13 +196,13 @@ WHERE t.tenant_id=$1 AND t.status IN ('queued','leased','running')
   AND (t.source_id,t.source_type) IN (`+batchCancellationTasks+`)
 ORDER BY t.id FOR UPDATE NOWAIT`, args...)
 	if err != nil {
-		return batchCancellationLockError(err)
+		return mapCaptureRowLockError(err)
 	}
+	defer rows.Close()
 	var tasks []string
 	for rows.Next() {
 		var task string
 		if err = rows.Scan(&task); err != nil {
-			rows.Close()
 			return err
 		}
 		tasks = append(tasks, task)
@@ -210,7 +210,7 @@ ORDER BY t.id FOR UPDATE NOWAIT`, args...)
 	err = rows.Err()
 	rows.Close()
 	if err != nil || len(tasks) == 0 {
-		return batchCancellationLockError(err)
+		return mapCaptureRowLockError(err)
 	}
 	// 租约和尝试记录一同关闭。迟到回执即使已经开始写库，也无法通过最后的租约校验。
 	_, err = tx.ExecContext(ctx, `
@@ -224,18 +224,18 @@ WHERE tenant_id=$1 AND task_id IN (SELECT id FROM stopped) AND completed_at IS N
 	return err
 }
 
-func lockBatchCancellationRows(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
+func lockCaptureRowsNowait(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return batchCancellationLockError(err)
+		return mapCaptureRowLockError(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 	}
-	return batchCancellationLockError(rows.Err())
+	return mapCaptureRowLockError(rows.Err())
 }
 
-func batchCancellationLockError(err error) error {
+func mapCaptureRowLockError(err error) error {
 	var pgError *pgconn.PgError
 	if errors.As(err, &pgError) && pgError.Code == "55P03" {
 		return ErrConflict

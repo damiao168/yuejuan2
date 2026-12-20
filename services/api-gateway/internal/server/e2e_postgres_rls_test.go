@@ -78,14 +78,20 @@ WHERE rolname=SESSION_USER
 	}
 	parsedDSN.Path = "/" + adminDatabase
 	parsedDSN.User = url.UserPassword(roleName, rolePassword)
-	scopedDB, closeScopedDB, err := database.OpenPostgres(config.PostgresConfig{
+	poolConfig := config.PostgresConfig{
 		DSN: parsedDSN.String(), TenantRLSEnabled: true,
 		MaxOpenConns: 1, MaxIdleConns: 1, StatementTimeout: time.Minute, LockTimeout: 5 * time.Second,
-	})
+	}
+	scopedDB, closeScopedDB, err := database.OpenPostgres(poolConfig)
 	if err != nil {
 		t.Fatalf("open tenant-scoped database: %v", err)
 	}
 	defer closeScopedDB()
+	maintenanceDB, closeMaintenance, err := database.OpenMaintenancePostgres(poolConfig)
+	if err != nil {
+		t.Fatalf("open maintenance database: %v", err)
+	}
+	defer closeMaintenance()
 
 	var currentRole, sessionRole, databaseName, searchPath string
 	var hasSchemaUsage bool
@@ -113,7 +119,7 @@ WHERE n.nspname='public' AND c.relname='student'
 		t.Fatalf("tenant RLS runtime role is not ready: role=%q session_role=%q admin_database=%q database=%q search_path=%q schema_usage=%t protected_table=%q catalog_table=%q", currentRole, sessionRole, adminDatabase, databaseName, searchPath, hasSchemaUsage, protectedTable.String, catalogTable)
 	}
 
-	e2eAssertStudentTenantRLSScopes(t, scopedDB, tenantID, studentID, currentRole, searchPath)
+	e2eAssertStudentTenantRLSScopes(t, scopedDB, maintenanceDB, tenantID, studentID, currentRole, searchPath)
 	e2eAssertLoginFactTenantRLSScopes(t, scopedDB, tenantID, studentID)
 }
 
@@ -136,7 +142,7 @@ func e2eAssertPrivilegedTenantRLSLoginRejected(t *testing.T, dsn string) {
 }
 
 // 无租户与错误租户看不到学生；所属租户与显式维护上下文各能读到唯一记录。
-func e2eAssertStudentTenantRLSScopes(t *testing.T, scopedDB *sql.DB, tenantID, studentID, currentRole, searchPath string) {
+func e2eAssertStudentTenantRLSScopes(t *testing.T, scopedDB, maintenanceDB *sql.DB, tenantID, studentID, currentRole, searchPath string) {
 	t.Helper()
 	var count int
 	if err := scopedDB.QueryRowContext(context.Background(), `SELECT count(*) FROM student WHERE id=$1::uuid`, studentID).Scan(&count); err != nil || count != 0 {
@@ -148,7 +154,7 @@ func e2eAssertStudentTenantRLSScopes(t *testing.T, scopedDB *sql.DB, tenantID, s
 	if err := scopedDB.QueryRowContext(database.WithTenant(context.Background(), tenantID), `SELECT count(*) FROM student WHERE id=$1::uuid`, studentID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("RLS hid a student from its tenant: count=%d err=%v", count, err)
 	}
-	if err := scopedDB.QueryRowContext(database.WithTenantMaintenance(context.Background()), `SELECT count(*) FROM student WHERE id=$1::uuid`, studentID).Scan(&count); err != nil || count != 1 {
+	if err := maintenanceDB.QueryRowContext(database.WithTenantMaintenance(context.Background()), `SELECT count(*) FROM student WHERE id=$1::uuid`, studentID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("explicit maintenance scope could not inspect a protected row: count=%d err=%v", count, err)
 	}
 

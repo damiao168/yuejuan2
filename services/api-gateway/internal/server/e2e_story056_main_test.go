@@ -38,8 +38,7 @@ func TestStory056ObjectiveScoringRecoveryE2EWithPostgresTestDatabase(t *testing.
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 PostgreSQL acceptance workflow")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "grader"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")

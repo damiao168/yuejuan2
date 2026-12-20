@@ -1,13 +1,13 @@
 import { Button, Checkbox, Input, List, Segmented, Select, Tooltip } from "antd";
 import { Search, UserRoundCheck } from "lucide-react";
 import type { ReviewTask } from "../../../../api/review";
-import { EmptyState, ErrorState, LoadingState } from "../../../../components/PageState";
-import { StatusTag } from "../../../../components/StatusTag";
+import { EmptyState, ErrorState, LoadingState } from "../../../../components/common/PageState";
+import { StatusTag } from "../../../../components/common/StatusTag";
 import { sourceLabels, taskFilterOptions, taskStatusLabels, taskTone } from "../gradingWorkbench.model";
 import type { TaskFilter } from "../gradingWorkbench.types";
 import type { useGradingQueue } from "../hooks/useGradingQueue";
 import { examSubjectLabel } from "../../../../constants/examStatus";
-import "../teacher-product-ux.css";
+import featureStyles from "../teacher-product-ux.module.css";
 import { GradingAssignmentTable } from "./GradingAssignmentTable";
 
 export interface TaskRailProps {
@@ -132,7 +132,7 @@ function ReviewTaskRail({
           onChange={(event) => onToggleAssignment(task.id, event.target.checked)}
         />
       ) : null}
-      <button type="button" className="grading-task-select" disabled={Boolean(actioning)} aria-pressed={task.id === selectedTaskId} onClick={() => onSelectTask(task.id)}><div className="grading-task-primary">
+      <button type="button" className={featureStyles.taskSelect} disabled={Boolean(actioning)} aria-pressed={task.id === selectedTaskId} onClick={() => onSelectTask(task.id)}><div className="grading-task-primary">
         <small>{task.exam_name || `考试 ${task.exam_id.slice(0, 8)}`} · {task.subject ? examSubjectLabel(task.subject) : "学科未标注"}</small>
         <strong>{task.anonymous_code || "暂无匿名码"}</strong>
         <span title={sourceLabels[task.source] ? undefined : task.source}>{task.question_no} · 需要人工确认：{sourceLabels[task.source] ?? "其他原因"}{canManageTasks && task.assigned_to ? ` · ${graderNames[task.assigned_to] ?? "已分配"}` : ""}</span>
@@ -163,7 +163,7 @@ function ReviewTaskRail({
       <section className="grading-taskbar">
         {!canManageTasks && canWork ? <Segmented aria-label="评阅记录范围" value={taskFilter} disabled={Boolean(actioning)} options={[{ label: "待评阅", value: "active" }, { label: "历史评阅", value: "reviewed" }]} onChange={value => onTaskFilterChange(value as TaskFilter)} /> : null}
         {canManageTasks && canWork ? <Segmented value={queueScope} options={[{ label: "待我处理", value: "mine" }, { label: "全部任务", value: "all" }]} onChange={(value) => onQueueScopeChange(value as "mine" | "all")} /> : null}
-        <div className="grading-scope-filters">
+        <div className={`grading-scope-filters ${featureStyles.scopeFilters}`}>
           {fixedExam ? <span>{scope.examOptions.find(option => option.value === scope.effectiveExamId)?.label || "本场考试"}{scope.subjectFilter ? ` · ${examSubjectLabel(scope.subjectFilter)}` : ""}</span> : <>
           <label>学科<Select allowClear disabled={Boolean(actioning)} value={scope.subjectFilter || undefined} placeholder="全部学科" options={scope.subjectOptions} onChange={(value) => onSubjectChange(value || "")} /></label>
           <label>考试<Select allowClear disabled={Boolean(actioning)} value={scope.effectiveExamId || undefined} placeholder="全部考试" options={scope.examOptions} onChange={(value) => onExamChange(value || "")} /></label>

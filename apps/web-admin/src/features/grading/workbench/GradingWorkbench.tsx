@@ -31,7 +31,7 @@ import { useGradingMathActions } from "./hooks/useGradingMathActions";
 import type { MathStepSelection } from "./mathWorkbenchEvidence";
 import { canAdoptWorkbenchGrade, mathRequestDisabledReason, reviewDraftState, selectWorkbenchGrade, visibleMathSelection } from "./workbenchReviewState";
 import { isChoiceReview, requiresExplicitSecondOpinion } from "./reviewContext";
-import "./grading-management.css";
+import managementStyles from "./grading-management.module.css";
 import { WorkbenchTaskQueue } from "./components/WorkbenchTaskQueue";
 import { WorkbenchManagement } from "./components/WorkbenchManagement";
 import { useWorkbenchTaskState } from "./hooks/useWorkbenchTaskState";
@@ -46,6 +46,7 @@ import { FrozenQuestionReference, type FrozenReferenceTab } from "./components/F
 import { useLiveScoreDraft } from "./hooks/useLiveScoreDraft";
 import { manualDraftAIAdoption } from "./aiAdoptionDraft";
 import { ReviewStatisticsPanel } from "./components/ReviewStatisticsPanel";
+import featureStyles from "./teacher-product-ux.module.css";
 
 export interface GradingWorkbenchProps {
   canWork: boolean;
@@ -374,7 +375,7 @@ export function GradingWorkbench({ canWork, canManageTasks, canViewOriginalImage
   });
 
   return (
-    <div className={`grading-shell${managing ? " grading-management" : " grading-teacher-simple"}`}>
+    <div className={`grading-shell ${managing ? managementStyles.management : `grading-teacher-simple ${managementStyles.teacherSimple}`}`}>
       {!initialExamId && canManageTasks && canManageScores && onNavigate && queue.effectiveExamId ? <div className="grading-publication-action"><Button type="primary" onClick={() => changeQueueScope(() => onNavigate(`/exams/${encodeURIComponent(queue.effectiveExamId)}/scores`))}>核对并发布本场成绩</Button></div> : null}
       <WorkbenchManagement canManageTasks={canManageTasks} managementView={managementView} initialExamId={initialExamId}
         canGrade={canGrade} canWork={canWork} currentUserId={currentUserId} managing={managing} context={ctx}
@@ -490,7 +491,7 @@ export function GradingWorkbench({ canWork, canManageTasks, canViewOriginalImage
         if (!isCurrentScope()) return;
         setBookmarksOpen(false); setTaskDrawerOpen(false); setTaskPreviewOpen(false); setSelectedTaskId(taskId);
       }) : undefined} /> : null}
-      <Drawer className="grading-reference-drawer" title="题目与评分细则" open={Boolean(referenceTab && ctx)} width="min(1100px, 94vw)" onClose={() => setReferenceTab(null)} destroyOnHidden>{referenceTab && ctx ? <FrozenQuestionReference context={ctx} activeTab={referenceTab} onTabChange={setReferenceTab} /> : null}</Drawer>
+      <Drawer className={featureStyles.referenceDrawer} title="题目与评分细则" open={Boolean(referenceTab && ctx)} width="min(1100px, 94vw)" onClose={() => setReferenceTab(null)} destroyOnHidden>{referenceTab && ctx ? <FrozenQuestionReference context={ctx} activeTab={referenceTab} onTabChange={setReferenceTab} /> : null}</Drawer>
       {assignmentPreview ? <AssignmentPreview tasks={assignmentPreview} defaultGrader={assignmentUserId} options={graderOptions} unassignedCount={queue.unassignedCount} busy={actioning === "assign-tasks"} onCancel={() => setAssignmentPreview(null)} onConfirm={assignPlannedTasks} /> : null}
       <WorkbenchOverlays
         goldPaperManagerOpen={goldPaperManagerOpen}

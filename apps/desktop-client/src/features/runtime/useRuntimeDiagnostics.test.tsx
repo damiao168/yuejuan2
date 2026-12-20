@@ -10,7 +10,10 @@ describe("connection check feedback", () => {
   let root: Root; let container: HTMLDivElement; let state: ReturnType<typeof useRuntimeDiagnostics>;
   const log = vi.fn(async () => {}); const setServer = vi.fn();
   const client = new DesktopApiClient({ baseUrl: "https://old.example.edu", getToken: () => "old-token" });
-  function Probe({ server, networkAllowed = true }: { server: string; networkAllowed?: boolean }) { state = useRuntimeDiagnostics(client, server, "scope", setServer, log, undefined, networkAllowed); return null; }
+  function Probe({ server, scope = "scope", networkAllowed = true }: { server: string; scope?: string; networkAllowed?: boolean }) {
+    state = useRuntimeDiagnostics(client, server, scope, setServer, log, undefined, networkAllowed);
+    return null;
+  }
   beforeEach(() => {
     vi.clearAllMocks(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     container = document.createElement("div"); root = createRoot(container);
@@ -45,6 +48,28 @@ describe("connection check feedback", () => {
     await act(async () => { finish(new Response("{}")); await pending; });
     expect(state.healthResult).toBeNull(); expect(state.isCheckingHealth).toBe(false);
   });
+
+  it("clears cached system diagnostics and drops a late response when the session changes", async () => {
+    const response = () => Response.json({ status: "degraded", service: "old school gateway" });
+    let finish!: (value: Response) => void;
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockResolvedValueOnce(response())
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    vi.stubGlobal("fetch", fetch);
+    const server = "https://school.example.edu";
+    await act(async () => root.render(<Probe server={server} />));
+    await act(async () => state.handleSystemStatusCheck());
+    expect(fetch.mock.calls[0][0]).toBe("https://old.example.edu/api/v1/system/status");
+    expect(new Headers(fetch.mock.calls[0][1].headers).get("Authorization")).toBe("Bearer old-token");
+    expect(state.serviceStatus).toMatchObject({ status: "degraded", service: "old school gateway" });
+    let pending!: Promise<void>;
+    await act(async () => { pending = state.handleSystemStatusCheck(); });
+    await act(async () => root.render(<Probe server={server} scope="" />));
+    expect(state.serviceStatus).toBeNull();
+    await act(async () => { finish(response()); await pending; });
+    expect(state.serviceStatus).toBeNull();
+    expect(state.isCheckingServiceStatus).toBe(false);
+  });
+
   it("does not send connection or system requests using only local offline authorization", async () => {
     const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
     await act(async () => root.render(<Probe server="https://school.example.edu" networkAllowed={false} />));

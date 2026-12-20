@@ -1,0 +1,13 @@
+.settings { border-top: 1px solid var(--border, #e2e8f0); border-bottom: 1px solid var(--border, #e2e8f0); padding: 16px 0; }
+.settings summary { cursor: pointer; font-weight: 600; }
+.settings summary span { margin-left: 12px; color: var(--text-muted, #64748b); font-size: 12px; font-weight: 400; }
+.settings > p { margin: 14px 0 0; line-height: 1.7; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+.fields :global(.ant-input-number-group-wrapper),
+.fields :global(.ant-input-number),
+.fields :global(.ant-select) { width: 100%; }
+.fields :global(.ant-form-item-extra) { padding-top: 5px; font-size: 12px; }
+@media (max-width: 560px) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  .drawer :global(.ant-drawer-body) { padding: 20px; }
+}

@@ -21,6 +21,8 @@ EduGrade Enterprise 是面向学校和教育机构的智能阅卷与学情分析
 
 ## 项目进度与验证
 
+[项目验收记录](docs/deployment/project-acceptance.md) · [按功能查看](docs/deployment/project-acceptance.md#功能验收) · [上线与签收](docs/deployment/project-acceptance.md#上线与签收)
+
 截至 2026 年 11 月 17 日，项目已建立隔离真实环境中的**核心业务全链路验证**。最近存档的验证基线为 `1aa8ab7`，GitHub Actions 主 CI 的 40 个作业全部通过。后续提交的结果以对应提交的 Actions 为准。[存档 CI 运行记录](https://github.com/damiao168/yuejuan2/actions/runs/44006429972) · [最新主分支检查](https://github.com/damiao168/yuejuan2/actions?query=branch%3Amain)
 
 - **考试到查分**。真实 PostgreSQL 回归要求全部发现的数据库用例实际执行且无跳过，并单独保护关键事务用例不能从发现清单消失。核心用例覆盖考试准备、冻结名册、答卷采集、处理任务流转、人工阅卷、成绩发布、学生查分及申诉。[存档数据库回归](https://github.com/damiao168/yuejuan2/actions/runs/44006429972/job/133782803411)
@@ -32,7 +34,7 @@ EduGrade Enterprise 是面向学校和教育机构的智能阅卷与学情分析
 
 新增的 PostgreSQL 16 回归覆盖跨租户或考试的学生关联、同一学生的并发绑定和缺页阻断。身份审计及收卷回执写入失败时整体回滚，补传重开后重放旧命令会保留新批次的状态。实际扫描设备断电后的恢复仍需现场验收。
 
-六个重点 Go 包的语句覆盖率门槛分别为 `auth` 67%、`subjective` 69%、`modelgovernance` 63%、`scorerelease` 68%、`releasegate` 85% 和 `capture` 34%。门槛依据当前实测结果设定，用于防止覆盖率回退。[门槛配置](contracts/testing/coverage-floor.json)
+CI 对 15 个 Go 核心包执行语句覆盖率门禁。原有六个重点包的门槛为 `auth` 72%、`subjective` 74%、`modelgovernance` 68%、`scorerelease` 73%、`releasegate` 90% 和 `capture` 40%。其余门槛见配置。覆盖率按包统计，数据库回归由独立作业验证。[门槛配置](contracts/testing/coverage-floor.json)
 
 ## 适用场景
 
@@ -41,7 +43,7 @@ EduGrade Enterprise 是面向学校和教育机构的智能阅卷与学情分析
 - 主观题按 Rubric 辅助评分，并支持单评、双评、复核和仲裁。
 - 年级、班级和学生名单管理，以及考试冻结名册管理。
 - 成绩确认、版本化发布、申诉、重评、审计和学情分析。
-- 校内部署、数据不出校及本地模型接入。
+- 支持校内部署，并按学校模型使用政策配置外部模型服务。
 
 ## 核心能力
 
@@ -50,7 +52,7 @@ EduGrade Enterprise 是面向学校和教育机构的智能阅卷与学情分析
 | 考试准备 | 考试工作台，学校、学年、年级、班级及学生名册管理，多科考试创建，冻结考试名单 |
 | 试卷配置 | 题目蓝图、试卷与答案 AI 解析、Question 对账、AnswerKey、Rubric、答题卡模板 |
 | 答卷采集 | 受控答题卡、二维码身份、批量上传、页面质量检测、页面配准和异常处理 |
-| 智能处理 | PaddleOCR、公式识别、答案区域切分、证据提取和处理状态追踪 |
+| 智能处理 | 基于多模态 API 的文字和公式识别、答案区域切分、证据提取和处理状态追踪 |
 | 阅卷管理 | 客观题规则评分、主观题建议、人工复核、双评、仲裁、回评和漂移监控 |
 | 成绩发布 | 完整性检查、发布 Gate、不可变成绩快照、版本对比、申诉与重评 |
 | 运营治理 | 权限控制、租户隔离、审计日志、模型治理、质量看板和系统状态 |
@@ -92,9 +94,9 @@ flowchart LR
 首次运行时，脚本会自动完成以下工作：
 
 1. 首次创建管理员前先输入并校验密码，再启动并等待 Docker Desktop，确认使用 Linux containers。
-2. 从 Compose 样例创建 `infra/docker-compose/.env`，自动生成数据库、Redis、MinIO、Qdrant、内部服务和 Worker 随机密钥。
+2. 从 Compose 样例创建 `infra/docker-compose/.env`，自动生成数据库、Redis、MinIO、内部服务和 Worker 随机密钥。
 3. 在默认 `certs` 目录完全不存在时生成默认365天的本地开发 CA 和内部服务证书，可用 `-LocalCertificateDays`指定期限；验证证书、私钥配对、有效期、信任链和调用主机名。
-4. 选择并保存人工、外部API或本地模型启动模式。仅选择本地模式时下载并校验 llama.cpp 与 Qwen3-4B，并向受管本地连接同步 API Key；外部连接设置保持原值。
+4. 启动时使用已保存的人工或外部 API 模式。首次启动时，如果已经配置外部阅卷模型地址，则使用外部 API 模式，否则使用人工模式。
    首次还会选择是否启用答卷处理。选择启用后，自动建立受限服务账号、核验服务登录，再启动 OCR、图像质量和页面处理；以后复用该选择。
 5. 执行部署预检、数据库迁移、MinIO 初始化、核心镜像构建和健康检查。
 6. 使用开始时已校验、仅保存在当前进程的密码创建 `platform_admin`，完成带登录的 smoke test。
@@ -102,9 +104,9 @@ flowchart LR
 
 启动时显示当前源码提交和指纹、上次本地构建版本；发现源码或镜像改变时，明确要求用 `-Build` 更新。尚无构建记录的旧安装会提示版本未知，首次成功构建后建立记录。
 
-以后每天启动仍然执行同一条 `.\start-edugrade.cmd`；脚本复用已保存模式、配置、数据和镜像，不会重新生成密钥。仅本地模型模式首次需要下载约2.4 GiB模型；其他模式无需这项下载。
+以后每天启动仍然执行同一条 `.\start-edugrade.cmd`；脚本复用已保存模式、配置、数据和镜像，不会重新生成密钥。
 
-证书缺失、过期、不匹配或未通过 CA/主机名校验时，脚本会在模型下载和服务构建前停止。默认本地环境可用 `.\start-edugrade.cmd -RotateLocalCertificate -LocalCertificateDays 365` 执行新目录预检、切换、健康检查和失败恢复，旧证书及私钥保留。自定义 API HTTPS 和组织 PKI 按[本地内部 TLS 说明](infra/docker-compose/README.md#本地内部-tls)协调轮换，不覆盖正在使用的密钥。
+证书缺失、过期、不匹配或未通过 CA/主机名校验时，脚本会在服务构建前停止。默认本地环境可用 `.\start-edugrade.cmd -RotateLocalCertificate -LocalCertificateDays 365` 执行新目录预检、切换、健康检查和失败恢复，旧证书及私钥保留。自定义 API HTTPS 和组织 PKI 按[本地内部 TLS 说明](infra/docker-compose/README.md#本地内部-tls)协调轮换，不覆盖正在使用的密钥。
 
 常用参数：
 
@@ -115,10 +117,8 @@ flowchart LR
 # 明确选择并保存模式；Manual本次关闭智能评分调度，不清除已有连接或密钥
 .\start-edugrade.cmd -ModelMode Manual
 .\start-edugrade.cmd -ModelMode External
-.\start-edugrade.cmd -ModelMode Local
 
-# 单次跳过本地模型，不改保存的模式；短期验收可指定两天证书
-.\start-edugrade.cmd -SkipLocalModel
+# 短期验收可指定两天证书
 .\start-edugrade.cmd -LocalCertificateDays 2
 
 # 启动完成后不自动打开浏览器
@@ -139,12 +139,10 @@ flowchart LR
 | 项目 | 最低要求 | 建议 |
 | --- | --- | --- |
 | 操作系统 | 64 位 Windows 10/11 | 安装最新系统更新并启用 CPU 虚拟化；Windows Server 部署见预生产 Runbook |
-| CPU | x64 | 8 核以上；仓库提供的本地 llama.cpp 运行时是 Windows x64 CPU 版 |
-| 内存 | 16 GB | 同时启用 OCR、公式识别、页面处理和本地模型时使用 32 GB 以上 |
-| 可用磁盘 | 能容纳镜像、模型和业务数据 | 建议至少预留 100 GB；扫描件和 OCR 模型会持续占用空间 |
-| 网络 | 能访问 GitHub、Docker Hub、PyPI 和模型下载地址 | 首次构建和下载模型时保持稳定网络 |
-
-本地 Qwen3-4B 模型约 2.33 GiB，llama.cpp 压缩包约 17.4 MiB；PaddleOCR/公式模型和 Docker 镜像还需要数 GB。生产数据量不应按上述开发机容量估算。
+| CPU | x64 | 8 核以上 |
+| 内存 | 16 GB | 按页面处理并发和实际负载预留容量 |
+| 可用磁盘 | 能容纳镜像和业务数据 | 建议至少预留 100 GB，持续监测扫描件与处理产物的容量 |
+| 网络 | 能访问 GitHub、Docker Hub、PyPI 和已配置的模型 API | 首次构建和处理模型任务时保持网络稳定 |
 
 #### 1.2 必装软件
 
@@ -177,14 +175,13 @@ docker info --format 'OSType={{.OSType}} Architecture={{.Architecture}}'
 | 8080 | API Gateway | 必需 |
 | 5432、6379 | PostgreSQL、Redis | 必需，默认只绑定 `127.0.0.1` |
 | 9000、9001 | MinIO API、Console | 必需，默认只绑定 `127.0.0.1` |
-| 6333、6334 | Qdrant HTTP、gRPC | 必需，默认只绑定 `127.0.0.1` |
-| 8087 | 宿主机 llama.cpp | 使用仓库内置本地模型时必需 |
+| 6333、6334 | Qdrant HTTP、gRPC | 仅启用 `vector-search` 时使用，默认只绑定 `127.0.0.1` |
 | 9090、3000 | Prometheus、Grafana | 启用可观测性时需要 |
 
 检查这些端口是否已被占用：
 
 ```powershell
-$ports = 3000,5432,6333,6334,6379,8080,8087,8088,9000,9001,9090
+$ports = 3000,5432,6333,6334,6379,8080,8088,9000,9001,9090
 Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
   Where-Object { $_.LocalPort -in $ports } |
   Sort-Object LocalPort |
@@ -243,7 +240,6 @@ $postgresApp = New-EduGradeSecret
 "EDUGRADE_REDIS_PASSWORD=$(New-EduGradeSecret)"
 "EDUGRADE_MINIO_ROOT_PASSWORD=$(New-EduGradeSecret)"
 "EDUGRADE_MINIO_APP_SECRET_KEY=$(New-EduGradeSecret)"
-"EDUGRADE_QDRANT_API_KEY=$(New-EduGradeSecret)"
 "EDUGRADE_BARCODE_HMAC_KEYS=local-v1:$(New-EduGradeSecret)"
 "EDUGRADE_GRADING_AGENT_TOKEN=$(New-EduGradeSecret)"
 "EDUGRADE_MATH_VERIFY_TOKEN=$(New-EduGradeSecret)"
@@ -251,7 +247,6 @@ $postgresApp = New-EduGradeSecret
 "EDUGRADE_OCR_WORKER_PASSWORD=$(New-EduGradeSecret)"
 "EDUGRADE_IMAGE_QUALITY_PASSWORD=$(New-EduGradeSecret)"
 "EDUGRADE_PAGE_PROCESSING_PASSWORD=$(New-EduGradeSecret)"
-"EDUGRADE_SUBJECTIVE_WORKER_PASSWORD=$(New-EduGradeSecret)"
 ```
 
 把输出逐项复制到 `.env` 的同名配置。PostgreSQL 的两个密码必须同时更新对应 DSN；`EDUGRADE_GRADING_AGENT_TOKEN` 与 `EDUGRADE_MATH_VERIFY_TOKEN` 必须不同。
@@ -265,14 +260,14 @@ $postgresApp = New-EduGradeSecret
 | `EDUGRADE_REDIS_PASSWORD` | 替换示例值；用户名保持 `edugrade-api` 即可 |
 | `EDUGRADE_MINIO_ROOT_*` | Root 只用于初始化/运维，至少替换密码；生产环境同时替换示例用户名 |
 | `EDUGRADE_MINIO_APP_*` | API 最小权限账号，Secret 必须替换并与 Root 凭据不同 |
-| `EDUGRADE_QDRANT_API_KEY` | 至少 32 个字符 |
+| `EDUGRADE_QDRANT_URL`、`EDUGRADE_QDRANT_API_KEY` | 默认留空。选用 Qdrant 时按 [Compose 可选向量服务](infra/docker-compose/README.md#可选向量服务)配置 URL 和至少 32 个字符的独立密钥 |
 | `EDUGRADE_BARCODE_HMAC_KEYS` | 保留 `local-v1:` 前缀，替换冒号后的密钥 |
 | `EDUGRADE_GRADING_AGENT_TOKEN`、`EDUGRADE_MATH_VERIFY_TOKEN` | 各至少 32 个字符，且不能相同 |
 | `EDUGRADE_GRAFANA_ADMIN_PASSWORD` | 即使暂不启用 Grafana，也建议先替换 |
 | `EDUGRADE_*_WORKER_PASSWORD` | 启用对应 Worker 前填入非空强密码，并确保用户名/密码与平台内的服务账号一致 |
-| `EDUGRADE_GRADING_MODEL_API_KEY` | 使用仓库本地模型时先留空，下一步由同步脚本写入 |
+| `EDUGRADE_GRADING_MODEL_API_KEY` | 启用外部阅卷模型时填写服务端 API Key，或使用下文的文件型凭据 |
 
-Worker 密码包括 `EDUGRADE_OCR_WORKER_PASSWORD`、`EDUGRADE_IMAGE_QUALITY_PASSWORD`、`EDUGRADE_PAGE_PROCESSING_PASSWORD` 和 `EDUGRADE_SUBJECTIVE_WORKER_PASSWORD`。本地新安装选择启用答卷处理后，前三类账号由受控初始化命令建立并核验；主观题异步 Worker 和正式环境服务身份仍按对应管理流程配置。
+通过网关访问队列的 Worker 使用 `EDUGRADE_OCR_WORKER_PASSWORD`、`EDUGRADE_IMAGE_QUALITY_PASSWORD` 和 `EDUGRADE_PAGE_PROCESSING_PASSWORD`。本地新安装启用答卷处理后，由初始化命令建立并核验对应账号。主观题队列由 Go Worker 直接领取，使用主 Compose 为后台进程配置的数据库连接。
 
 保存后可确认 Git 不会跟踪密钥文件：
 
@@ -284,42 +279,11 @@ git status --short
 
 输出应表明 `.env` 被 `.gitignore` 忽略。任何密码、API Key 或真实学生数据都不得提交到仓库。
 
-### 3. 准备并启动本地阅卷模型
+### 3. 配置外部模型 API
 
-仓库不提交模型权重或 llama.cpp 二进制。首次部署在仓库根目录执行准备脚本；它会下载固定版本、核对文件大小和 SHA-256，然后解压到已忽略的 `lab/.runtime` 和 `lab/.models`：
+启用外部阅卷时，在未提交的 `infra/docker-compose/.env` 配置 `EDUGRADE_GRADING_MODEL_BASE_URL`、`EDUGRADE_GRADING_MODEL_NAME` 和 `EDUGRADE_GRADING_MODEL_API_KEY`。地址须为可信的 HTTPS API。按接口选择 `openai_compatible` 或 `dashscope_native`，写入 `EDUGRADE_AI_ADAPTER_TYPE`。API Key 也可通过 Compose 文件型凭据提供。[Compose 部署说明](infra/docker-compose/README.md#使用-compose-文件型凭据)
 
-```powershell
-Set-Location $HOME\yuejuan2
-powershell -ExecutionPolicy Bypass -File lab\scripts\prepare-local-runtime.ps1
-```
-
-下载完成后启动 `qwen3_4b`。脚本会在后台启动 llama.cpp、生成随机 API Key，并等待健康检查通过：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File lab\scripts\start-local-server.ps1 -Candidate qwen3_4b
-Invoke-RestMethod http://127.0.0.1:8087/health
-```
-
-健康响应的 `status` 应为 `ok`。模型服务必须保持运行；Docker 内的 `grading-agent` 通过 `host.docker.internal:8087` 访问它。
-
-把脚本生成的 API Key 同步到 Compose 配置：
-
-```powershell
-Set-Location $HOME\yuejuan2\infra\docker-compose
-.\scripts\sync-local-grading-model-key.ps1
-$modelKeySetting = Get-Content .env | Where-Object { $_ -match '^EDUGRADE_GRADING_MODEL_API_KEY=' } | Select-Object -First 1
-if ($modelKeySetting -notmatch '^EDUGRADE_GRADING_MODEL_API_KEY=.+$') { throw 'Model API key was not synchronized.' }
-Write-Host 'EDUGRADE_GRADING_MODEL_API_KEY is configured.'
-```
-
-最后三行只确认该项非空，不会打印实际密钥。不要把 `.env` 截图、粘贴到 Issue 或提交到 Git。模型日志位于 `lab/.runtime/llama-server.stdout.log` 和 `lab/.runtime/llama-server.stderr.log`。需要停止模型时执行：
-
-```powershell
-Set-Location $HOME\yuejuan2
-powershell -ExecutionPolicy Bypass -File lab\scripts\stop-local-server.ps1
-```
-
-如果使用自己的 OpenAI-compatible 服务，可以跳过本节的下载和启动命令，直接在 `.env` 中设置 `EDUGRADE_GRADING_MODEL_BASE_URL`、`EDUGRADE_GRADING_MODEL_API_KEY` 和 `EDUGRADE_GRADING_MODEL_NAME`。远程/生产服务必须使用 HTTPS，并在使用前完成质量评测。
+需要识别试卷、答卷或模板图像时，按学校模型配置绑定批准的多模态模型，并使用合成样本验证各项任务。识别结果仍须经过几何或格式校验与对应业务的人工复核。
 
 ### 4. 预检并初始化系统
 
@@ -348,7 +312,7 @@ try {
 }
 ```
 
-`init.ps1` 会先准备并验证内部 TLS 证书，再执行预检、启动 PostgreSQL/Redis/MinIO/Qdrant、运行数据库迁移、初始化 MinIO、构建并启动 `grading-agent`、API、Web、Nginx、创建首个平台管理员并执行 smoke test。首次构建需要下载基础镜像，耗时取决于网络和电脑性能；迁移运行时不要关闭终端或 Docker Desktop。
+`init.ps1` 会先准备并验证内部 TLS 证书，再执行预检、启动 PostgreSQL、Redis 和 MinIO、运行数据库迁移、初始化 MinIO、构建并启动 `grading-agent`、API、Web 和 Nginx、创建首个平台管理员并执行 smoke test。首次构建需要下载基础镜像，耗时取决于网络和电脑性能。迁移运行时不要关闭终端或 Docker Desktop。Qdrant 由 `vector-search` profile 单独启用。[私有化部署说明](infra/docker-compose/README.md)
 
 如果命令因网络或构建失败中断，修复原因后可重新运行；迁移和 MinIO 初始化被设计为可重复执行。已经成功创建平台管理员后，不要再次添加 `-BootstrapAdmin`。
 
@@ -373,13 +337,9 @@ Set-Location $HOME\yuejuan2\infra\docker-compose
 docker compose --env-file .env -f docker-compose.yml --profile ocr up -d --build
 ```
 
-OCR/公式模型会缓存在仓库根目录的 `.cache/ocr-models`，重启或重建容器不会重复下载；首次就绪可能明显慢于后续启动。
+启用 OCR 和公式识别后，请使用批准的多模态模型配置和合成样本完成任务验收，再处理业务数据。
 
-主观题异步 Worker 是独立 profile。在已经配置 `EDUGRADE_SUBJECTIVE_WORKER_*` 服务账号后启动：
-
-```powershell
-docker compose --env-file .env -f docker-compose.yml --profile subjective-grading up -d --build subjective-grading-worker
-```
+启用 `EDUGRADE_AI_GRADING_ENABLED=true` 后，核心栈的 `edugrade-worker` 负责异步主观题评分。已有部署通过初始化脚本升级，脚本会在迁移前停止同一 Compose 项目中的旧 Python 阅卷容器。 [私有化部署说明](infra/docker-compose/README.md)
 
 需要 Prometheus 和 Grafana 时执行：
 
@@ -405,7 +365,7 @@ Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/health/ready
 Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8088/health
 ```
 
-如启用了本地阅卷模型，再检查容器内的模型就绪状态：
+如启用了外部阅卷模型，再检查容器内的模型就绪状态：
 
 ```powershell
 docker compose --env-file .env -f docker-compose.yml exec grading-agent python -c "import os,ssl,urllib.request; print(urllib.request.urlopen(os.environ['EDUGRADE_GRADING_AGENT_HEALTH_URL'].removesuffix('/health')+'/ready',context=ssl.create_default_context(cafile=os.environ['SSL_CERT_FILE']),timeout=5).read().decode())"
@@ -418,7 +378,7 @@ docker compose --env-file .env -f docker-compose.yml exec grading-agent python -
 | EduGrade Web | `http://127.0.0.1:8088` | 用户操作入口 |
 | API Gateway | `http://127.0.0.1:8080` | API 与健康检查 |
 | MinIO Console | `http://127.0.0.1:9001` | 文件存储管理，仅限运维人员 |
-| Qdrant | `http://127.0.0.1:6333` | 向量服务，已启用 API Key，仅限运维诊断 |
+| Qdrant | `http://127.0.0.1:6333` | `vector-search` 启用后可用，使用独立 API Key |
 | Grafana | `http://127.0.0.1:3000` | 可观测性，启用 profile 后可用 |
 
 ### 6. 首次登录
@@ -449,24 +409,18 @@ try {
 
 ### 7. 日常启动、停止和查看日志
 
-推荐直接使用与首次安装相同的一键命令；它会启动模型、应用和健康检查：
+推荐直接使用与首次安装相同的一键命令；它会启动应用并运行健康检查：
 
 ```powershell
 Set-Location $HOME\yuejuan2
 .\start-edugrade.cmd
 ```
 
-以下命令保留给需要绕过一键入口的手工运维。先启动宿主机模型：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File lab\scripts\start-local-server.ps1 -Candidate qwen3_4b
-```
-
-若只完成了核心配置，使用下面的核心启动命令：
+已经完成数据库迁移与对象存储初始化的部署可手工启动核心服务。
 
 ```powershell
 Set-Location $HOME\yuejuan2\infra\docker-compose
-docker compose --env-file .env -f docker-compose.yml up -d postgres redis minio qdrant grading-agent api-gateway web-admin nginx
+docker compose --env-file .env -f docker-compose.yml up -d postgres redis minio grading-agent edugrade-worker api-gateway web-admin nginx
 ```
 
 只有源码、依赖或 Dockerfile 发生变化时才重建：
@@ -483,7 +437,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1 -Build -BuildWo
 powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1 -Build -BuildService ocr-worker
 ```
 
-`-Build` 默认只重建 API、Grading Agent 和 Web，不会重新构建体积较大的 OCR/Paddle 镜像。仅配置核心服务的电脑，应重新运行第 4.1 节的 `init.ps1`（不要带 `-BootstrapAdmin`）来迁移、构建和启动核心服务。不要把 `docker compose up -d --build` 当作每天的启动命令。
+`-Build` 默认只重建 API、Grading Agent 和 Web。Worker 镜像按需重建。仅配置核心服务的电脑，应重新运行第 4.1 节的 `init.ps1`（不要带 `-BootstrapAdmin`）来迁移、构建和启动核心服务。不要把 `docker compose up -d --build` 当作每天的启动命令。
 
 查看状态和实时日志：
 
@@ -498,8 +452,6 @@ docker compose --env-file .env -f docker-compose.yml logs -f ocr-worker image-qu
 
 ```powershell
 docker compose --env-file .env -f docker-compose.yml --profile '*' down
-Set-Location $HOME\yuejuan2
-powershell -ExecutionPolicy Bypass -File lab\scripts\stop-local-server.ps1
 ```
 
 > [!CAUTION]
@@ -533,11 +485,11 @@ Set-Location $HOME\yuejuan2\infra\docker-compose
 | 现象 | 排查与处理 |
 | --- | --- |
 | `Docker daemon is not available` | 启动 Docker Desktop，确认已切到 Linux containers，再运行 `docker version` |
-| `Required deployment setting is missing` | 打开 `infra/docker-compose/.env` 补齐报错中的变量；本地模型 Key 应运行同步脚本生成 |
+| `Required deployment setting is missing` | 打开 `infra/docker-compose/.env` 补齐错误消息列出的变量。外部模型凭据由供应商提供 |
 | PostgreSQL DSN 认证失败 | `EDUGRADE_POSTGRES_PASSWORD` 与 admin DSN、`EDUGRADE_POSTGRES_APP_PASSWORD` 与 app DSN 必须分别一致 |
 | 端口已被占用 | 用第 1.3 节命令查出进程，停止冲突程序或修改 `.env` 中对应端口 |
 | 首次构建下载超时 | 确认代理同时对 Docker Desktop 生效；修复网络后重新运行同一 `init.ps1` 命令 |
-| 模型未就绪 | 运行 `Invoke-RestMethod http://127.0.0.1:8087/health`，再查看 `lab/.runtime/llama-server.stderr.log` 并重新同步 API Key |
+| 模型未就绪 | 检查外部模型的 HTTPS 地址、模型名和服务端凭据，然后查看 `grading-agent` 日志与容器内 `/ready` |
 | Web 打不开但容器在运行 | 运行 smoke test，再查看 `nginx`、`web-admin` 和 `api-gateway` 日志 |
 | Worker 一直无任务或反复登录 | 检查对应 `EDUGRADE_*_WORKER_TENANT_CODE/USERNAME/PASSWORD` 是否与平台服务账号一致 |
 | 管理员登录失败 | 核对机构代码 `platform`、用户名 `platform_admin`；连续输错会触发临时登录限制 |
@@ -693,44 +645,22 @@ npm.cmd run dev
 
 默认开发地址为 `http://127.0.0.1:5173`，以 Vite 实际输出为准。
 
-生产构建与单元测试：
+生产构建
 
 ```powershell
 npm.cmd run build
-npm.cmd --workspace apps/web-admin test
 ```
 
 ### Go API
 
 ```powershell
 Set-Location services\api-gateway
-go test ./... -count=1
 go run ./cmd/api-gateway
 ```
 
-本地运行 API 前，应从根目录 `.env.example` 创建仅供本机使用的配置，并确保 PostgreSQL、Redis、MinIO 等依赖可用。
+本地运行前，从根目录 `.env.example` 创建仅供本机使用的配置，并完成 PostgreSQL、Redis、MinIO 初始化与数据库迁移。在同一目录的另一个终端运行 `go run ./cmd/edugrade-worker` 以消费后台任务。
 
-核心覆盖率和真实数据库回归在仓库根目录执行：
-
-```powershell
-node scripts/ci/check-go-coverage.mjs
-# 使用隔离的测试 PostgreSQL 连接；脚本会创建、迁移并清理专属随机测试库。
-$env:EDUGRADE_E2E_DATABASE_URL = "postgres://edugrade@127.0.0.1:5432/edugrade_e2e_backend_test?sslmode=disable"
-$env:EDUGRADE_REDIS_TEST_ADDRESS = "127.0.0.1:6379"
-node scripts/ci/run-postgres-tests.mjs
-```
-
-数据库入口要求连接可用、关键事务用例仍在清单内，以及必跑用例零跳过。只运行某个包时可在脚本后添加包路径；定向验证通过后仍需通过 CI 的全量数据库门禁。
-
-### Python 服务与 Worker
-
-```powershell
-python -m pytest services\ocr-worker\tests -q
-python -m pytest services\page-processing-worker\tests -q
-
-$env:PYTHONPATH = "ai-services"
-python -m unittest discover -s ai-services\tests -p "test_*.py"
-```
+Go 覆盖率、隔离数据库、Python 服务和 Worker 的回归命令见[测试执行方法](docs/deployment/project-acceptance.md#测试执行方法)。
 
 ### 桌面端
 
@@ -743,11 +673,11 @@ npm.cmd --workspace apps/desktop-client run tauri:dev
 ## 系统架构与边界
 
 - Web Admin 负责考试、试卷、采集、阅卷、成绩和治理操作。
-- Go API Gateway 是生产业务请求、权限校验和结果落库的唯一入口。
-- OCR、图像质量、页面处理和主观题 Worker 通过现有 Worker Runtime 执行异步任务。
+- Go API Gateway 处理业务 HTTP 请求和权限校验，独立 Go Worker 复用同一领域代码。
+- OCR、图像质量和页面处理 Worker 经网关执行异步任务。Go Worker 直接领取主观题任务，调用阅卷 Agent 后按任务租约提交建议和审计。
 - `grading-agent` 只处理去身份化评分请求，返回带证据的教师建议。
 - Lab 负责模型、提示词、评测、校准和发布门禁，不直接访问生产数据库。
-- PostgreSQL 保存业务事实，MinIO 保存受控文件，Redis 用于运行时协调，Qdrant 用于受治理的检索能力。
+- PostgreSQL 保存业务事实、登录会话和 Worker 任务租约。MinIO 保存受控文件。Redis 在网关副本间共享登录、微信和公开学校查询限流，以及学校助手和托管聊天的并发名额。可选的 Qdrant 显式配置后纳入网关探活，业务检索由 PostgreSQL 提供。[系统架构](docs/architecture/overview.md)
 - 最终成绩必须由平台业务流程确认和发布，AI、Lab 与 Worker 均不具备成绩发布权限。
 
 主观题 AI 边界：
@@ -767,14 +697,14 @@ npm.cmd --workspace apps/desktop-client run tauri:dev
 apps/
   web-admin/                 Web 管理后台
   desktop-client/            Windows/Tauri 扫描工作站
-  teacher-portal/            教师端边界
   student-portal/            学生端
 services/
   api-gateway/               Go API、业务流程、迁移和 Worker Runtime
+    cmd/edugrade-worker/     Go 后台任务，含主观题异步阅卷
   ocr-worker/                OCR 与版面文本识别
   page-processing-worker/    PDF 解码、页面配准和切题处理
   image-quality-worker/      页面质量检测与规范化
-  subjective-grading-worker/ 主观题异步阅卷任务
+  math-verification-worker/  数学表达式解析与验证
 ai-services/
   grading_agent/             内部智能阅卷 Agent
   prompts/                   版本化提示词及 manifest
@@ -785,34 +715,18 @@ docs/                        产品、架构、API、安全、部署和用户文
 tests/                       E2E、负载、安全和容器验收测试
 ```
 
+教师在线阅卷位于管理端，现场扫描和离线阅卷位于 Windows 客户端。 [教师端边界](docs/architecture/teacher-experience.md)
+
 ## 质量验证
 
-提交前建议执行：
-
-```powershell
-npm.cmd run typecheck
-npm.cmd run build
-npm.cmd run check:openapi-breaking
-npm.cmd run check:lab-integration
-
-Set-Location services\api-gateway
-go test ./... -count=1
-```
-
-Compose 配置检查：
-
-```powershell
-docker compose --env-file infra\docker-compose\.env.example `
-  -f infra\docker-compose\docker-compose.yml config --quiet
-```
+[项目测试与验收记录](docs/deployment/project-acceptance.md)统一维护[按功能的实际结果](docs/deployment/project-acceptance.md#功能验收)、[测试方法](docs/deployment/project-acceptance.md#测试执行方法)及[上线条件](docs/deployment/project-acceptance.md#上线与签收)。
 
 ## 文档索引
 
+- [项目验收记录、证据与签收](docs/deployment/project-acceptance.md)
 - [机构启用与考试工作区操作说明](docs/user-guides/organization-onboarding-and-exam-workspace.md)
-- [阶段能力与历史验证记录](docs/verification-status.md)
 - [私有化部署说明](infra/docker-compose/README.md)
 - [预生产部署 Runbook](docs/deployment/preproduction-runbook.md)
-- [企业验收清单](docs/deployment/enterprise-acceptance-checklist.md)
 - [系统架构](docs/architecture/overview.md)
 - [生产安全与可靠性](docs/architecture/production-security-and-reliability.md)
 - [API 错误模型](docs/api/errors.md)

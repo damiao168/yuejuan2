@@ -147,6 +147,10 @@ func TestA01MaterialDispatchPostgres(t *testing.T) {
 		invalid = p
 		invalid.RunID = uuid.NewString()
 		assertA01Callback(t, store, invalid, "consume", digest, wire, nil, 401)
+		// PostgreSQL 能解析大括号形式，许可凭据仍只绑定签发时的原路径。
+		invalid = p
+		invalid.PermitID = "{" + p.PermitID + "}"
+		assertA01Callback(t, store, invalid, "consume", digest, wire, nil, 401)
 		assertA01Callback(t, store, p, "consume", strings.Repeat("b", 64), wire, nil, 409)
 		assertA01Callback(t, store, p, "consume", digest, "", nil, 400)
 		denied := subjective.NewMaterialReceiptStore(db, strings.Repeat("s", 32)).WithImageAdmission(func(context.Context, string, string, string) error { return fmt.Errorf("not admitted") })

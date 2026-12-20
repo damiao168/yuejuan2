@@ -2,9 +2,9 @@ package capture
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"time"
@@ -24,14 +24,14 @@ type printBackgroundPage struct {
 	image         *printpdf.Imagefile
 }
 
-func makePrintPDF(out *bytes.Buffer, issuedAt time.Time) *printpdf.PDF {
+func makePrintPDF(out io.Writer, issuedAt time.Time) *printpdf.PDF {
 	writer := printpdf.NewPDFWriter(out)
 	writer.InfoDict["Title"] = "(EduGrade controlled answer sheets)"
 	writer.InfoDict["CreationDate"] = "(D:" + issuedAt.UTC().Format("20060102150405") + "Z)"
 	return writer
 }
 
-func loadPrintBackgroundPages(writer *printpdf.PDF, background *studentPrintBackground, pages []PrintPackagePage) (map[int]printBackgroundPage, error) {
+func loadPrintBackgroundPages(ctx context.Context, writer *printpdf.PDF, background *studentPrintBackground, pages []PrintPackagePage) (map[int]printBackgroundPage, error) {
 	if background.contentType != "application/pdf" {
 		if len(pages) != 1 || pages[0].PageNo != 1 {
 			return nil, printPackageInputError{"图片底图只能用于单页答题卡。"}
@@ -58,6 +58,9 @@ func loadPrintBackgroundPages(writer *printpdf.PDF, background *studentPrintBack
 	}
 	result := make(map[int]printBackgroundPage, len(pages))
 	for _, page := range pages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pg, pgErr := src.Page(page.PageNo - 1)
 		if pgErr != nil {
 			return nil, printPageError(page.PageNo, "底图缺少该页。")
@@ -130,11 +133,7 @@ func compensateImportedPageMatrix(box pdfsource.Rect, rotation int) [6]float64 {
 	}
 }
 
-func validatePrintPackageBackgroundAndGeometry(pages map[int]printPackagePageLayout, background *studentPrintBackground, layouts ...*StudentPrintLayout) error {
-	var layout *StudentPrintLayout
-	if len(layouts) > 0 {
-		layout = layouts[0]
-	}
+func validatePrintPackageBackgroundAndGeometry(ctx context.Context, pages map[int]printPackagePageLayout, background *studentPrintBackground, layout *StudentPrintLayout) error {
 	sheet := PrintPackageSheet{StudentID: "print-preflight", SheetSerial: "print-preflight", Ordinal: 1}
 	for _, number := range slices.Sorted(maps.Keys(pages)) {
 		page := pages[number]
@@ -144,48 +143,50 @@ func validatePrintPackageBackgroundAndGeometry(pages map[int]printPackagePageLay
 	}
 	// 实际走一次单份渲染，覆盖图片解码、PDF 页面资源、二维码几何和写出。
 	// 同一批仅二维码值变化，渲染模板无需为每名学生重新解析。
-	_, _, err := renderStudentPrintWithBackground(StudentPrintPackage{Sheets: []PrintPackageSheet{sheet}, background: background})
-	return err
+	return renderStudentPrintWithBackground(ctx, io.Discard, StudentPrintPackage{Sheets: []PrintPackageSheet{sheet}, background: background})
 }
 
 func printPageError(page int, reason string) error {
 	return printPackageInputError{fmt.Sprintf("答题卡第 %d 页：%s", page, reason)}
 }
 
-func renderStudentPrintWithBackground(pkg StudentPrintPackage) ([]byte, string, error) {
-	var result bytes.Buffer
-	writer := makePrintPDF(&result, pkg.IssuedAt)
-	if len(pkg.Sheets) == 0 || len(pkg.Sheets[0].Pages) == 0 {
-		return nil, "", ErrInvalidInput
+func renderStudentPrintWithBackground(ctx context.Context, out io.Writer, pkg StudentPrintPackage) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	pages, err := loadPrintBackgroundPages(writer, pkg.background, pkg.Sheets[0].Pages)
+	writer := makePrintPDF(out, pkg.IssuedAt)
+	if len(pkg.Sheets) == 0 || len(pkg.Sheets[0].Pages) == 0 {
+		return ErrInvalidInput
+	}
+	pages, err := loadPrintBackgroundPages(ctx, writer, pkg.background, pkg.Sheets[0].Pages)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
 	total := 0
+	var pageContent bytes.Buffer
 	for _, sheet := range pkg.Sheets {
 		total += len(sheet.Pages)
 		if total > maxPrintPackagePages || sheet.StudentID == "" || sheet.SheetSerial == "" || sheet.Ordinal <= 0 || len(sheet.Pages) == 0 {
-			return nil, "", ErrInvalidInput
+			return ErrInvalidInput
 		}
 		for _, page := range sheet.Pages {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			src, ok := pages[page.PageNo]
 			if !ok {
-				return nil, "", ErrInvalidInput
+				return ErrInvalidInput
 			}
-			if err := addStudentPrintBackgroundPage(writer, src, printPageWithConfirmedQR(page, pkg.QRLayout)); err != nil {
-				return nil, "", err
+			pageContent.Reset()
+			if err := addStudentPrintBackgroundPage(writer, &pageContent, src, printPageWithConfirmedQR(page, pkg.QRLayout)); err != nil {
+				return err
 			}
 		}
 	}
-	if err := writer.Finish(); err != nil {
-		return nil, "", err
-	}
-	sum := sha256.Sum256(result.Bytes())
-	return result.Bytes(), "sha256:" + hex.EncodeToString(sum[:]), nil
+	return writer.Finish()
 }
 
-func addStudentPrintBackgroundPage(writer *printpdf.PDF, src printBackgroundPage, page PrintPackagePage) error {
+func addStudentPrintBackgroundPage(writer *printpdf.PDF, content *bytes.Buffer, src printBackgroundPage, page PrintPackagePage) error {
 	if page.PageNo <= 0 || page.TemplateWidth <= 0 || page.TemplateHeight <= 0 || page.BarcodeValue == "" {
 		return ErrInvalidInput
 	}
@@ -201,7 +202,7 @@ func addStudentPrintBackgroundPage(writer *printpdf.PDF, src printBackgroundPage
 		return printPageError(page.PageNo, "条码内容无法生成二维码。")
 	}
 	stream := writer.NewObject()
-	stream.Data = new(bytes.Buffer)
+	stream.Data = content
 	stream.SetCompression(6)
 	outputPage := writer.AddPage(stream, 0)
 	outputPage.Width, outputPage.Height = src.width, src.height
@@ -232,5 +233,10 @@ func addStudentPrintBackgroundPage(writer *printpdf.PDF, src printBackgroundPage
 		}
 	}
 	stream.Data.WriteString("Q\n")
+	// Finish 仍会保存页索引和交叉引用。已写出的内容流只需保留对象编号，可释放压缩缓冲并复用原缓冲。
+	if err := stream.Save(); err != nil {
+		return err
+	}
+	stream.Data = nil
 	return nil
 }

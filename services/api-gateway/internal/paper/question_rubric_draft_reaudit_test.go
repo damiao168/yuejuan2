@@ -98,6 +98,7 @@ func TestQuestionRubricDraftUsesPythonContractWithoutImportSources(t *testing.T)
 			}))
 			defer server.Close()
 			service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), 10*time.Second)}
+			service.WithModelResolver(testRubricDraftModel)
 			result, err := suggestQuestionMathRubricDraft(context.Background(), store, service, question.TenantID, question.ExamID, question.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &question})
 			if err != nil || calls != 1 || len(result.SuggestedRubricCandidates) != 1 {
 				t.Fatalf("formal question inference: %#v calls=%d err=%v", result, calls, err)
@@ -173,6 +174,7 @@ func TestQuestionRubricDraftRejectsChangesDuringInference(t *testing.T) {
 			}))
 			defer server.Close()
 			service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), time.Second)}
+			service.WithModelResolver(testRubricDraftModel)
 			_, err := suggestQuestionMathRubricDraft(context.Background(), store, service, current.TenantID, current.ExamID, current.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &current})
 			if !errors.Is(err, ErrConflict) {
 				t.Fatalf("changed %s still accepted: %v", name, err)
@@ -227,6 +229,7 @@ func TestQuestionRubricDraftRejectsAlteredResponseReference(t *testing.T) {
 			}))
 			defer server.Close()
 			service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), time.Second)}
+			service.WithModelResolver(testRubricDraftModel)
 			_, err := suggestQuestionMathRubricDraft(context.Background(), store, service, question.TenantID, question.ExamID, question.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &question})
 			if err == nil || err.Error() != "math rubric draft question reference invalid" {
 				t.Fatalf("tampered reference accepted: %v", err)
@@ -249,6 +252,7 @@ func TestQuestionRubricDraftAcceptsSourceRefsOmittedByQuestionJSON(t *testing.T)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; serveQuestionRubricSuggestion(t, w, r) }))
 	defer server.Close()
 	service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	_, err := suggestQuestionMathRubricDraft(context.Background(), store, service, question.TenantID, question.ExamID, question.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &expected})
 	if err != nil || calls != 1 {
 		t.Fatalf("unchanged GET snapshot rejected: calls=%d err=%v", calls, err)

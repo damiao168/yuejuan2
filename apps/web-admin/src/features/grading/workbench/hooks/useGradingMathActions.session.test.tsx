@@ -14,7 +14,7 @@ import { useGradingMathActions } from "./useGradingMathActions";
 
 const api = vi.hoisted(() => ({ create: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../../../api/review", () => ({ createSubjectiveAiGrade: api.create }));
-vi.mock("antd", () => ({ Modal: { confirm: api.confirm } }));
+vi.mock("antd", () => ({ App: { useApp: () => ({ modal: { confirm: api.confirm } }) } }));
 
 type Options = Parameters<typeof useGradingMathActions>[0];
 function deferred<T>() {

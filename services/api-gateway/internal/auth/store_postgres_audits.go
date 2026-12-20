@@ -2,13 +2,27 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) Audit(ctx context.Context, event AuditEvent) error {
-	_, err := s.db.ExecContext(ctx, `
+	return insertAudit(ctx, s.db, event)
+}
+
+// AppendAuditInTx 让后台作业的完成事实与业务变更一同提交。调用方负责提交或回滚事务。
+func AppendAuditInTx(ctx context.Context, tx *sql.Tx, event AuditEvent) error {
+	return insertAudit(ctx, tx, event)
+}
+
+func insertAudit(ctx context.Context, exec interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, event AuditEvent) error {
+	_, err := exec.ExecContext(ctx, `
 INSERT INTO audit_log (tenant_id, actor_id, action, target_type, target_id, before_value, after_value, reason, ip_address, user_agent, request_id)
 VALUES ($1, NULLIF($2, '')::uuid, $3, $4, NULLIF($5, '')::uuid, $6::jsonb, $7::jsonb, $8, $9, $10, $11)
 `, event.TenantID, event.ActorID, event.Action, event.TargetType, event.TargetID, auditJSON(event.BeforeValue), auditJSON(event.AfterValue), event.Reason, event.IPAddress, event.UserAgent, event.RequestID)
@@ -17,6 +31,17 @@ VALUES ($1, NULLIF($2, '')::uuid, $3, $4, NULLIF($5, '')::uuid, $6::jsonb, $7::j
 
 func (s *PostgresStore) ListAudits(ctx context.Context, tenantID string, filter AuditFilter) ([]AuditRecord, error) {
 	if !auditFilterHasReadableScope(filter) {
+		return []AuditRecord{}, nil
+	}
+	// 空筛选仍表示不限，非规范 UUID 沿用原文本比较的零匹配，不能因此扩大审计可见范围。
+	actor, actorOK := db.OptionalCanonicalUUIDFilter(stringsTrim(filter.ActorID))
+	target, targetOK := db.OptionalCanonicalUUIDFilter(stringsTrim(filter.TargetID))
+	exam, examOK := db.OptionalCanonicalUUIDFilter(stringsTrim(filter.ExamID))
+	if !actorOK || !targetOK || !examOK {
+		return []AuditRecord{}, nil
+	}
+	schools := db.CanonicalUUIDFilters(uniqueSortedIDs(filter.SchoolIDs))
+	if filter.ScopeMode == "school" && len(schools) == 0 {
 		return []AuditRecord{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
@@ -36,12 +61,12 @@ SELECT
   created_at
 FROM audit_log
 WHERE tenant_id = $1
-  AND ($14 OR EXISTS (SELECT 1 FROM audit_log_scope projection WHERE projection.tenant_id=audit_log.tenant_id AND projection.audit_id=audit_log.id AND projection.school_id::text=ANY(string_to_array($15,','))))
+  AND ($14 OR EXISTS (SELECT 1 FROM audit_log_scope projection WHERE projection.tenant_id=audit_log.tenant_id AND projection.audit_id=audit_log.id AND projection.school_id=ANY($15::uuid[])))
   AND ($2 = '' OR action = $2)
-  AND ($3 = '' OR COALESCE(actor_id::text, '') = $3)
+  AND ($3::uuid IS NULL OR actor_id = $3)
   AND ($4 = '' OR target_type = $4)
-  AND ($5 = '' OR COALESCE(target_id::text, '') = $5)
-  AND ($6 = '' OR (target_type='exam' AND target_id::text=$6) OR EXISTS (SELECT 1 FROM audit_log_scope projection WHERE projection.tenant_id=audit_log.tenant_id AND projection.audit_id=audit_log.id AND projection.exam_id::text=$6))
+  AND ($5::uuid IS NULL OR target_id = $5)
+  AND ($6::uuid IS NULL OR (target_type='exam' AND target_id=$6) OR EXISTS (SELECT 1 FROM audit_log_scope projection WHERE projection.tenant_id=audit_log.tenant_id AND projection.audit_id=audit_log.id AND projection.exam_id=$6))
   AND ($7 = '' OR COALESCE(ip_address, '') = $7)
   AND ($8::timestamptz IS NULL OR created_at >= $8::timestamptz)
   AND ($9::timestamptz IS NULL OR created_at <= $9::timestamptz)
@@ -50,7 +75,7 @@ WHERE tenant_id = $1
     (SELECT concat_ws(' ', u.username, u.display_name) FROM app_user u WHERE u.tenant_id=audit_log.tenant_id AND u.id=audit_log.actor_id))), lower($13)) > 0)
 ORDER BY created_at DESC, id::text DESC
 LIMIT $12
-`, tenantID, stringsTrim(filter.Action), stringsTrim(filter.ActorID), stringsTrim(filter.TargetType), stringsTrim(filter.TargetID), stringsTrim(filter.ExamID), stringsTrim(filter.IPAddress), nullableTime(filter.CreatedFrom), nullableTime(filter.CreatedTo), nullableTime(filter.CursorCreatedAt), stringsTrim(filter.CursorID), auditQueryLimit(filter), stringsTrim(filter.Query), filter.ScopeMode != "school", strings.Join(uniqueSortedIDs(filter.SchoolIDs), ","))
+`, tenantID, stringsTrim(filter.Action), actor, stringsTrim(filter.TargetType), target, exam, stringsTrim(filter.IPAddress), nullableTime(filter.CreatedFrom), nullableTime(filter.CreatedTo), nullableTime(filter.CursorCreatedAt), stringsTrim(filter.CursorID), auditQueryLimit(filter), stringsTrim(filter.Query), filter.ScopeMode != "school", schools)
 	if err != nil {
 		return nil, err
 	}

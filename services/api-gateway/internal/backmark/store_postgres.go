@@ -11,12 +11,17 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/org"
 	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
 )
 
 type PostgresStore struct{ db *sql.DB }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore { return &PostgresStore{db: db} }
+
+func (s *PostgresStore) TenantTimezone(ctx context.Context, tenantID string) (string, error) {
+	return org.NewPostgresStore(s.db).TenantTimezone(ctx, tenantID)
+}
 
 func sourceTaskQuery(tenantID, examID, questionID string, selector Selector) (string, []any) {
 	query := `
@@ -44,6 +49,11 @@ FROM latest_grade WHERE rank=1`
 		if selector.TimeRange.To != nil {
 			add("graded_at <= $%d", selector.TimeRange.To.UTC())
 		}
+	}
+	if dates := selector.SchoolDateRange; dates != nil {
+		// 先确定每个任务的最新评分，再比较该评分的学校日期。直接比较当地日期可包含回拨后重复的时刻。
+		query += fmt.Sprintf(" AND (graded_at AT TIME ZONE $%d::text)::date BETWEEN $%d::date AND $%d::date", len(args)+1, len(args)+2, len(args)+3)
+		args = append(args, dates.Timezone, dates.From, dates.To)
 	}
 	if selector.GraderID != "" {
 		add("original_reviewer_id = $%d::text", selector.GraderID)
@@ -232,9 +242,14 @@ func (s *PostgresStore) ListBatches(ctx context.Context, tenantID, examID, quest
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{tenantID, examID, questionID, nullableCursorTime(page.CursorCreatedAt), nullableCursorID(page.CursorID), page.Limit}, scopeArgs...)
+	examFilter, validExam := db.OptionalCanonicalUUIDFilter(examID)
+	questionFilter, validQuestion := db.OptionalCanonicalUUIDFilter(questionID)
+	if !validExam || !validQuestion {
+		return []Batch{}, nil
+	}
+	args := append([]any{tenantID, examFilter, questionFilter, nullableCursorTime(page.CursorCreatedAt), nullableCursorID(page.CursorID), page.Limit}, scopeArgs...)
 	rows, err := db.ReadQueryer(ctx, s.db).QueryContext(ctx, `SELECT `+batchColumns+` FROM backmark_batch
-WHERE tenant_id=$1::uuid AND ($2='' OR exam_id::text=$2) AND ($3='' OR question_id::text=$3)
+WHERE tenant_id=$1::uuid AND ($2::uuid IS NULL OR exam_id=$2::uuid) AND ($3::uuid IS NULL OR question_id=$3::uuid)
   AND ($4::timestamptz IS NULL OR (created_at,id) < ($4::timestamptz,$5::uuid))
   AND `+auth.ExamCollectionPredicate("backmark_batch.exam_id", 7)+`
 ORDER BY created_at DESC,id DESC LIMIT $6`, args...)

@@ -155,7 +155,7 @@ func TestPlatformRoleBindingHTTPRejectsMissingAndStaleRevision(t *testing.T) {
 	const school = "00000000-0000-0000-0000-000000000020"
 	const model = "00000000-0000-0000-0000-000000000042"
 	store.managedConfigs[model] = ManagedAPIConfig{ID: model, TenantID: school, Status: "active", LastCapabilityStatus: "success", LastCapabilityVersion: ManagedCapabilityProbeVersion}
-	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "00000000-0000-0000-0000-000000000010", TenantID: auth.PlatformTenantID, Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
 	input := savePlatformPanelRoleInput{TenantID: school, SaveModelRoleBindingInput: SaveModelRoleBindingInput{EducationStage: "senior", SubjectCode: "physics", ArchetypeCode: "*", AgentRole: ModelRolePrimaryA, ManagedModelAPIConfigID: model, PromptVersion: "p1", StrengthRank: 1, Status: "active"}}
 	send := func() (int, string) {

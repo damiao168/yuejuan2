@@ -1,0 +1,10 @@
+.list { display: grid; gap: 0; margin-top: 16px; }
+.row { display: grid; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--border-color, #e2e7ed); }
+.row > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.row p { margin: 0; }
+:global(.question-index-cell) .marker { position: absolute; top: 3px; right: 3px; color: #61758e; display: inline-flex; }
+.marker:global(.is-running), .marker:global(.is-cancelling) { color: #1677ff; animation: rubric-job-spin 1.5s linear infinite; }
+.marker:global(.is-succeeded) { color: #32976d; }
+.marker:global(.is-failed), .marker:global(.is-stale) { color: #c67c28; }
+@keyframes rubric-job-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .marker { animation: none !important; } }

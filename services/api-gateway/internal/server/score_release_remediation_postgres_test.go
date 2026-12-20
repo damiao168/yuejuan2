@@ -11,7 +11,6 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/score"
 	"edugrade-enterprise/services/api-gateway/internal/scorerelease"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -24,10 +23,7 @@ func TestScoreReleaseSnapshotMigrationWithPostgresTestDatabase(t *testing.T) {
 	db := e2eOpenPostgresTestDB(t, dsn)
 	e2eApplyPostgresMigrationsThrough(t, db, "000229_multiple_anonymous_papers.sql")
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
-	router := e2ePostgresRouter(db)
-	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
-	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	f := e2eCreateStory056AcceptanceFixture(t, db, router, token, suffix, 2)
+	f, assertMigratedSession := seedHistoricalMigrationExam(t, db)
 	firstSubmission := seedReleaseSnapshotSubmission(t, db, f, f.StudentIDs[0], "historical")
 	secondSubmission := seedReleaseSnapshotSubmission(t, db, f, f.StudentIDs[1], "still-private")
 	ctx := t.Context()
@@ -40,6 +36,7 @@ func TestScoreReleaseSnapshotMigrationWithPostgresTestDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	e2eApplyPostgresMigrations(t, db)
+	assertMigratedSession()
 
 	var migratedID, source string
 	var migratedAt time.Time

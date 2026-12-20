@@ -31,8 +31,9 @@ func (s *transactionalStoreDecorator) CreateRunsWithTasks(ctx context.Context, t
 	return s.CreateRuns(ctx, tenantID, input)
 }
 
-func (s *transactionalStoreDecorator) SubmitResultCommand(ctx context.Context, tenantID, _ string, runID string, input imagequality.ResultInput) (imagequality.Run, error) {
-	return s.CompleteRun(ctx, tenantID, runID, input)
+func (s *transactionalStoreDecorator) SubmitResultCommand(ctx context.Context, tenantID, _ string, runID string, input imagequality.ResultInput) (imagequality.Run, bool, error) {
+	run, err := s.CompleteRun(ctx, tenantID, runID, input)
+	return run, false, err
 }
 
 func TestTransactionalHandlerRejectsMissingAndTypedNilCoordinator(t *testing.T) {
@@ -81,7 +82,8 @@ func TestRunQualityCheckCreatesRunsAndClaimOmitsStudentIdentity(t *testing.T) {
 		t.Fatalf("run-quality-check expected 202 pending run, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), token)
+	workerToken := loginQualityWorker(t, router)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), workerToken)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -140,7 +142,7 @@ func TestListPageQualityRunsReturnsExplainableHistoryWithoutLeaseSecrets(t *test
 }
 
 func TestRuntimeHeartbeatRenewsImageQualitySourceLease(t *testing.T) {
-	authStore := authStoreWithPermissions(t, []string{"submission:manage", "ocr:manage", "worker:execute"})
+	authStore := authStoreWithPermissions(t, []string{"submission:manage", "ocr:manage"})
 	fileStore := files.NewMemoryStore()
 	submissionStore := submission.NewMemoryStore()
 	qualityStore := imagequality.NewMemoryStore()
@@ -155,7 +157,8 @@ func TestRuntimeHeartbeatRenewsImageQualitySourceLease(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("run-quality-check expected 202, got %d %s", rec.Code, rec.Body.String())
 	}
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), token)
+	workerToken := loginQualityWorker(t, router)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), workerToken)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	var claimed struct {
@@ -168,7 +171,7 @@ func TestRuntimeHeartbeatRenewsImageQualitySourceLease(t *testing.T) {
 
 	qualityStore.ForceExpireLeaseForTest(job.RunID)
 	heartbeatBody := `{"lease_token":"` + job.LeaseToken + `","worker_service":"image-quality-worker","worker_instance_id":"worker-a","state":"running","lease_seconds":600}`
-	req = authedRequest(http.MethodPost, "/api/v1/internal/worker/tasks/"+job.RuntimeTaskID+"/heartbeat", bytes.NewBufferString(heartbeatBody), token)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/worker/tasks/"+job.RuntimeTaskID+"/heartbeat", bytes.NewBufferString(heartbeatBody), workerToken)
 	qualityWorkerHeaders(req, job)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -201,7 +204,8 @@ func TestQualityResultRequiresLeaseAndActivatesPage(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("run-quality-check expected 202, got %d %s", rec.Code, rec.Body.String())
 	}
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), token)
+	workerToken := loginQualityWorker(t, router)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), workerToken)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -242,7 +246,7 @@ func TestQualityResultRequiresLeaseAndActivatesPage(t *testing.T) {
 	  "quality_issues":[],
 	  "normalization_transform":{"source_to_normalized_matrix":[[1,0,0],[0,1,0],[0,0,1]]}
 	}`
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+job.RunID+"/result", bytes.NewBufferString(resultBody), token)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+job.RunID+"/result", bytes.NewBufferString(resultBody), workerToken)
 	qualityWorkerHeaders(req, job)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -272,7 +276,7 @@ func TestQualityResultRequiresLeaseAndActivatesPage(t *testing.T) {
 		{resultBody, http.StatusOK},
 		{strings.Replace(resultBody, `"sharpness_score":0.91`, `"sharpness_score":0.21`, 1), http.StatusConflict},
 	} {
-		req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+job.RunID+"/result", bytes.NewBufferString(retry.body), token)
+		req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+job.RunID+"/result", bytes.NewBufferString(retry.body), workerToken)
 		qualityWorkerHeaders(req, job)
 		rec = httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -296,7 +300,8 @@ func TestQualityResultRejectsMissingLease(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("run-quality-check expected 202, got %d %s", rec.Code, rec.Body.String())
 	}
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), token)
+	workerToken := loginQualityWorker(t, router)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/jobs/claim", bytes.NewBufferString(`{"worker_instance_id":"worker-a","limit":1,"lease_seconds":300}`), workerToken)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	var claimResponse struct {
@@ -306,7 +311,7 @@ func TestQualityResultRejectsMissingLease(t *testing.T) {
 		t.Fatalf("decode claim: %v", err)
 	}
 
-	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+claimResponse.Jobs[0].RunID+"/result", bytes.NewBufferString(`{"attempt_no":1,"result_version":"result-v1","processing_status":"completed","quality_status":"passed","normalized_file_asset_id":"file-normalized"}`), token)
+	req = authedRequest(http.MethodPost, "/api/v1/internal/image-quality/runs/"+claimResponse.Jobs[0].RunID+"/result", bytes.NewBufferString(`{"attempt_no":1,"result_version":"result-v1","processing_status":"completed","quality_status":"passed","normalized_file_asset_id":"file-normalized"}`), workerToken)
 	qualityWorkerHeaders(req, claimResponse.Jobs[0])
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -346,9 +351,18 @@ func authStoreWithPermissions(t *testing.T, permissions []string) *auth.MemorySt
 			Username:    "quality_admin",
 			DisplayName: "Quality Admin",
 			Status:      "active",
-			Roles:       []string{"page_processing_worker"},
+			Roles:       []string{"tenant_admin"},
 			Permissions: permissions,
 			DataScope:   map[string]any{"scope": "school", "synthetic": true},
+		},
+		PasswordHash: hash,
+	})
+	store.AddUser(auth.UserWithPassword{
+		User: auth.User{
+			ID: "quality-worker-fixture", TenantID: handlerTenantID, TenantCode: "demo",
+			Username: "quality_worker", DisplayName: "Quality Worker", Status: "active",
+			Roles: []string{auth.RoleImageQualityWorker}, Permissions: []string{auth.PermissionWorkerExecute},
+			DataScope: map[string]any{"scope": "service"},
 		},
 		PasswordHash: hash,
 	})
@@ -357,7 +371,17 @@ func authStoreWithPermissions(t *testing.T, permissions []string) *auth.MemorySt
 
 func login(t *testing.T, router http.Handler) string {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]string{"tenant_code": "demo", "username": "quality_admin", "password": "ChangeMe123!", "client_type": "service"})
+	return loginQualityFixture(t, router, "quality_admin", "desktop")
+}
+
+func loginQualityWorker(t *testing.T, router http.Handler) string {
+	t.Helper()
+	return loginQualityFixture(t, router, "quality_worker", "service")
+}
+
+func loginQualityFixture(t *testing.T, router http.Handler, username, clientType string) string {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]string{"tenant_code": "demo", "username": username, "password": "ChangeMe123!", "client_type": clientType})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/token", bytes.NewReader(raw))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

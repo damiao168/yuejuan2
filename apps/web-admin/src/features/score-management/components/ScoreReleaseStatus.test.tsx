@@ -18,8 +18,8 @@ vi.mock("antd", () => {
     Alert: ({ message }: { message: ReactNode }) => <div role="alert">{message}</div>
   };
 });
-vi.mock("../../../components/ResponsiveTable", () => ({ ResponsiveTable: () => <table /> }));
-vi.mock("../../../components/StatusTag", () => ({ StatusTag: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: () => <table /> }));
+vi.mock("../../../components/common/StatusTag", () => ({ StatusTag: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });

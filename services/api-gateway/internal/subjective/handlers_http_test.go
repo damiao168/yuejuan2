@@ -144,7 +144,7 @@ func assertAuditAction(t *testing.T, store *auth.MemoryStore, action string) {
 	t.Fatalf("missing audit action %s in %#v", action, store.Audits())
 }
 
-// 入队重放、真实租约执行和实时统计依次验证；领取任务后领域运行须等执行才进入处理中。
+// 入队重放、租约准备和实时统计依次验证；领取任务后领域运行须等执行准备才进入处理中。
 func assertSubjectiveBatchEnqueueAndLiveProgress(t *testing.T, handler *subjective.Handler, store *subjective.MemoryStore, runtime *workerruntime.MemoryStore, batchID string) {
 	t.Helper()
 	enqueueReq := httptest.NewRequest(http.MethodPost, "/api/v1/subjective-grading-batches/"+batchID+"/enqueue", nil)
@@ -168,14 +168,12 @@ func assertSubjectiveBatchEnqueueAndLiveProgress(t *testing.T, handler *subjecti
 	if err != nil || run.Status != subjective.RunQueued {
 		t.Fatalf("batch run must remain queued until worker execution: %#v err=%v", run, err)
 	}
-	executeBody, _ := json.Marshal(map[string]string{"task_id": claimed[0].ID, "lease_token": claimed[0].LeaseToken})
-	executeReq := httptest.NewRequest(http.MethodPost, "/api/v1/internal/subjective-grading/runs/"+run.ID+"/execute", bytes.NewReader(executeBody))
-	executeReq.SetPathValue("runId", run.ID)
-	executeReq = executeReq.WithContext(auth.WithUser(executeReq.Context(), auth.User{ID: userID, TenantID: tenantID, Permissions: []string{"orchestrator:manage"}}))
-	executeRec := httptest.NewRecorder()
-	handler.ExecuteWorker(executeRec, executeReq)
-	if executeRec.Code != http.StatusOK {
-		t.Fatalf("execute batch task expected 200, got %d %s", executeRec.Code, executeRec.Body.String())
+	picked := claimed[0]
+	prepare := subjective.NewWorkerExecutionService(store, runtime, nil, nil)
+	if _, err := prepare.Prepare(workerruntime.WithTaskCapability(t.Context(), picked), subjective.WorkerPrepareInput{
+		TenantID: tenantID, RunID: run.ID, TaskID: picked.ID, LeaseToken: picked.LeaseToken,
+	}); err != nil {
+		t.Fatalf("prepare leased batch task: %v", err)
 	}
 	getBatchReq := httptest.NewRequest(http.MethodGet, "/api/v1/subjective-grading-batches/"+batchID, nil)
 	getBatchReq.SetPathValue("batchId", batchID)

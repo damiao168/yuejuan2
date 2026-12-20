@@ -19,21 +19,19 @@ type batch26CapabilityStore struct {
 	err   error
 	calls int
 	args  []string
-	now   time.Time
 }
 
 type batch26RequestContextKey struct{}
 
-func (s *batch26CapabilityStore) AuthorizeLease(_ context.Context, taskID, token, service, instance string, now time.Time) (Task, error) {
+func (s *batch26CapabilityStore) AuthorizeLease(_ context.Context, taskID, token, service, instance string) (Task, error) {
 	s.calls++
 	s.args = []string{taskID, token, service, instance}
-	s.now = now
 	return s.task, s.err
 }
 
 func TestBatch26TaskScopeKeepsCapabilityCheckOrder(t *testing.T) {
 	task := batch26ScopedTask()
-	worker := auth.User{ID: "worker-user", TenantID: auth.PlatformTenantID, Roles: []string{"page_processing_worker"}}
+	worker := auth.User{ID: "worker-user", TenantID: auth.PlatformTenantID, Roles: []string{auth.RoleOCRWorker}}
 	human := auth.User{ID: "teacher-user", TenantID: "tenant-a", Roles: []string{"teacher"}}
 	wrongWorker := worker
 	wrongWorker.Roles = []string{"subjective_grading_worker"}
@@ -55,7 +53,7 @@ func TestBatch26TaskScopeRewritesOnlyCrossTenantIdentity(t *testing.T) {
 	task := batch26ScopedTask()
 	for _, tenantID := range []string{task.TenantID, auth.PlatformTenantID} {
 		t.Run(tenantID, func(t *testing.T) {
-			user := auth.User{ID: "worker-user", TenantID: tenantID, TenantCode: "worker-tenant", Roles: []string{"page_processing_worker"}, Permissions: []string{"files:read"}}
+			user := auth.User{ID: "worker-user", TenantID: tenantID, TenantCode: "worker-tenant", Roles: []string{auth.RoleOCRWorker}, Permissions: []string{auth.PermissionWorkerExecute}}
 			store := &batch26CapabilityStore{task: task}
 			req := taskRequest(task, "resource-1")
 			req = req.WithContext(auth.WithUser(req.Context(), user))
@@ -70,7 +68,6 @@ func TestBatch26TaskScopeRewritesOnlyCrossTenantIdentity(t *testing.T) {
 			var gotTask Task
 			var gotContextValue any
 			rec := httptest.NewRecorder()
-			started := time.Now().UTC()
 			TaskScope(store)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotUser, _ = auth.UserFromContext(r.Context())
 				gotScope, _ = auth.AccessScopeFromContext(r.Context())
@@ -87,8 +84,8 @@ func TestBatch26TaskScopeRewritesOnlyCrossTenantIdentity(t *testing.T) {
 			if rec.Code != http.StatusNoContent || !reflect.DeepEqual(gotUser, wantUser) || !reflect.DeepEqual(gotScope, wantScope) || !reflect.DeepEqual(gotTask, task) || gotContextValue != "kept" {
 				t.Fatalf("status=%d user=%#v scope=%#v task=%#v", rec.Code, gotUser, gotScope, gotTask)
 			}
-			if store.calls != 1 || !reflect.DeepEqual(store.args, []string{task.ID, task.LeaseToken, task.WorkerService, task.WorkerInstanceID}) || store.now.Before(started) || store.now.After(time.Now().UTC()) || store.now.Location() != time.UTC {
-				t.Fatalf("unexpected lease authorization: calls=%d args=%v now=%v", store.calls, store.args, store.now)
+			if store.calls != 1 || !reflect.DeepEqual(store.args, []string{task.ID, task.LeaseToken, task.WorkerService, task.WorkerInstanceID}) {
+				t.Fatalf("unexpected lease authorization: calls=%d args=%v", store.calls, store.args)
 			}
 		})
 	}

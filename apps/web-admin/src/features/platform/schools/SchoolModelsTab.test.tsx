@@ -7,7 +7,7 @@ import { SchoolCreatedReceipt, schoolLoginURL } from "./SchoolCreatedReceipt";
 
 const mocks = vi.hoisted(() => ({ health: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("../../../api/platformSchools", () => ({ getPlatformSchoolModelHealth: mocks.health }));
-vi.mock("../../../components/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource }: { dataSource: { model_name: string }[] }) => <div>{dataSource.map((item) => <span key={item.model_name}>{item.model_name}</span>)}</div> }));
+vi.mock("../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource }: { dataSource: { model_name: string }[] }) => <div>{dataSource.map((item) => <span key={item.model_name}>{item.model_name}</span>)}</div> }));
 vi.mock("antd", () => ({
   App: { useApp: () => ({ message: { success: mocks.success, warning: mocks.warning } }) },
   Alert: ({ message }: { message: string }) => <p>{message}</p>, Spin: () => <p>加载中</p>,

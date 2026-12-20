@@ -55,10 +55,11 @@ func governanceTestCipher(t *testing.T) *CredentialCipher {
 func TestPostgresManagedModelListAndConnectionKeepCredentialsTenantBound(t *testing.T) {
 	cipher := governanceTestCipher(t)
 	// 固定密文夹具让两种绑定可重复验证。真实写入依然使用随机 nonce。
-	nonce := make([]byte, cipher.aead.NonceSize())
+	aead := cipher.keys[cipher.activeID]
+	nonce := make([]byte, aead.NonceSize())
 	secret := "fixture-secret-tail"
-	boundCiphertext := cipher.aead.Seal(nil, nonce, []byte(secret), []byte("edugrade:model-api:v1:"+sqlTenant+":"+sqlDefault))
-	unboundCiphertext := cipher.aead.Seal(nil, nonce, []byte(secret), []byte("edugrade:model-api:v1:"+sqlTenant+":"+sqlOther))
+	boundCiphertext := aead.Seal(nil, nonce, []byte(secret), []byte("edugrade:model-api:v1:"+sqlTenant+":"+sqlDefault))
+	unboundCiphertext := aead.Seal(nil, nonce, []byte(secret), []byte("edugrade:model-api:v1:"+sqlTenant+":"+sqlOther))
 	row := governanceModelRow(sqlDefault, true, true)
 	t.Run("tenant inventory contains metadata without secret", func(t *testing.T) {
 		store, script := openGovernanceSQL(t, nil, governanceSQLStep{
@@ -100,9 +101,9 @@ func TestPostgresManagedModelListAndConnectionKeepCredentialsTenantBound(t *test
 		{"no record in tenant", nil, ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			step := governanceSQLStep{kind: "query", fragment: "credential_ciphertext,credential_nonce", args: []any{sqlTenant, sqlDefault}, columns: len(row) + 2}
+			step := governanceSQLStep{kind: "query", fragment: "credential_ciphertext,credential_nonce,encryption_key_id", args: []any{sqlTenant, sqlDefault}, columns: len(row) + 3}
 			if tc.ciphertext != nil {
-				step.rows = [][]driver.Value{append(append([]driver.Value(nil), row...), tc.ciphertext, nonce)}
+				step.rows = [][]driver.Value{append(append([]driver.Value(nil), row...), tc.ciphertext, nonce, cipher.activeID)}
 			}
 			store, script := openGovernanceSQL(t, cipher, step)
 			got, err := store.GetManagedAPIConnection(context.Background(), sqlTenant, sqlDefault)
@@ -222,7 +223,7 @@ func TestPostgresManagedConfigUpdateCommitsDefaultAndCredentialsTogether(t *test
 			write := governanceSQLStep{
 				kind: "query", fragment: "OR updated_at=$27::timestamptz", columns: len(row),
 				check: func(args []any) error {
-					if len(args) != 35 || args[0] != sqlTenant || args[1] != sqlOther || args[26] != now || args[12] != true {
+					if len(args) != 36 || args[0] != sqlTenant || args[1] != sqlOther || args[26] != now || args[12] != true || args[35] != cipher.activeID {
 						return errors.New("model update has incorrect scope, default or expected version")
 					}
 					if args[33] != nil || args[34] != false {
@@ -235,7 +236,7 @@ func TestPostgresManagedConfigUpdateCommitsDefaultAndCredentialsTogether(t *test
 					} else {
 						ciphertext, cipherOK := args[8].([]byte)
 						nonce, nonceOK := args[9].([]byte)
-						got, err := cipher.Decrypt(ciphertext, nonce, sqlTenant, sqlOther)
+						got, err := cipher.Decrypt(cipher.activeID, ciphertext, nonce, sqlTenant, sqlOther)
 						if !cipherOK || !nonceOK || err != nil || got != tc.secret || args[10] != "•••• tail" {
 							return errors.New("replacement credential is not encrypted and bound to its scope")
 						}
@@ -308,7 +309,7 @@ func TestPostgresManagedConfigCreateKeepsDefaultPromotionAtomic(t *testing.T) {
 					{kind: "query", fragment: "SELECT EXISTS(SELECT 1 FROM tenant_chat_model_access", args: []any{sqlTenant}, columns: 1, rows: [][]driver.Value{{true}}},
 					{kind: "exec", fragment: "AND is_default AND deleted_at IS NULL", args: []any{sqlTenant}},
 					{kind: "query", fragment: "INSERT INTO managed_model_api_config", columns: len(row), rows: [][]driver.Value{row}, err: tc.internalErr, check: func(args []any) error {
-						if len(args) != 34 || args[1] != sqlTenant || args[2] != "service" || args[12] != "active" || args[13] != true || args[27] != sqlActor {
+						if len(args) != 35 || args[1] != sqlTenant || args[2] != "service" || args[12] != "active" || args[13] != true || args[27] != sqlActor || args[34] != cipher.activeID {
 							return errors.New("insert forgot tenant, actor, provider or default status")
 						}
 						var dataPolicy struct {
@@ -325,7 +326,7 @@ func TestPostgresManagedConfigCreateKeepsDefaultPromotionAtomic(t *testing.T) {
 						id, idOK := args[0].(string)
 						ciphertext, cipherOK := args[9].([]byte)
 						nonce, nonceOK := args[10].([]byte)
-						got, err := cipher.Decrypt(ciphertext, nonce, sqlTenant, id)
+						got, err := cipher.Decrypt(cipher.activeID, ciphertext, nonce, sqlTenant, id)
 						if !idOK || uuid.Validate(id) != nil || !cipherOK || !nonceOK || err != nil || got != input.APIKey || args[11] != "•••• tail" {
 							return errors.New("created model credentials were not encrypted and bound to their generated ID")
 						}

@@ -74,6 +74,25 @@ func TestValidPaperFormulaResultSupportsVersionedValidation(t *testing.T) {
 	}
 }
 
+func TestAPIPaperFormulaResultKeepsActualModelProvenance(t *testing.T) {
+	region := acceptedFormulaRegion()
+	region.DetectorEngine = paperFormulaAPIEngine
+	region.DetectorModel = "school-vision-v2"
+	region.SelectedModel = region.DetectorModel
+	region.Candidates[0].ModelVersion = region.DetectorModel
+	if !validPaperFormulaRegion(region) {
+		t.Fatal("matching API detector and formula candidate were rejected")
+	}
+	blocks, review := mergeAcceptedPaperFormulaRegion(nil, region)
+	if review || len(blocks) != 1 || blocks[0].Engine != paperFormulaAPIEngine || blocks[0].EngineVersion != region.DetectorModel {
+		t.Fatalf("formula lost actual API provenance: %#v", blocks)
+	}
+	region.SelectedModel, region.Candidates[0].ModelVersion = "different-vision-model", "different-vision-model"
+	if validPaperFormulaRegion(region) {
+		t.Fatal("different detector and formula model versions were accepted")
+	}
+}
+
 func TestMergePaperFormulaResultReplacesOverlappingOCRInPlace(t *testing.T) {
 	input := PaperImportParseRequest{Documents: []PaperImportParseDocument{
 		{

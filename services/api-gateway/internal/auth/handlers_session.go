@@ -256,7 +256,14 @@ func (h *Handler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		IPAddress: h.remoteIP(r), UserAgent: r.UserAgent(), RequestID: logger.RequestID(r.Context()),
 	})
 	currentToken := sessionToken(r, h.cookieName)
-	currentSessions, _ := h.store.ListSessions(r.Context(), user.TenantID, user.ID, HashToken(currentToken), time.Now().UTC())
+	currentSessions, lookupErr := h.store.ListSessions(r.Context(), user.TenantID, user.ID, HashToken(currentToken), time.Now().UTC())
+	// 撤销已提交。读取失败或只拿到部分列表时无法判定当前设备是否失效，不能误清另一台设备的登录。
+	// 已撤销的凭据仍由服务端拒绝，下次鉴权时客户端会清理失效会话。
+	if lookupErr != nil {
+		authStoreFailureLogger.Warn(r.Context(), "session_lookup_after_revoke_failed", map[string]any{"error": lookupErr.Error()})
+		httpx.JSON(w, http.StatusOK, map[string]any{"status": "revoked"})
+		return
+	}
 	currentStillActive := false
 	for _, session := range currentSessions {
 		if session.Current {

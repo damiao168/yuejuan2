@@ -113,6 +113,7 @@ func (s *PostgresStore) DeleteAnswerSheetSource(ctx context.Context, tenantID, e
 	if err != nil {
 		return AnswerSheetSourceDeletion{}, err
 	}
+	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
 		var templateID, status string

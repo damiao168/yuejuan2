@@ -18,7 +18,7 @@ type IdentityModule struct {
 	OrgHandler  *org.Handler
 }
 
-func NewIdentityModule(cfg config.Config, stores IdentityStores, loginGuard auth.LoginAttemptGuard) *IdentityModule {
+func NewIdentityModule(cfg config.Config, stores IdentityStores, loginGuard auth.LoginAttemptGuard, wechatLimiter auth.WechatEntryLimiter) *IdentityModule {
 	// 认证和组织 handler 共享同一组租户存储；登录风控参数统一从配置传入，避免测试或生产走不同的身份边界。
 	return &IdentityModule{
 		AuthStore: stores.Auth,
@@ -41,6 +41,7 @@ func NewIdentityModule(cfg config.Config, stores IdentityStores, loginGuard auth
 			WechatAppSecret:        cfg.Auth.WechatAppSecret,
 			WechatRedirectURL:      cfg.Auth.WechatRedirectURL,
 			WechatChallengeTTL:     cfg.Auth.WechatChallengeTTL,
+			WechatLimiter:          wechatLimiter,
 		}),
 		OrgHandler: org.NewHandler(stores.Org, stores.Auth),
 	}

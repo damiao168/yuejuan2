@@ -319,9 +319,10 @@ type reviewParentLockCase struct {
 
 func assertReviewParentLockFailurePriority(t *testing.T, test reviewParentLockCase, taskLockFailure error) {
 	t.Helper()
+	const taskID = "0cbbf4aa-bcab-4aaa-817d-82a4765a4a70"
 	lookup := reviewBatch34Step{
 		name: "task parent", fragment: "SELECT scoring_run_id::text FROM review_task", columns: 1,
-		args: []any{"tenant", "task"}, rows: [][]driver.Value{{test.run}}, err: test.lookupErr,
+		args: []any{"tenant", taskID}, rows: [][]driver.Value{{test.run}}, err: test.lookupErr,
 	}
 	if test.missing && test.run == nil {
 		lookup.rows = nil
@@ -340,12 +341,12 @@ func assertReviewParentLockFailurePriority(t *testing.T, test reviewParentLockCa
 	if errors.Is(test.want, taskLockFailure) {
 		steps = append(steps, reviewBatch34Step{
 			name: "task lock", fragment: "FROM review_task", lock: true,
-			args: []any{"tenant", "task"}, err: taskLockFailure,
+			args: []any{"tenant", taskID}, err: taskLockFailure,
 		})
 	}
 	// 在任务行锁处停止，保护父运行拒绝/失败必须优先于阅卷任务读取的顺序。
 	store, script := openReviewBatch34Store(t, steps)
-	_, err := store.SubmitGrade(context.Background(), "tenant", "task", "reviewer", SubmitGradeInput{})
+	_, err := store.SubmitGrade(context.Background(), "tenant", taskID, "reviewer", SubmitGradeInput{})
 	if !errors.Is(err, test.want) {
 		t.Fatalf("submit error = %v, want %v", err, test.want)
 	}

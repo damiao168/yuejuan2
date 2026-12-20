@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc -p tsconfig.build.json && vite build",
     "check:production-routes": "node scripts/check-production-routes.mjs",
     "test:production-contracts": "node --test scripts/production-route-contracts.test.mjs scripts/measure-build.test.mjs",
     "measure:build": "node scripts/measure-build.mjs",
@@ -15,15 +15,14 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@ant-design/v5-patch-for-react-19": "^1.0.3",
+    "@edugrade/auth-client": "0.1.0",
     "@edugrade/design-tokens": "0.1.0",
     "@edugrade/sdk": "0.1.0",
     "@edugrade/ui": "0.1.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@tanstack/react-query": "^5.101.4",
     "@tanstack/react-router": "^1.170.23",
-    "@tesseract.js-data/eng": "^1.0.0",
-    "antd": "^5.27.6",
+    "antd": "^6.7.2",
     "framer-motion": "^12.23.0",
     "katex": "^0.18.7",
     "lucide-react": "^0.468.0",
@@ -42,8 +41,6 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "tesseract.js": "7.0.0",
-    "tesseract.js-core": "7.0.0",
     "utif": "^3.1.0"
   },
   "devDependencies": {

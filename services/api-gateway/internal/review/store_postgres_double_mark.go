@@ -15,13 +15,18 @@ func (s *PostgresStore) SetExamDoubleMarkPolicy(ctx context.Context, tenantID st
 	if examID == "" || validatePolicyInput(input) != nil {
 		return DoubleMarkPolicy{}, ErrInvalidInput
 	}
+	// 非规范写法仍跳过旧策略的更新，由原 INSERT 处理 UUID 转换和唯一约束。
+	var updateExamID any
+	if db.IsCanonicalUUID(examID) {
+		updateExamID = examID
+	}
 	policy, err := scanPolicy(s.db.QueryRowContext(ctx, `
 UPDATE double_mark_policy
 SET enabled = $3, threshold = $4, resolution_strategy = $5, allow_same_arbitrator = $6, updated_at = now()
-WHERE tenant_id = $1 AND exam_id::text = $2 AND question_id IS NULL AND deleted_at IS NULL
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND question_id IS NULL AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, exam_id::text, COALESCE(question_id::text, ''),
   enabled, threshold::float8, resolution_strategy, allow_same_arbitrator, created_by::text, created_at, updated_at
-`, tenantID, examID, input.Enabled, input.Threshold, input.ResolutionStrategy, input.AllowSameArbitrator))
+`, tenantID, updateExamID, input.Enabled, input.Threshold, input.ResolutionStrategy, input.AllowSameArbitrator))
 	if err == nil {
 		return policy, nil
 	}
@@ -44,11 +49,14 @@ func (s *PostgresStore) SetQuestionDoubleMarkPolicy(ctx context.Context, tenantI
 	if questionID == "" || validatePolicyInput(input) != nil {
 		return DoubleMarkPolicy{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(questionID) {
+		return DoubleMarkPolicy{}, ErrNotFound
+	}
 	var examID string
 	if err := s.db.QueryRowContext(ctx, `
 SELECT exam_id::text
 FROM question
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, questionID).Scan(&examID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DoubleMarkPolicy{}, ErrNotFound
@@ -58,7 +66,7 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
 	policy, err := scanPolicy(s.db.QueryRowContext(ctx, `
 UPDATE double_mark_policy
 SET enabled = $3, threshold = $4, resolution_strategy = $5, allow_same_arbitrator = $6, updated_at = now()
-WHERE tenant_id = $1 AND question_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND question_id = $2::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, exam_id::text, COALESCE(question_id::text, ''),
   enabled, threshold::float8, resolution_strategy, allow_same_arbitrator, created_by::text, created_at, updated_at
 `, tenantID, questionID, input.Enabled, input.Threshold, input.ResolutionStrategy, input.AllowSameArbitrator))
@@ -83,14 +91,20 @@ func (s *PostgresStore) ListDoubleMarkPolicies(ctx context.Context, tenantID str
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{tenantID, filter.ExamID, filter.QuestionID}, scopeArgs...)
+	// 空筛选包括考试级策略；非空但格式不规范的筛选仍然不匹配。
+	examID, validExam := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	questionID, validQuestion := db.OptionalCanonicalUUIDFilter(filter.QuestionID)
+	if !validExam || !validQuestion {
+		return []DoubleMarkPolicy{}, nil
+	}
+	args := append([]any{tenantID, examID, questionID}, scopeArgs...)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, COALESCE(question_id::text, ''),
   enabled, threshold::float8, resolution_strategy, allow_same_arbitrator, created_by::text, created_at, updated_at
 FROM double_mark_policy
 WHERE tenant_id = $1 AND deleted_at IS NULL
-  AND ($2 = '' OR exam_id::text = $2)
-  AND ($3 = '' OR COALESCE(question_id::text, '') = $3)
+  AND ($2::uuid IS NULL OR exam_id = $2::uuid)
+  AND ($3::uuid IS NULL OR question_id = $3::uuid)
   AND `+auth.ExamCollectionPredicate("double_mark_policy.exam_id", 4)+`
 ORDER BY exam_id, question_id NULLS FIRST, created_at
 `, args...)
@@ -186,7 +200,13 @@ func (s *PostgresStore) ListDoubleMarkSessions(ctx context.Context, tenantID str
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{tenantID, filter.Status, filter.AnswerSegmentID, filter.ExamID, filter.QuestionID}, scopeArgs...)
+	segmentID, validSegment := db.OptionalCanonicalUUIDFilter(filter.AnswerSegmentID)
+	examID, validExam := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	questionID, validQuestion := db.OptionalCanonicalUUIDFilter(filter.QuestionID)
+	if !validSegment || !validExam || !validQuestion {
+		return []DoubleMarkSession{}, nil
+	}
+	args := append([]any{tenantID, filter.Status, segmentID, examID, questionID}, scopeArgs...)
 	rows, err := db.ReadQueryer(ctx, s.db).QueryContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code,
@@ -197,9 +217,9 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
 FROM double_mark_session
 WHERE tenant_id = $1 AND deleted_at IS NULL
    AND ($2 = '' OR status = $2)
-   AND ($3 = '' OR answer_segment_id::text = $3)
-   AND ($4 = '' OR exam_id::text = $4)
-   AND ($5 = '' OR question_id::text = $5)
+   AND ($3::uuid IS NULL OR answer_segment_id = $3::uuid)
+   AND ($4::uuid IS NULL OR exam_id = $4::uuid)
+   AND ($5::uuid IS NULL OR question_id = $5::uuid)
    AND `+auth.ExamCollectionPredicate("double_mark_session.exam_id", 6)+`
 ORDER BY created_at DESC
 	`, args...)
@@ -219,6 +239,9 @@ ORDER BY created_at DESC
 }
 
 func (s *PostgresStore) GetDoubleMarkSession(ctx context.Context, tenantID string, id string) (DoubleMarkSession, error) {
+	if !db.IsCanonicalUUID(id) {
+		return DoubleMarkSession{}, ErrNotFound
+	}
 	return scanSession(s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code,
@@ -227,6 +250,6 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   COALESCE(final_grade_id::text, ''), COALESCE(arbitration_task_id::text, ''),
   created_by::text, created_at, updated_at
 FROM double_mark_session
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id))
 }

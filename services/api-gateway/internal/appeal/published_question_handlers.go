@@ -77,8 +77,9 @@ func (h *PublishedQuestionAppealHandler) AnswerImage(w http.ResponseWriter, r *h
 	binaryresourcehttp.Serve(w, r, resource, h.audit)
 }
 
+// NewPublishedQuestionAppealHandler 创建已发布成绩的题目申诉处理器。注册私稿路由时需要通过 WithPrivateDrafts 提供存储。
 func NewPublishedQuestionAppealHandler(service *PublishedQuestionAppealService, auditStore auth.AuditRecorder) *PublishedQuestionAppealHandler {
-	return &PublishedQuestionAppealHandler{service: service, audit: auditStore, privateDrafts: opiniondraft.NewMemoryStore()}
+	return &PublishedQuestionAppealHandler{service: service, audit: auditStore}
 }
 
 func (h *PublishedQuestionAppealHandler) Create(w http.ResponseWriter, r *http.Request) {

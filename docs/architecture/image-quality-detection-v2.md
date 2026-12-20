@@ -56,7 +56,9 @@
 ## 后端与审计
 
 - `submission_page_quality_run` 保存不可变历史；页面只保存最新 run、标准化资产和兼容质量状态。
-- Worker 通过 claim + lease 获取任务，通过幂等 result 回写；旧租约不能覆盖新 attempt。
+- 图像质检 Worker 通过 `POST /api/v1/internal/worker/tasks/claim` 领取 `image-quality` 队列任务。网关先激活对应质检运行并同步续租，随后返回 `running` 任务和经过校验的考试、答卷页及原件下载信息。空队列返回空 `tasks`。
+- `POST /api/v1/internal/image-quality/jobs/claim` 保留旧 `jobs` 响应，供尚未升级的 Worker 使用。两个入口共用任务租约和来源激活，重叠领取时同一任务只交给一个持有者。回写结果仍需匹配同一任务、来源和租约，旧租约不能覆盖新尝试。
+- 滚动部署须先升级网关，再升级图像质检 Worker。若网关仍返回未激活的通用任务，新 Worker 会拒绝该响应并记录错误。租约到期后可重新领取，客户端不会再调用旧入口发起第二次领取。
 - 标准化输出为新的 RGB PNG file asset，原图不覆盖；报告保存输入/输出、profile、schema、transform、耗时与 worker 信息。
 - `GET /api/v1/submission-pages/{id}/quality-runs` 返回当前租户内该页的倒序质检历史，不暴露 lease token 或 result payload hash。
 - `POST /api/v1/submissions/{id}/run-quality-check` 创建重检任务；现有批次页使用它重检选中页面所属整份答卷。

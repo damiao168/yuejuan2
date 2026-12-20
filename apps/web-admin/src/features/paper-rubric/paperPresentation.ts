@@ -1,5 +1,5 @@
 import { ApiClientError, getUserErrorMessage } from "../../api/client";
-import { isFormulaEvidenceSubject } from "../grading/workbench/mathEvidenceSubjects";
+import { isFormulaEvidenceSubject } from "../shared/mathEvidenceSubjects";
 import type { StatusTone } from "../../types";
 
 export const rubricStatusOptions = [

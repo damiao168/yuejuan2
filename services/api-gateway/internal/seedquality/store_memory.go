@@ -175,6 +175,10 @@ func (s *MemoryStore) ListObservations(ctx context.Context, tenantID string, fil
 	out := []Observation{}
 	for _, item := range s.observations {
 		value := item.value
+		if item.tenantID != tenantID || filter.ExamID != "" && value.ExamID != filter.ExamID ||
+			filter.QuestionID != "" && value.QuestionID != filter.QuestionID || filter.GraderID != "" && value.GraderID != filter.GraderID {
+			continue
+		}
 		allowed, err := filter.Access.Allows(ctx, tenantID, "exam", value.ExamID, value.ExamID)
 		if err != nil {
 			return nil, err
@@ -182,13 +186,18 @@ func (s *MemoryStore) ListObservations(ctx context.Context, tenantID string, fil
 		if !allowed {
 			continue
 		}
-		if item.tenantID != tenantID || filter.ExamID != "" && value.ExamID != filter.ExamID ||
-			filter.QuestionID != "" && value.QuestionID != filter.QuestionID || filter.GraderID != "" && value.GraderID != filter.GraderID {
+		if filter.After.ID != "" && (value.ObservedAt.After(filter.After.CreatedAt) ||
+			value.ObservedAt.Equal(filter.After.CreatedAt) && value.ID >= filter.After.ID) {
 			continue
 		}
 		out = append(out, cloneObservation(value))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ObservedAt.After(out[j].ObservedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ObservedAt.Equal(out[j].ObservedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].ObservedAt.After(out[j].ObservedAt)
+	})
 	if filter.Limit > 0 && len(out) > filter.Limit {
 		out = out[:filter.Limit]
 	}

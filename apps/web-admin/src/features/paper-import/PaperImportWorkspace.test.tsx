@@ -37,7 +37,7 @@ vi.mock("antd", () => {
         {items.find((item) => item.key === activeKey)?.children}</div>
   };
 });
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("./PaperImportReviewPanel", () => ({ PaperImportReviewPanel: ({ readOnly }: { readOnly: boolean }) => <div data-review-readonly={readOnly}>识别草稿</div> }));
 
 function source(overrides: Partial<PaperImportSource> = {}): PaperImportSource {

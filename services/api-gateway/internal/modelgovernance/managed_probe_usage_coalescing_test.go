@@ -85,7 +85,7 @@ func TestManagedProbeCoalescingCountsEachProviderGenerationOnce(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				handler := NewHandler(store, audits, nil, testBaseline()).WithManagedAPIProber(newTestHTTPManagedAPIProber(provider.Client()))
+				handler := NewHandler(store, audits, nil).WithManagedAPIProber(newTestHTTPManagedAPIProber(provider.Client()))
 				request := func(requestID string) *httptest.ResponseRecorder {
 					r := httptest.NewRequest(http.MethodPost, "/api/v1/platform/model-api-configs/"+config.ID+"/probe?tenant_id="+tenant+"&mode="+mode+"&force=true", nil)
 					r.SetPathValue("id", config.ID)

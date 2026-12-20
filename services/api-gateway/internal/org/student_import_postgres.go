@@ -36,16 +36,15 @@ ORDER BY cls.id FOR SHARE OF cls`, tenantID, classIDs)
 	if err != nil {
 		return result, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var class Class
 		if err = rows.Scan(&class.ID, &class.SchoolID, &class.AcademicYearID, &class.GradeCohortID); err != nil {
-			rows.Close()
 			return result, err
 		}
 		classes[class.ID] = class
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return result, err
 	}
 	rows.Close()

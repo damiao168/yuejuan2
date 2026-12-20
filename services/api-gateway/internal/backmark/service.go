@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/review"
@@ -45,15 +46,27 @@ func (s *Service) Preview(ctx context.Context, tenantID, examID, questionID stri
 	if !validScope(tenantID, examID, questionID) || !validSelector(selector) {
 		return Preview{}, ErrInvalidInput
 	}
-	selector = normalizeSelector(selector)
+	selector, err := s.resolveSelector(ctx, tenantID, selector)
+	if err != nil {
+		return Preview{}, err
+	}
 	sources, err := s.store.SelectSourceTasks(ctx, tenantID, examID, questionID, selector, MaxSynchronousItems+1)
 	if err != nil {
 		return Preview{}, err
 	}
+	var preview Preview
 	if len(sources) > MaxSynchronousItems {
-		return s.store.Preview(ctx, tenantID, examID, questionID, selector)
+		preview, err = s.store.Preview(ctx, tenantID, examID, questionID, selector)
+		if err != nil {
+			return Preview{}, err
+		}
+	} else {
+		preview = previewSources(tenantID, examID, questionID, selector, sources)
 	}
-	return previewSources(tenantID, examID, questionID, selector, sources), nil
+	if selector.SchoolDateRange != nil {
+		preview.SchoolTimezone = selector.SchoolDateRange.Timezone
+	}
+	return preview, nil
 }
 
 func (s *Service) Create(ctx context.Context, tenantID, examID, questionID, actorID string, input CreateInput) (Summary, error) {
@@ -62,7 +75,11 @@ func (s *Service) Create(ctx context.Context, tenantID, examID, questionID, acto
 	}
 	input.SourceIncidentID = strings.TrimSpace(input.SourceIncidentID)
 	input.ReassignedTo = strings.TrimSpace(input.ReassignedTo)
-	input.Selector = normalizeSelector(input.Selector)
+	selector, err := s.resolveSelector(ctx, tenantID, input.Selector)
+	if err != nil {
+		return Summary{}, err
+	}
+	input.Selector = selector
 	input.Policy = normalizePolicy(input.Policy)
 	sources, err := s.store.SelectSourceTasks(ctx, tenantID, examID, questionID, input.Selector, MaxSynchronousItems+1)
 	if err != nil {
@@ -455,6 +472,11 @@ func validSelector(value Selector) bool {
 			return false
 		}
 	}
+	if dates := value.SchoolDateRange; dates != nil {
+		if value.TimeRange != nil || dates.Timezone != "" || !validSchoolDate(dates.From) || !validSchoolDate(dates.To) || dates.To < dates.From {
+			return false
+		}
+	}
 	if !validScoreBand(value.ScoreBand) {
 		return false
 	}
@@ -464,6 +486,11 @@ func validSelector(value Selector) bool {
 		}
 	}
 	return true
+}
+
+func validSchoolDate(value string) bool {
+	date, err := time.Parse(time.DateOnly, value)
+	return err == nil && date.Year() > 0 && date.Format(time.DateOnly) == value
 }
 
 func validScoreBand(value *ScoreBand) bool {
@@ -507,6 +534,22 @@ func normalizePolicy(value Policy) Policy {
 		value.Disposition = DispositionConfirm
 	}
 	return value
+}
+
+func (s *Service) resolveSelector(ctx context.Context, tenantID string, value Selector) (Selector, error) {
+	value = normalizeSelector(value)
+	if value.SchoolDateRange == nil {
+		return value, nil
+	}
+	// 预览和创建都读取同一认证租户的当前时区。时区进入筛选哈希和批次记录，配置变化后需要重新预览。
+	timezone, err := s.store.TenantTimezone(ctx, tenantID)
+	if err != nil {
+		return Selector{}, err
+	}
+	dates := *value.SchoolDateRange
+	dates.Timezone = timezone
+	value.SchoolDateRange = &dates
+	return value, nil
 }
 
 func normalizeSelector(value Selector) Selector {

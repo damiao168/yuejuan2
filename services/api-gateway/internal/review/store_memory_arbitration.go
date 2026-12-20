@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -31,7 +30,7 @@ func (s *MemoryStore) CreateArbitrationTask(_ context.Context, tenantID string, 
 	if !firstOK || !secondOK {
 		return ArbitrationTask{}, ErrInvalidTransition
 	}
-	diff := math.Abs(first.Score - second.Score)
+	diff := doubleMarkScoreDifference(first.Score, second.Score)
 	if diff <= session.Threshold {
 		return ArbitrationTask{}, ErrInvalidTransition
 	}
@@ -241,7 +240,7 @@ func (s *MemoryStore) createArbitrationTaskLocked(tenantID string, actorID strin
 	if !ok {
 		return ArbitrationTask{}, ErrNotFound
 	}
-	diff := math.Abs(first.Score - second.Score)
+	diff := doubleMarkScoreDifference(first.Score, second.Score)
 	now := time.Now().UTC()
 	status := "pending"
 	if input.AssignedTo != "" {

@@ -52,6 +52,7 @@ func TestQuestionRubricSegmentsReachRealPythonWithStoredContext(t *testing.T) {
 	}))
 	defer upstream.Close()
 	service := &DocumentImportService{parser: NewHTTPDocumentParser(upstream.URL, strings.Repeat("x", 32), 10*time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	result, err := suggestQuestionMathRubricDraft(context.Background(), store, service, question.TenantID, question.ExamID, question.ID,
 		QuestionMathRubricDraftInput{ExpectedQuestion: &question, SolutionSegments: segments})
 	if err != nil || calls != 1 || len(result.SuggestedRubricCandidates) != 1 {

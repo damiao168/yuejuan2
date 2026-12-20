@@ -14,6 +14,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/capture"
 	"edugrade-enterprise/services/api-gateway/internal/captureupload"
 	"edugrade-enterprise/services/api-gateway/internal/dashboard"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/evidence"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
 	"edugrade-enterprise/services/api-gateway/internal/files"
@@ -27,6 +28,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/modelcalibration"
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
 	ocrpkg "edugrade-enterprise/services/api-gateway/internal/ocr"
+	"edugrade-enterprise/services/api-gateway/internal/opiniondraft"
 	"edugrade-enterprise/services/api-gateway/internal/orchestrator"
 	"edugrade-enterprise/services/api-gateway/internal/org"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
@@ -54,6 +56,9 @@ import (
 )
 
 type ApplicationStores struct {
+	// 仲裁、成绩申诉和题目申诉共用存储，各自按业务类型区分记录。
+	PrivateOpinionDrafts opiniondraft.Store
+
 	Identity        IdentityStores
 	Exam            ExamPreparationStores
 	Capture         CaptureProcessingStores
@@ -65,11 +70,12 @@ type ApplicationStores struct {
 	Idempotency     idempotency.Store
 }
 
-// 内存图必须把所有模块接到可工作的替身，路由测试才不会因缺少旁路存储而误判生产装配。
+// NewMemoryApplicationStores 为内存路由测试装配各模块的存储替身。
 func NewMemoryApplicationStores() ApplicationStores {
 	mathStore := mathunderstanding.NewMemoryStore()
 	stores := ApplicationStores{
-		Identity: IdentityStores{Auth: auth.NewMemoryStore(), Org: org.NewMemoryStore()},
+		PrivateOpinionDrafts: opiniondraft.NewMemoryStore(),
+		Identity:             IdentityStores{Auth: auth.NewMemoryStore(), Org: org.NewMemoryStore()},
 		Exam: ExamPreparationStores{
 			Exam: exam.NewMemoryStore(), Paper: paper.NewMemoryStore(), Files: files.NewMemoryStore(),
 			Submissions: submission.NewMemoryStore(), Segments: segment.NewMemoryStore(), Assessments: assessment.NewMemoryStore(),
@@ -109,7 +115,7 @@ func NewMemoryApplicationStores() ApplicationStores {
 
 // NewPostgresApplicationStores 是唯一的生产持久化依赖图。
 // 集成测试也使用此工厂，避免新增应用存储后，生产式测试套件仍静默使用内存实现。
-// 生产图统一从同一个数据库构造存储；新增模块若漏接这里，会在事务路由中悄悄退回内存或空实现。
+// 请求存储使用业务池，跨校启动预检只在装配期间使用维护池。
 func NewPostgresApplicationStores(infra *Infrastructure) (ApplicationStores, error) {
 	assessmentStore := assessment.NewPostgresStore(infra.DB)
 	gradingStores := GradingQualityStores{
@@ -129,20 +135,33 @@ func NewPostgresApplicationStores(infra *Infrastructure) (ApplicationStores, err
 	}
 	gradingStores.QualityDashboard = newPostgresQualityDashboard(infra.DB, gradingStores, assessmentStore)
 
-	credentialCipher, err := modelgovernance.NewCredentialCipher(infra.Config.ModelSecrets.MasterKey)
+	credentialCipher, err := modelgovernance.NewConfiguredCredentialCipher(infra.Config.ModelSecrets)
 	if err != nil {
 		return ApplicationStores{}, err
 	}
 	governanceStore := modelgovernance.NewPostgresStore(infra.DB, credentialCipher)
 	if strings.EqualFold(strings.TrimSpace(infra.Config.Service.Environment), "production") && infra.Config.AIService.Enabled {
-		if err := governanceStore.ValidateManagedProductionReadiness(context.Background()); err != nil {
+		// 普通池上的无租户查询会看不到学校的默认模型、活动绑定和面板策略，导致空集误通过。
+		if infra.MaintenanceDB == nil {
+			return ApplicationStores{}, fmt.Errorf("managed model production readiness requires the maintenance database")
+		}
+		preflight := modelgovernance.NewPostgresStore(infra.MaintenanceDB, credentialCipher)
+		if err := preflight.ValidateManagedProductionReadiness(db.WithTenantMaintenance(context.Background())); err != nil {
 			return ApplicationStores{}, err
 		}
 	}
 	mathStore := mathunderstanding.NewPostgresStore(infra.DB)
+	workerRuntime := workerruntime.NewPostgresStore(infra.DB)
+	if infra.Config.Postgres.TenantRLSEnabled || infra.MaintenanceDB != nil {
+		workerRuntime.WithMaintenancePool(infra.MaintenanceDB)
+	}
 
 	stores := ApplicationStores{
-		Identity: IdentityStores{Auth: auth.NewPostgresStore(infra.DB), Org: org.NewPostgresStore(infra.DB)},
+		PrivateOpinionDrafts: opiniondraft.NewPostgresStore(infra.DB),
+		Identity: IdentityStores{
+			Auth: auth.NewPostgresStore(infra.DB).WithSessionGrantCache(infra.SessionGrantCache),
+			Org:  org.NewPostgresStore(infra.DB),
+		},
 		Exam: ExamPreparationStores{
 			Exam: exam.NewPostgresStore(infra.DB), Paper: paper.NewPostgresStore(infra.DB), Files: files.NewPostgresStore(infra.DB),
 			Submissions: submission.NewPostgresStore(infra.DB), Segments: segment.NewPostgresStore(infra.DB), Assessments: assessmentStore,
@@ -150,7 +169,7 @@ func NewPostgresApplicationStores(infra *Infrastructure) (ApplicationStores, err
 			DashboardOrganizations: dashboard.NewPostgresOrganizationSummaryStore(infra.DB), DashboardActivities: dashboard.NewPostgresActivityStore(infra.DB),
 		},
 		Capture: CaptureProcessingStores{
-			ImageQuality: imagequality.NewPostgresStore(infra.DB), WorkerRuntime: workerruntime.NewPostgresStore(infra.DB),
+			ImageQuality: imagequality.NewPostgresStore(infra.DB), WorkerRuntime: workerRuntime,
 			OCR: ocrpkg.NewPostgresStore(infra.DB), Orchestrator: orchestrator.NewPostgresStore(infra.DB),
 			Capture: capture.NewPostgresStoreWithBarcodeKeyring(infra.DB, capture.BarcodeKeyring{
 				ActiveKeyID: infra.Config.Barcode.ActiveKeyID, Keys: infra.Config.Barcode.HMACKeys,
@@ -181,7 +200,6 @@ func NewPostgresApplicationStores(infra *Infrastructure) (ApplicationStores, err
 	return stores, nil
 }
 
-// 递归检查只验证持久化接口已装配；OCRQueue 是由持久化 Worker Runtime 取代的历史兼容槽位。
 func validatePostgresStoreGraph(stores ApplicationStores) error {
 	return validatePostgresStoreValue(reflect.ValueOf(stores), "stores")
 }

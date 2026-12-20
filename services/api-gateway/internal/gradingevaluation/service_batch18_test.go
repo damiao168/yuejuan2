@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func calculateQualitySummary(items []Observation) QualitySummary {
+	summary := qualitySummaryAccumulator{attribution: map[ErrorSource]*ErrorAttribution{}}
+	for _, item := range items {
+		summary.observe(item)
+	}
+	return summary.result()
+}
+
 func TestQualitySummaryPreservesMissingCoverageAndRoutingDenominators(t *testing.T) {
 	t.Run("no observations", func(t *testing.T) {
 		got := calculateQualitySummary(nil)

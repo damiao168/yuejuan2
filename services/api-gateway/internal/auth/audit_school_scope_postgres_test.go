@@ -120,6 +120,30 @@ func TestPostgresSchoolAuditProjectionPreservesSealsAndFiltersBeforePaginationAn
 	if err != nil || len(items) != 2 {
 		t.Fatalf("school exam audit filter count=%d error=%v", len(items), err)
 	}
+	for _, scenario := range []struct {
+		name   string
+		tenant string
+		filter AuditFilter
+		count  int
+	}{
+		{"actor and target", tenant, AuditFilter{SchoolIDs: []string{schoolA}, ActorID: actorID, TargetID: examA}, 2},
+		{"malformed actor", tenant, AuditFilter{SchoolIDs: []string{schoolA}, ActorID: "{" + actorID + "}"}, 0},
+		{"malformed target", tenant, AuditFilter{SchoolIDs: []string{schoolA}, TargetID: strings.ReplaceAll(examA, "-", "")}, 0},
+		{"malformed exam", tenant, AuditFilter{SchoolIDs: []string{schoolA}, ExamID: "{" + examA + "}"}, 0},
+		{"malformed school", tenant, AuditFilter{SchoolIDs: []string{"{" + schoolA + "}"}}, 0},
+		{"non-local exam", tenant, AuditFilter{SchoolIDs: []string{schoolA}, ExamID: examB}, 0},
+		{"another tenant", uuid.NewString(), AuditFilter{SchoolIDs: []string{schoolA}}, 0},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			filter := scenario.filter
+			filter.ScopeMode = "school"
+			filter.Limit = 200
+			items, err := store.ListAudits(ctx, scenario.tenant, filter)
+			if err != nil || len(items) != scenario.count {
+				t.Fatalf("scoped audit count=%d want=%d error=%v", len(items), scenario.count, err)
+			}
+		})
+	}
 	// 每个白名单分支都执行真实查询，字段或别名错误不能在生产 AFTER INSERT 时才暴露。
 	for _, kind := range strings.Fields(`user app_user class school_class student grade question_bank exam_session answer_sheet_template_library school file_asset exam question submission paper_import_job answer_sheet_template exam_paper review_task arbitration_task scoring_rule scoring_run capture_batch final_grade submission_grade appeal question_appeal operational_exception page_template_match_run double_mark_session score_release answer_group backmark_batch grader_calibration_session grading_gold_paper grading_quality_incident regrade_job release_gate_evidence release_gate_waiver_request capture_upload_session paper_import processing_exception gold_paper release_gate_waiver capture_upload answer_segment submission_page ocr_task ai_human_disagreement regrade_item ai_grade subjective_grading_run omr_run math_understanding_artifact human_grade review_annotation backmark_item scoring_run_item capture_file capture_page page_registration_run page_registration_correction auth_session user_role unknown`) {
 		var count int
@@ -143,6 +167,12 @@ func TestPostgresSchoolAuditProjectionPreservesSealsAndFiltersBeforePaginationAn
 		if err := db.QueryRowContext(ctx, `SELECT p.school_id::text,p.exam_id::text FROM audit_log_scope p JOIN audit_log a ON a.id=p.audit_id AND a.tenant_id=p.tenant_id WHERE a.tenant_id=$1 AND a.target_id=$2 AND a.action='synthetic.nested'`, tenant, target.id).Scan(&projectedSchool, &projectedExam); err != nil || projectedSchool != schoolA || projectedExam != examA {
 			t.Fatalf("nested audit %s school=%s exam=%s error=%v", target.kind, projectedSchool, projectedExam, err)
 		}
+	}
+	items, err = store.ListAudits(ctx, tenant, AuditFilter{
+		ScopeMode: "school", SchoolIDs: []string{schoolA}, ExamID: examA, Action: "synthetic.nested", Limit: 200,
+	})
+	if err != nil || len(items) != 4 {
+		t.Fatalf("exam scope must include indirect targets resolved from the audit projection: count=%d error=%v", len(items), err)
 	}
 	// 模拟登录前无租户上下文的运行连接：旁表只能由触发器写，且触发器必须恢复调用方上下文。
 	execAuthScopeFixture(t, ctx, db, `DO $$ BEGIN EXECUTE format('GRANT USAGE ON SCHEMA %I TO edugrade_tenant_runtime',current_schema()); END $$`)

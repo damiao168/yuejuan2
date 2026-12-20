@@ -2,10 +2,12 @@ package answergroup
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"github.com/google/uuid"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func (s *PostgresStore) Confirm(ctx context.Context, tenantID, groupID, actorID string, input ConfirmInput) (Group, []Candidate, error) {
@@ -35,24 +37,9 @@ func (s *PostgresStore) Confirm(ctx context.Context, tenantID, groupID, actorID 
 		return Group{}, nil, err
 	}
 	now, rollback := time.Now().UTC(), uuid.NewString()
-	created := make([]Candidate, 0, group.MemberCount)
-	for _, member := range group.Members {
-		candidateID := uuid.NewString()
-		scoreJSON, _ := json.Marshal(group.Decision.ScoreCandidate)
-		rubricJSON, _ := json.Marshal(group.Decision.RubricSelection)
-		if _, err = tx.ExecContext(ctx, `
-INSERT INTO answer_group_automation_candidate(
-  id,tenant_id,group_id,submission_id,segment_id,decision_revision,candidate_kind,
-  score_candidate_json,rubric_selection_json,status,algorithm_version,rollback_reference,created_by
-) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,'group_score',$7::jsonb,$8::jsonb,'active',$9,$10::uuid,$11::uuid)`,
-			candidateID, tenantID, groupID, member.SubmissionID, member.SegmentID, group.Decision.Revision,
-			scoreJSON, rubricJSON, group.AlgorithmVersion, rollback, actorID); err != nil {
-			return Group{}, nil, err
-		}
-		created = append(created, Candidate{ID: candidateID, GroupID: groupID, SubmissionID: member.SubmissionID,
-			SegmentID: member.SegmentID, DecisionRevision: group.Decision.Revision, Kind: CandidateGroupScore,
-			ScoreCandidate: cloneMap(group.Decision.ScoreCandidate), RubricSelection: cloneMap(group.Decision.RubricSelection),
-			Status: CandidateActive, AlgorithmVersion: group.AlgorithmVersion, RollbackReference: rollback, CreatedAt: now})
+	created, err := insertConfirmedGroupCandidates(ctx, tx, tenantID, groupID, actorID, rollback, now, group)
+	if err != nil {
+		return Group{}, nil, err
 	}
 	result, err := tx.ExecContext(ctx, `
 UPDATE answer_group_decision SET confirmed_by=$4::uuid,confirmed_at=$5,rollback_reference=$6::uuid,
@@ -86,6 +73,51 @@ WHERE tenant_id=$1::uuid AND group_id=$2::uuid AND revision=$3 AND confirmed_at 
 	return group, created, nil
 }
 
+func insertConfirmedGroupCandidates(ctx context.Context, tx *sql.Tx, tenantID, groupID, actorID, rollback string, now time.Time, group Group) ([]Candidate, error) {
+	scoreJSON, err := json.Marshal(group.Decision.ScoreCandidate)
+	if err != nil {
+		return nil, err
+	}
+	rubricJSON, err := json.Marshal(group.Decision.RubricSelection)
+	if err != nil {
+		return nil, err
+	}
+	created := make([]Candidate, len(group.Members))
+	candidateIDs := make([]string, len(created))
+	submissionIDs := make([]string, len(created))
+	segmentIDs := make([]string, len(created))
+	for i, member := range group.Members {
+		candidateIDs[i], submissionIDs[i], segmentIDs[i] = uuid.NewString(), member.SubmissionID, member.SegmentID
+		created[i] = Candidate{ID: candidateIDs[i], GroupID: groupID, SubmissionID: member.SubmissionID,
+			SegmentID: member.SegmentID, DecisionRevision: group.Decision.Revision, Kind: CandidateGroupScore,
+			ScoreCandidate: cloneMap(group.Decision.ScoreCandidate), RubricSelection: cloneMap(group.Decision.RubricSelection),
+			Status: CandidateActive, AlgorithmVersion: group.AlgorithmVersion, RollbackReference: rollback, CreatedAt: now}
+	}
+	// 使用锁内已校验的成员，维持候选和返回顺序一一对应。候选、确认状态及事件共用一个事务。
+	result, err := tx.ExecContext(ctx, `
+INSERT INTO answer_group_automation_candidate(
+  id,tenant_id,group_id,submission_id,segment_id,decision_revision,candidate_kind,
+  score_candidate_json,rubric_selection_json,status,algorithm_version,rollback_reference,created_by
+)
+SELECT member.id,$1::uuid,$2::uuid,member.submission_id,member.segment_id,$3,'group_score',
+       $4::jsonb,$5::jsonb,'active',$6,$7::uuid,$8::uuid
+FROM unnest($9::uuid[],$10::uuid[],$11::uuid[]) WITH ORDINALITY AS member(id,submission_id,segment_id,position)
+ORDER BY member.position`,
+		tenantID, groupID, group.Decision.Revision, scoreJSON, rubricJSON, group.AlgorithmVersion, rollback, actorID,
+		candidateIDs, submissionIDs, segmentIDs)
+	if err != nil {
+		return nil, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if count != int64(len(created)) {
+		return nil, ErrRevisionConflict
+	}
+	return created, nil
+}
+
 func (s *PostgresStore) Rollback(ctx context.Context, tenantID, groupID, actorID string, input RollbackInput) (Group, []Candidate, error) {
 	input.RollbackReference, input.Reason = strings.TrimSpace(input.RollbackReference), strings.TrimSpace(input.Reason)
 	if s.db == nil || !validIDs(tenantID, groupID, actorID, input.RollbackReference) || input.Reason == "" || len(input.Reason) > 4000 {
@@ -112,24 +144,26 @@ RETURNING id::text,submission_id::text,segment_id::text,decision_revision,candid
 	if err != nil {
 		return Group{}, nil, err
 	}
+	defer rows.Close()
 	updated := []Candidate{}
 	for rows.Next() {
 		var candidate Candidate
 		var scoreRaw, rubricRaw []byte
 		if err = rows.Scan(&candidate.ID, &candidate.SubmissionID, &candidate.SegmentID, &candidate.DecisionRevision, &candidate.Kind, &scoreRaw, &rubricRaw, &candidate.AlgorithmVersion, &candidate.CreatedAt); err != nil {
-			rows.Close()
 			return Group{}, nil, err
 		}
 		candidate.GroupID, candidate.Status, candidate.RollbackReference = groupID, CandidateRolledBack, input.RollbackReference
 		if err = json.Unmarshal(scoreRaw, &candidate.ScoreCandidate); err != nil {
-			rows.Close()
 			return Group{}, nil, err
 		}
 		if err = json.Unmarshal(rubricRaw, &candidate.RubricSelection); err != nil {
-			rows.Close()
 			return Group{}, nil, err
 		}
 		updated = append(updated, candidate)
+	}
+	// RETURNING 中途失败时，已读取的候选不是完整回滚结果，后续状态和事件必须随事务一起放弃。
+	if err = rows.Err(); err != nil {
+		return Group{}, nil, err
 	}
 	if err = rows.Close(); err != nil {
 		return Group{}, nil, err

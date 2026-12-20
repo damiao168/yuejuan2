@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (s *PostgresStore) RegisterFile(ctx context.Context, tenantID, batchID, actorID string, input RegisterFileInput, asset FileAssetSnapshot) (File, error) {
@@ -86,11 +88,29 @@ FOR UPDATE NOWAIT`, tenantID, batchID, examID, input.UploadSessionID, input.Uplo
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrConflict
 	}
-	return batchCancellationLockError(err)
+	return mapCaptureRowLockError(err)
 }
 
 func (s *PostgresStore) ListFiles(ctx context.Context, tenantID, batchID string) ([]File, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileColumns+` FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL ORDER BY created_at`, tenantID, batchID)
+	return s.queryFiles(ctx, `SELECT `+fileColumns+` FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL ORDER BY created_at`, tenantID, batchID)
+}
+
+func (s *PostgresStore) ListFilesAfter(ctx context.Context, tenantID, batchID string, after pagination.Cursor, requestedLimit int, failedOnly bool) ([]File, error) {
+	visible := ` FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL`
+	if failedOnly {
+		visible += ` AND status='failed'`
+	}
+	limit := min(max(requestedLimit, 1), capturePageMaxLimit+1)
+	if after.ID == "" {
+		return s.queryFiles(ctx, `SELECT `+fileColumns+visible+` ORDER BY created_at,id LIMIT $3`, tenantID, batchID, limit)
+	}
+	// 分页依赖创建时间与 ID；原件处理状态和显示位置可以变更，不能作为游标位置。
+	return s.queryFiles(ctx, `SELECT `+fileColumns+visible+` AND (created_at,id)>($4,$5::uuid) ORDER BY created_at,id LIMIT $3`,
+		tenantID, batchID, limit, after.CreatedAt, after.ID)
+}
+
+func (s *PostgresStore) queryFiles(ctx context.Context, query string, args ...any) ([]File, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

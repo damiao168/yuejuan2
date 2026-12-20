@@ -7,18 +7,17 @@ import type { Question } from "../../../api/papers";
 import type { AnswerSheetTemplate, LayoutRegion } from "../../../api/configuration";
 import { answerSource, answerTemplate } from "../testing/answerSheetFixtures";
 import { useTemplateEditor } from "./useTemplateEditor";
-import type { SheetWord } from "./answerSheetRegionMatching";
 import type { RemotePageAnalyzer } from "./analyzeTemplatePage";
 
-const mocks = vi.hoisted(() => ({ render: vi.fn(), frames: vi.fn(), createOCR: vi.fn(), recognize: vi.fn(), terminate: vi.fn(),
+const mocks = vi.hoisted(() => ({ render: vi.fn(), frames: vi.fn(), analyze: vi.fn<RemotePageAnalyzer>(),
   message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 vi.mock("antd", () => ({ App: { useApp: () => ({ message: mocks.message, modal: { confirm: vi.fn() } }) } }));
 vi.mock("../../../api/client", () => ({ getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
-// 本组只组合本地扫描与编辑器状态；生命周期的网络模块不参与场景，避免初始化真实SDK客户端。
+// 本组只组合模拟的模型分析与编辑器状态；生命周期的网络模块不参与场景，避免初始化真实SDK客户端。
 vi.mock("../../../api/configuration", () => ({
   cloneAnswerSheetTemplate: vi.fn(), createAnswerSheetTemplate: vi.fn(), lockAnswerSheetTemplate: vi.fn(), updateAnswerSheetTemplate: vi.fn(),
 }));
-vi.mock("./answerSheetOCR", () => ({ renderAnswerSheetPage: mocks.render, createAnswerSheetOCR: mocks.createOCR }));
+vi.mock("./renderAnswerSheetPage", () => ({ renderAnswerSheetPage: mocks.render }));
 vi.mock("./answerSheetImageRegions", () => ({ detectAnswerSheetFrames: mocks.frames }));
 
 const questions = [{ id: "q1", question_no: "1" }, { id: "q2", question_no: "2" }] as Question[];
@@ -28,7 +27,10 @@ const template: AnswerSheetTemplate = { ...answerTemplate, layout: { pages: [
   { ...answerTemplate.layout.pages[0], page_no: 2, question_regions: [], width: 1200, height: 800 }
 ] } };
 const setPageNo = vi.fn();
-const words = (pageNo: number): SheetWord[] => [{ text: `${pageNo}.`, x: .12, y: .12, width: .03, height: .03, confidence: 95 }];
+type RemoteResult = Awaited<ReturnType<RemotePageAnalyzer>>;
+const modelRegions = (pageNo: number): RemoteResult => ({ regions: [{
+  id: `remote-${pageNo}`, question_id: `q${pageNo}`, ...frames[0], suggestion_source: "multimodal_layout"
+}], unassigned: [] });
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -40,8 +42,7 @@ describe("template editor continuous scan across preview-page changes", () => {
   let host: HTMLDivElement;
   let current: ReturnType<typeof useTemplateEditor>;
   let pdfRef: { current: PDFDocumentProxy | undefined };
-  const canvasPages = new WeakMap<HTMLCanvasElement, number>();
-  function Probe({ loading = false, pageNo = 1, canManage = true, selected = template, analyzePage }: { loading?: boolean; pageNo?: number; canManage?: boolean; selected?: typeof template; analyzePage?: RemotePageAnalyzer }) {
+  function Probe({ loading = false, pageNo = 1, canManage = true, selected = template, analyzePage = mocks.analyze }: { loading?: boolean; pageNo?: number; canManage?: boolean; selected?: typeof template; analyzePage?: RemotePageAnalyzer }) {
     current = useTemplateEditor({ examId: "exam", canManage, selectedPaper: answerSource, selectedTemplate: selected,
       questions, setTemplates: vi.fn(), setSelectedTemplateId: vi.fn(), pdfRef, pageNo, setPageNo, analyzePage,
       preview: { sourceId: answerSource.id, loading, pageCount: 2, width: pageNo === 1 ? 600 : 1200, height: 800,
@@ -56,30 +57,24 @@ describe("template editor continuous scan across preview-page changes", () => {
       getTextContent: async () => ({ items: [] }) }));
     pdfRef = { current: { numPages: 2, getPage: vi.fn(async (number: number) => pages[number - 1]) } as unknown as PDFDocumentProxy };
     mocks.frames.mockReturnValue(frames);
-    mocks.render.mockImplementation(async (page: { pageNo: number }) => {
-      const canvas = { width: 600, height: 800, getContext: () => ({ getImageData: () => ({}) }) } as unknown as HTMLCanvasElement;
-      canvasPages.set(canvas, page.pageNo);
-      return canvas;
-    });
-    mocks.recognize.mockImplementation(async (canvas: HTMLCanvasElement) => words(canvasPages.get(canvas)!));
-    mocks.terminate.mockResolvedValue(undefined);
-    mocks.createOCR.mockResolvedValue({ recognize: mocks.recognize, terminate: mocks.terminate });
+    mocks.render.mockResolvedValue({ width: 600, height: 800, getContext: () => ({ getImageData: vi.fn() }) });
+    mocks.analyze.mockImplementation(async ({ pageNo }) => modelRegions(pageNo));
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
   it("finishes all-page recognition even when another preview page starts rendering", async () => {
-    const waiting = deferred<SheetWord[]>();
-    mocks.recognize.mockReturnValueOnce(waiting.promise);
+    const waiting = deferred<RemoteResult>();
+    mocks.analyze.mockReturnValueOnce(waiting.promise);
     await render();
     let pending!: Promise<void>;
     await act(async () => { pending = current.suggestQuestionRegions(); });
-    await vi.waitFor(() => expect(mocks.recognize).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.analyze).toHaveBeenCalledOnce());
     await render({ loading: true, pageNo: 2 });
     expect(current.suggestingRegions).toBe(true);
     expect(current.readonly).toBe(true);
-    expect(mocks.terminate).not.toHaveBeenCalled();
-    await act(async () => { waiting.resolve(words(1)); await pending; });
+    expect(mocks.analyze.mock.calls[0][0].signal.aborted).toBe(false);
+    await act(async () => { waiting.resolve(modelRegions(1)); await pending; });
     expect(current.layout.pages.map(page => [page.width, page.question_regions.map(region => region.question_id)]))
       .toEqual([[600, ["q1"]], [1200, ["q2"]]]);
     expect(current.suggestionProgress).toEqual({ completed: 2, total: 2 });
@@ -90,18 +85,19 @@ describe("template editor continuous scan across preview-page changes", () => {
   });
 
   it("retains a manual region restored while an all-page scan is pending", async () => {
-    const waiting = deferred<SheetWord[]>();
-    mocks.recognize.mockReturnValueOnce(waiting.promise);
+    const waiting = deferred<RemoteResult>();
+    mocks.analyze.mockReturnValueOnce(waiting.promise);
     await render();
     let pending!: Promise<void>;
     await act(async () => { pending = current.suggestQuestionRegions(); });
-    await vi.waitFor(() => expect(mocks.recognize).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.analyze).toHaveBeenCalledOnce());
     const manual: LayoutRegion = { id: "restored-manual", question_id: "q1", x: .3, y: .2, width: .5, height: .4 };
     await act(async () => current.setLayout(layout => ({ ...layout, pages: layout.pages.map(page => page.page_no === 1
       ? { ...page, question_regions: [manual] } : page) })));
-    await act(async () => { waiting.resolve(words(1)); await pending; });
+    await act(async () => { waiting.resolve(modelRegions(1)); await pending; });
     expect(current.layout.pages[0].question_regions).toEqual([manual]);
-    expect(current.layout.pages[1].question_regions.map(region => region.question_id)).toEqual(["q2"]);
+    expect(current.layout.pages[1].question_regions).toEqual([]);
+    expect(current.suggestionError).toContain("本次结果未应用");
   });
 
   it("restores a missing reverse layout page from the source without changing front-side manual regions", async () => {
@@ -112,7 +108,7 @@ describe("template editor continuous scan across preview-page changes", () => {
     expect(current.layout.pages[0].question_regions).toEqual([manual]);
     expect(current.layout.pages[1]).toMatchObject({ page_no: 2, width: 1200, height: 800, question_regions: [] });
     expect(mocks.render).not.toHaveBeenCalled();
-    expect(mocks.createOCR).not.toHaveBeenCalled();
+    expect(mocks.analyze).not.toHaveBeenCalled();
   });
 
   it("does not alter a locked template even when its source has an additional reverse page", async () => {
@@ -124,7 +120,6 @@ describe("template editor continuous scan across preview-page changes", () => {
   });
 
   it("fills locally unassociated frames with backend semantics across all pages", async () => {
-    mocks.recognize.mockResolvedValue([]);
     const analyzePage = vi.fn(async ({ pageNo }: { pageNo: number }) => ({ regions: [{ id: `remote-${pageNo}`,
       question_id: `q${pageNo}`, x: .1, y: .1, width: .8, height: .6 }], unassigned: [] }));
     await render({ analyzePage });
@@ -134,7 +129,6 @@ describe("template editor continuous scan across preview-page changes", () => {
   });
 
   it("keeps the draft unchanged when all remote pages fail and reports failure without semantic success", async () => {
-    mocks.recognize.mockResolvedValue([]);
     const analyzePage = vi.fn().mockRejectedValue(new Error("not configured"));
     await render({ analyzePage });
     await act(async () => { await current.suggestQuestionRegions(); });
@@ -145,7 +139,7 @@ describe("template editor continuous scan across preview-page changes", () => {
   });
 
   it("keeps a second backend-only region for the same question pending instead of silently dropping it", async () => {
-    mocks.frames.mockReturnValue([]); mocks.recognize.mockResolvedValue([]);
+    mocks.frames.mockReturnValue([]);
     const analyzePage = vi.fn(async ({ pageNo }: { pageNo: number }) => ({ regions: [{ id: `remote-${pageNo}`,
       question_id: "q1", x: .1, y: .1, width: .8, height: .6 }], unassigned: [] }));
     await render({ analyzePage }); await act(async () => { await current.suggestQuestionRegions(); });

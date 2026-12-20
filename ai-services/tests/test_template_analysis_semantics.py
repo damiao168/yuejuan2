@@ -1,8 +1,5 @@
 import copy
 import json
-import subprocess
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -10,7 +7,6 @@ from grading_agent.template_analysis import TemplateAnalyzer
 from grading_agent.template_analysis_observations import review_model_observations
 from grading_agent.template_analysis_semantics import (
     LocalContentEvidence,
-    read_static_ocr,
 )
 from test_template_analysis import (
     StructuredModel,
@@ -249,8 +245,7 @@ def test_barcode_stripes_alone_remain_unconfirmed():
 def test_missing_ocr_is_explicit_review_not_semantic_success():
     request = payload()
     box = request["candidates"][0]["bbox"]
-    with patch("grading_agent.template_analysis_semantics.shutil.which", return_value=None):
-        candidate = TemplateAnalyzer(StructuredModel({"candidates": [row("identity", box=box, identity="姓名")]}), prompt_variant="v6").analyze(request)["candidates"][0]
+    candidate = TemplateAnalyzer(StructuredModel({"candidates": [row("identity", box=box, identity="姓名")]}), prompt_variant="v6").analyze(request)["candidates"][0]
     assert candidate["role"] == "uncertain"
     assert "SEMANTIC_OCR_UNAVAILABLE" in candidate["reason_codes"]
 
@@ -267,69 +262,6 @@ def test_ocr_runs_once_and_never_copies_student_text_to_output():
     result = TemplateAnalyzer(StructuredModel(output), build, prompt_variant="v6").analyze(request)
     assert len(seen) == 1
     assert "PRIVATE" not in json.dumps(result)
-
-
-def test_tesseract_parser_joins_static_chinese_tokens():
-    image = np.full((100, 100, 3), 255, np.uint8)
-    tsv = ("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-           "5\t1\t1\t1\t1\t1\t10\t10\t10\t10\t90\t姓\n"
-           "5\t1\t1\t1\t1\t2\t20\t10\t10\t10\t90\t名\n").encode()
-    with patch("grading_agent.template_analysis_semantics.shutil.which", return_value="tesseract"), patch(
-        "grading_agent.template_analysis_semantics.subprocess.run", return_value=type("R", (), {"returncode": 0, "stdout": tsv})()):
-        tokens, reason = read_static_ocr(image)
-    assert reason is None
-    assert any(item["text"] == "姓名" for item in tokens)
-
-
-def test_tesseract_tsv_preserves_math_quotes_without_consuming_following_tokens():
-    image = np.full((100, 100, 3), 255, np.uint8)
-    # Tesseract 原样输出数学引号；CSV 默认引号规则会把下一行题号一起吞进该字段。
-    tsv = (b"level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-           b'5\t1\t1\t1\t1\t1\t10\t10\t10\t10\t90\t"\n'
-           b"5\t1\t2\t1\t1\t1\t10\t30\t20\t10\t90\t(12)\n"
-           b'5\t1\t3\t1\t1\t1\t10\t50\t10\t10\t90\t"x"\n')
-    with patch("grading_agent.template_analysis_semantics.shutil.which", return_value="tesseract"), patch(
-        "grading_agent.template_analysis_semantics.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=tsv)) as run:
-        tokens, reason = read_static_ocr(image)
-    assert reason is None
-    assert [item["text"] for item in tokens] == ['"', "(12)", '"x"']
-    assert run.call_count == 1
-    assert run.call_args.kwargs["timeout"] == 12
-
-
-@pytest.mark.parametrize("result,exception,reason", [
-    (None, subprocess.TimeoutExpired("tesseract", 12, output=b"PRIVATE STUDENT"), "SEMANTIC_OCR_TIMEOUT"),
-    (None, OSError("PRIVATE PATH"), "SEMANTIC_OCR_PROCESS_FAILED"),
-    (SimpleNamespace(returncode=1, stdout=b"PRIVATE STUDENT"), None, "SEMANTIC_OCR_PROCESS_FAILED"),
-    (SimpleNamespace(returncode=0, stdout=b"x" * (4 * 1024 * 1024 + 1)), None, "SEMANTIC_OCR_OUTPUT_TOO_LARGE"),
-    (SimpleNamespace(returncode=0, stdout=b"level\ttext\n5\tPRIVATE STUDENT\n"), None, "SEMANTIC_OCR_PARSE_FAILED"),
-    (SimpleNamespace(returncode=0, stdout=b"\xff"), None, "SEMANTIC_OCR_PARSE_FAILED"),
-])
-def test_tesseract_failures_return_distinct_safe_codes_without_retry(result, exception, reason):
-    image = np.full((100, 100, 3), 255, np.uint8)
-    with patch("grading_agent.template_analysis_semantics.shutil.which", return_value="tesseract"), patch(
-        "grading_agent.template_analysis_semantics.subprocess.run", return_value=result, side_effect=exception) as run:
-        tokens, actual = read_static_ocr(image)
-    assert tokens == []
-    assert actual == reason
-    assert run.call_count == 1
-
-
-@pytest.mark.parametrize("bad_row", [
-    "5\t2\t1\t1\tinvalid\t10\t10\t10\t90\tPRIVATE",
-    "5\t2\t1\t1\t10\t10\t10\t10\t90\tPRIVATE\textra",
-    "5\t2\t1",
-])
-def test_malformed_tesseract_rows_do_not_leave_partial_evidence(bad_row):
-    image = np.full((100, 100, 3), 255, np.uint8)
-    tsv = ("level\tblock_num\tpar_num\tline_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-           "5\t1\t1\t1\t10\t10\t10\t10\t90\t姓名\n"
-           f"{bad_row}\n").encode()
-    with patch("grading_agent.template_analysis_semantics.shutil.which", return_value="tesseract"), patch(
-        "grading_agent.template_analysis_semantics.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=tsv)):
-        tokens, reason = read_static_ocr(image)
-    assert tokens == []
-    assert reason == "SEMANTIC_OCR_PARSE_FAILED"
 
 
 @pytest.mark.parametrize("text", ["surname", "username", "nameValue", "姓名张三"])

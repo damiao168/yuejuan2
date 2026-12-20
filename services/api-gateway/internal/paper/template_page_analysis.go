@@ -487,7 +487,7 @@ func (s *DocumentImportService) requestTemplatePageAnalysis(ctx context.Context,
 	// 每页等待有界；请求取消会传递到内部 HTTP，不在 handler 结束后偷偷重试模型。
 	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/analyze", bytes.NewReader(body))
+	request, err := httpx.NewInternalRequest(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/analyze", bytes.NewReader(body))
 	if err != nil {
 		return TemplatePageAnalysis{}, err
 	}

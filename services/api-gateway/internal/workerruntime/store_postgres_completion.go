@@ -25,10 +25,16 @@ func CompleteTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, taskID s
 	if tx == nil || input.LeaseToken == "" || input.ResultSchemaVersion == "" || input.DurationMS < 0 {
 		return Task{}, ErrInvalidInput
 	}
-	hash := payloadHash(input.ResultSchemaVersion, input.Result)
 	task, err := getTaskForUpdate(ctx, tx, tenantID, taskID)
 	if err != nil {
 		return Task{}, err
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
+	result, hash, err := encodeTaskResult(input.ResultSchemaVersion, input.Result)
+	if err != nil {
+		return Task{}, ErrInvalidInput
 	}
 	if task.Status == StatusSucceeded {
 		if task.LeaseToken != input.LeaseToken {
@@ -49,7 +55,6 @@ func CompleteTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, taskID s
 	if task.Status != StatusLeased && task.Status != StatusRunning {
 		return Task{}, ErrInvalidTransition
 	}
-	result, _ := json.Marshal(input.Result)
 	row := tx.QueryRowContext(ctx, `
 UPDATE agent_worker_task
 SET status = 'succeeded', result = $3, result_schema_version = $4,
@@ -79,7 +84,7 @@ WHERE tenant_id = $1 AND task_id = $2::uuid AND attempt_no = $3 AND completed_at
 }
 
 // LockTaskForCompletionInTx 先锁定当前任务再写来源事实，避免另一尝试在提交期间接管租约。
-// 成功任务仍须由调用方校验已接受结果，并在 CompleteTaskInTx 中完成严格回放校验。
+// 成功任务只表示原租约匹配；来源适配器仍须用持久回执核对已接受结果，才能返回成功。
 func LockTaskForCompletionInTx(ctx context.Context, tx *sql.Tx, tenantID, taskID, leaseToken string) (Task, error) {
 	if tx == nil || leaseToken == "" {
 		return Task{}, ErrInvalidInput
@@ -87,6 +92,9 @@ func LockTaskForCompletionInTx(ctx context.Context, tx *sql.Tx, tenantID, taskID
 	task, err := getTaskForUpdate(ctx, tx, tenantID, taskID)
 	if err != nil {
 		return Task{}, err
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
 	}
 	if task.Status == StatusSucceeded {
 		if task.LeaseToken != leaseToken {
@@ -132,6 +140,9 @@ func FailTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, taskID strin
 	if err != nil {
 		return Task{}, err
 	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	dbNow, err := databaseNow(ctx, tx)
 	if err != nil {
 		return Task{}, err
@@ -150,7 +161,11 @@ func FailTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, taskID strin
 	} else if input.Retryable {
 		status = StatusDeadLetter
 	}
-	detail, _ := json.Marshal(input.ErrorDetail)
+	// 失败原因与尝试状态必须一起保存，编码失败时保留当前租约供调用方更正。
+	detail, err := json.Marshal(input.ErrorDetail)
+	if err != nil {
+		return Task{}, ErrInvalidInput
+	}
 	row := tx.QueryRowContext(ctx, `
 UPDATE agent_worker_task
 SET status = $3, not_before = $4, lease_token = CASE WHEN $3 = 'queued' THEN NULL ELSE lease_token END,
@@ -187,7 +202,11 @@ func LockTaskForRetryInTx(ctx context.Context, tx *sql.Tx, tenantID, taskID stri
 	if tx == nil {
 		return Task{}, ErrInvalidInput
 	}
-	return getTaskForUpdate(ctx, tx, tenantID, taskID)
+	task, err := getTaskForUpdate(ctx, tx, tenantID, taskID)
+	if err == nil && reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
+	return task, err
 }
 
 func (s *PostgresStore) Cancel(ctx context.Context, tenantID string, taskID string) (Task, error) {
@@ -203,6 +222,9 @@ func (s *PostgresStore) setTerminalStatus(ctx context.Context, tenantID string, 
 	task, err := getTaskForUpdate(ctx, tx, tenantID, taskID)
 	if err != nil {
 		return Task{}, err
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
 	}
 	if task.Status != StatusQueued && task.Status != StatusLeased && task.Status != StatusRunning {
 		return Task{}, ErrInvalidTransition

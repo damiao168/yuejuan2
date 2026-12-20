@@ -90,7 +90,7 @@ func TestMemoryRuntimeCoordinatorRollsBackTerminalMutations(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete); !errors.Is(err, injected) {
+	if _, _, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete); !errors.Is(err, injected) {
 		t.Fatalf("completion should return injected failure, got %v", err)
 	}
 	sourceAfterRollback, _ := source.GetTask(ctx, "tenant-1", task.ID)
@@ -103,16 +103,16 @@ func TestMemoryRuntimeCoordinatorRollsBackTerminalMutations(t *testing.T) {
 	}
 
 	coordinator.hook = nil
-	completed, err := coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete)
-	if err != nil || completed.Status != "completed" {
+	completed, replayed, err := coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete)
+	if err != nil || replayed || completed.Status != "completed" {
 		t.Fatalf("completion after rollback: %v %#v", err, completed)
 	}
 	runtimeCompleted, _ := runtime.Get(ctx, "tenant-1", claimed[0].ID)
 	if runtimeCompleted.Status != workerruntime.StatusSucceeded {
 		t.Fatalf("runtime not completed atomically: %#v", runtimeCompleted)
 	}
-	if _, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete); err != nil {
-		t.Fatalf("same completion retry should be idempotent: %v", err)
+	if _, replayed, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, complete); err != nil || !replayed {
+		t.Fatalf("same completion retry should return the original receipt: replayed=%v, err=%v", replayed, err)
 	}
 }
 

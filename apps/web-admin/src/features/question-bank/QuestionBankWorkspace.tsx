@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { QuestionBankInspector, QuestionBankList } from "./QuestionBankPanels";
 import type { QuestionBankWorkspaceProps } from "./questionBankWorkspaceTypes";
+import featureStyles from "./question-bank.module.css";
 
 export function QuestionBankWorkspace(props: QuestionBankWorkspaceProps) {
   const { item } = props;
@@ -10,7 +11,7 @@ export function QuestionBankWorkspace(props: QuestionBankWorkspaceProps) {
   useEffect(() => {
     setMobilePane(selectedItemId ? "detail" : "list");
   }, [selectedItemId]);
-  return <div className={`question-bank-workspace${item ? " has-selection" : ""} is-${mobilePane}`}>
+  return <div className={`${featureStyles.workspace}${item ? " has-selection" : ""} is-${mobilePane}`}>
     <QuestionBankList {...props} onReselect={() => setMobilePane("detail")} />
     <QuestionBankInspector {...props} onBack={() => setMobilePane("list")} />
   </div>;

@@ -50,10 +50,10 @@ func buildTemplateLayout(questionIDs map[string]string, regions map[string]regio
 	for pageNo := 1; pageNo <= 2; pageNo++ {
 		questionRegions := []any{}
 		for number := 1; number <= 19; number++ {
-			if (pageNo == 1 && number >= 17) || (pageNo == 2 && number < 17) {
+			questionNo := "Q" + strconv.Itoa(number)
+			if simulationQuestionPage(questionNo) != pageNo {
 				continue
 			}
-			questionNo := "Q" + strconv.Itoa(number)
 			item := regions[questionNo]
 			regionData := map[string]any{
 				"id":          "region-" + strings.ToLower(questionNo),

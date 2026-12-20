@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type memoryEntry struct {
@@ -33,12 +35,18 @@ func (s *MemoryStore) Begin(_ context.Context, input BeginInput) (Record, bool, 
 		expired := !time.Now().UTC().Before(existing.expiresAt)
 		// 可恢复命令即使超过缓存期限，也必须保留处理中请求的指纹，防止换正文接管。
 		if expired && (existing.record.State == "completed" || !input.AllowTakeover) {
+			if input.replayOnly {
+				return Record{}, false, errReplayUnavailable
+			}
 			delete(s.records, key)
 		} else {
 			return s.resumeRecordLocked(key, existing, input)
 		}
 	}
-	record := Record{State: "processing", RequestHash: input.RequestHash, RequestBody: append([]byte(nil), input.RequestBody...)}
+	if input.replayOnly {
+		return Record{}, false, errReplayUnavailable
+	}
+	record := Record{State: "processing", RequestHash: input.RequestHash, RequestBody: append([]byte(nil), input.RequestBody...), reservationID: uuid.NewString()}
 	now := time.Now().UTC()
 	record.UpdatedAt = now
 	s.records[key] = memoryEntry{record: record, expiresAt: input.ExpiresAt, updatedAt: now}
@@ -47,11 +55,12 @@ func (s *MemoryStore) Begin(_ context.Context, input BeginInput) (Record, bool, 
 
 func (s *MemoryStore) resumeRecordLocked(key string, existing memoryEntry, input BeginInput) (Record, bool, error) {
 	// 调用方持有原锁；先核对指纹，再判断是否能接管，接管不能替换最初保存的请求体。
-	if existing.record.RequestHash != input.RequestHash {
-		return Record{}, false, ErrKeyConflict
+	if err := input.checkRequestHash(existing.record.RequestHash); err != nil {
+		return Record{}, false, err
 	}
 	if existing.record.State == "processing" {
-		if input.AllowTakeover && !input.StaleBefore.IsZero() && existing.updatedAt.Before(input.StaleBefore) {
+		if !input.replayOnly && input.AllowTakeover && !input.StaleBefore.IsZero() && existing.updatedAt.Before(input.StaleBefore) {
+			existing.record.reservationID = uuid.NewString()
 			existing.updatedAt = time.Now().UTC()
 			existing.record.UpdatedAt = existing.updatedAt
 			existing.expiresAt = input.ExpiresAt
@@ -68,7 +77,7 @@ func (s *MemoryStore) Complete(_ context.Context, input BeginInput, status int, 
 	defer s.mu.Unlock()
 	key := memoryKey(input)
 	entry, ok := s.records[key]
-	if !ok || entry.record.RequestHash != input.RequestHash {
+	if !ok || !ownsMemoryReservation(entry.record, input) {
 		return ErrKeyConflict
 	}
 	entry.record = Record{State: "completed", RequestHash: input.RequestHash, RequestBody: append([]byte(nil), entry.record.RequestBody...), ResponseStatus: status, ResponseHeaders: cloneHeaders(headers), ResponseBody: append([]byte(nil), body...)}
@@ -82,10 +91,14 @@ func (s *MemoryStore) Abort(_ context.Context, input BeginInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := memoryKey(input)
-	if entry, ok := s.records[key]; ok && entry.record.RequestHash == input.RequestHash {
+	if entry, ok := s.records[key]; ok && ownsMemoryReservation(entry.record, input) {
 		delete(s.records, key)
 	}
 	return nil
+}
+
+func ownsMemoryReservation(record Record, input BeginInput) bool {
+	return record.State == "processing" && input.reservationID != "" && record.reservationID == input.reservationID && record.RequestHash == input.RequestHash
 }
 
 func cloneRecord(input Record) Record {

@@ -112,7 +112,7 @@ go test ./internal/captureupload -run '^$' -bench '^BenchmarkCaptureUploadConcur
 
 AI 阅卷入队的 PostgreSQL 单连接回归在修改前返回上下文超时。协调器现在在预检结束后释放连接，主观题事务负责核对当前观察和冻结输入、创建并关联任务。入队时限单独设为 15 秒，暂时失败由恢复扫描重试。永久错误只有在提交时仍是同一条目版本且输入有效时才标记阻塞。 [协调器](../../services/api-gateway/internal/grading/scoring_coordinator.go#L224) · [入队事务](../../services/api-gateway/internal/subjective/image_coordinator.go#L213)。
 
-真实 Python Worker 在隔离 Compose 中完成三轮单、双实例对照，每组 24 条文本评分任务，共 144 条任务。试验使用本地固定镜像、当前数据库迁移、250 毫秒模型替身和 1 秒轮询。全部记录只产生一份建议，零重试、零失败和零连接池等待。下表为三轮中位数。 [对照脚本](../../infra/docker-compose/scripts/measure-subjective-worker-concurrency.ps1)
+真实 Python Worker 在隔离 Compose 中完成三轮单、双实例对照，每组 24 条文本评分任务，共 144 条任务。试验使用本地固定镜像、当时的数据库迁移、250 毫秒模型替身和 1 秒轮询。全部记录只产生一份建议，零重试、零失败和零连接池等待。下表为三轮中位数。 [存档对照脚本](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/infra/docker-compose/scripts/measure-subjective-worker-concurrency.ps1)
 
 | 指标 | 单实例 | 双实例 |
 | --- | ---: | ---: |
@@ -131,5 +131,5 @@ AI 阅卷入队的 PostgreSQL 单连接回归在修改前返回上下文超时�
 
 ### 后续复验入口
 
-- 容器 Worker 对照通过 `infra/docker-compose/scripts/measure-subjective-worker-concurrency.ps1` 在独立 Compose 启动。可用 `-GatewayBinary` 挂载指定提交构建的 Linux 网关二进制。默认参数为三轮、每组 24 题、1 秒轮询和 250 毫秒模型替身延迟。输出包含实际镜像 ID。 [对照脚本](../../infra/docker-compose/scripts/measure-subjective-worker-concurrency.ps1)
+- 复跑历史 Python Worker 对照时使用存档提交中的脚本、Compose 清单和对应镜像。默认参数为三轮、每组 24 题、1 秒轮询和 250 毫秒模型替身延迟。输出包含实际镜像 ID。 [存档对照脚本](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/infra/docker-compose/scripts/measure-subjective-worker-concurrency.ps1)
 - 混合负载冒烟用命令 `go -C services/api-gateway test -tags mixed_capacity ./internal/server -run '^TestMixedCapacityHTTP$' -count=1 -v`。用 `EDUGRADE_MIXED_K6` 和 `EDUGRADE_E2E_DATABASE_URL` 提供 k6 和隔离 PostgreSQL，测试生成合成账号和随机数据库，只监听本地回环。 [测试夹具](../../services/api-gateway/internal/server/e2e_mixed_capacity_test.go#L22) · [k6 场景](../../scripts/ci/load/mixed-capacity.js)

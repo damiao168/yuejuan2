@@ -5,6 +5,16 @@ import { hasPendingLogout, rememberPendingLogout } from "./pendingLogout";
 beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
+it("reuses the management marker while leaving a student logout untouched", () => {
+  localStorage.setItem("edugrade.student.logout-pending", "1");
+  expect(hasPendingLogout()).toBe(false);
+  sessionStorage.setItem("edugrade.web.logout-pending", "1");
+  expect(hasPendingLogout()).toBe(true);
+  rememberPendingLogout(false);
+  expect(sessionStorage.getItem("edugrade.web.logout-pending")).toBeNull();
+  expect(localStorage.getItem("edugrade.student.logout-pending")).toBe("1");
+});
+
 it("normal storage restores sessions and a confirmed logout removes both markers", () => {
   expect(hasPendingLogout()).toBe(false);
   rememberPendingLogout(true);

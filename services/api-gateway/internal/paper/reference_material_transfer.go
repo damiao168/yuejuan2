@@ -54,6 +54,7 @@ func LockReferenceMaterialImportTx(ctx context.Context, tx *sql.Tx, tenant strin
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
@@ -72,6 +73,7 @@ func LockReferenceMaterialImportTx(ctx context.Context, tx *sql.Tx, tenant strin
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {

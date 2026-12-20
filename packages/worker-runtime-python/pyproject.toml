@@ -3,7 +3,7 @@ name = "edugrade-worker-runtime"
 version = "0.1.0"
 description = "Shared lease protocol for EduGrade Python workers"
 requires-python = ">=3.11,<3.13"
-dependencies = []
+dependencies = ["urllib3==2.8.0"]
 
 [build-system]
 requires = ["setuptools==84.1.0"]

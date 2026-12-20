@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,7 +56,6 @@ type batch9HTTPEvent struct {
 type batch9ImportHTTP struct {
 	t             *testing.T
 	mode          string
-	questions     []questionDef
 	events        []batch9HTTPEvent
 	sequence      *[]string
 	students      int
@@ -63,6 +63,8 @@ type batch9ImportHTTP struct {
 	assetCount    int
 	pageCount     int
 }
+
+const batch9ReadyReceipt = `{"submission":{"id":"submission","tenant_id":"tenant","exam_id":"exam","status":"ready_for_ocr","quality_status":"passed","revision":8}}`
 
 func (fixture *batch9ImportHTTP) roundTrip(request *http.Request) (*http.Response, error) {
 	event := batch9HTTPEvent{Method: request.Method, Path: request.URL.Path}
@@ -135,28 +137,33 @@ func (fixture *batch9ImportHTTP) response(request *http.Request) (int, string) {
 	case request.Method == http.MethodGet && path == "/api/v1/submissions/submission":
 		return 200, `{"submission":{"quality_status":"passed","revision":7}}`
 	case strings.HasSuffix(path, "/status"):
-		return 200, `{}`
-	case strings.HasSuffix(path, "/segment-answers"):
-		return fixture.segmentResponse()
+		return 200, batch9ReadyReceipt
 	default:
 		fixture.t.Fatalf("unexpected HTTP request %s %s", request.Method, path)
 		return 500, `{}`
 	}
 }
 
-func (fixture *batch9ImportHTTP) segmentResponse() (int, string) {
-	segments := []any{}
-	for _, question := range fixture.questions {
-		segments = append(segments, map[string]any{"question_no": question.QuestionNo, "id": "segment-" + question.QuestionNo})
+func batch9SegmentQuery(questions []questionDef) func(string, []any) [][]driver.Value {
+	return func(query string, args []any) [][]driver.Value {
+		switch {
+		case strings.Contains(query, "SELECT true FROM submission"):
+			return [][]driver.Value{{true}}
+		case strings.Contains(query, "FROM question q"):
+			rows := make([][]driver.Value, 0, len(questions))
+			for i, question := range questions {
+				page := simulationQuestionPage(question.QuestionNo)
+				area := fmt.Sprintf(`{"page":%d,"x":0.1,"y":0.2,"width":0.3,"height":0.4}`, page)
+				rows = append(rows, []driver.Value{fmt.Sprintf("question-%d", i+1), question.QuestionNo, area,
+					fmt.Sprintf("page-%d", page), fmt.Sprintf("asset-%d", page+3)})
+			}
+			return rows
+		case strings.Contains(query, "INSERT INTO answer_segment("):
+			return [][]driver.Value{{"segment-" + args[4].(string), args[3], args[4], args[2]}}
+		default:
+			return nil
+		}
 	}
-	if fixture.mode == "segment_count_failure" {
-		segments = segments[:len(segments)-1]
-	}
-	body, err := json.Marshal(map[string]any{"result": map[string]any{"segments": segments}})
-	if err != nil {
-		fixture.t.Fatal(err)
-	}
-	return 200, string(body)
 }
 
 func TestBatch9ImportStageOrderAndFailureResult(t *testing.T) {
@@ -166,7 +173,7 @@ func TestBatch9ImportStageOrderAndFailureResult(t *testing.T) {
 		{"publish_failure", "publish rule for Q1:"},
 		{"lock_failure", "lock answer sheet template:"},
 		{"integrity_failure", "collection integrity failed for C001: [missing_page]"},
-		{"segment_count_failure", "C001 generated 18 segments, want 19"},
+		{"segment_count_failure", "configured 18 segments, want 19"},
 		{"ocr_boundary", "atomically seed OCR task for C001: stop before OCR"},
 		{"question_order", "atomically seed OCR task for C001: stop before OCR"},
 	}
@@ -174,9 +181,13 @@ func TestBatch9ImportStageOrderAndFailureResult(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, data := prepareBatch9ImportFailureDataset(t, test.name)
 			sequence := []string{}
-			fixture := &batch9ImportHTTP{t: t, mode: test.name, questions: data.Questions, sequence: &sequence}
+			fixture := &batch9ImportHTTP{t: t, mode: test.name, sequence: &sequence}
+			configured := data.Questions
+			if test.name == "segment_count_failure" {
+				configured = configured[:len(configured)-1]
+			}
 			script := &batch9SQLScript{
-				affected: 1, importMode: true, sequence: &sequence,
+				affected: 1, sequence: &sequence, queryResult: batch9SegmentQuery(configured),
 				queryErr: errors.New("stop before OCR"), queryErrContains: "INSERT INTO ocr_task",
 			}
 			result, err := runBatch9Dataset(context.Background(), cfg, data, batch9Client(fixture.roundTrip), openBatch9DB(t, script))
@@ -188,7 +199,7 @@ func TestBatch9ImportStageOrderAndFailureResult(t *testing.T) {
 			assertBatch9CandidateBindings(t, fixture.events)
 			if test.name == "ocr_boundary" || test.name == "question_order" {
 				assertBatch9ScoringDefinitions(t, fixture.events, data.Questions)
-				if script.execCount != 24 || script.queryCount != 8 || script.events[len(script.events)-1].Kind != "rollback" {
+				if script.execCount != 23 || script.queryCount != 29 || script.events[len(script.events)-1].Kind != "rollback" {
 					t.Fatalf("pre-OCR SQL = %#v", script.events)
 				}
 			}

@@ -14,7 +14,7 @@ import { useGradingQueue } from "./useGradingQueue";
 import { useGradingReviewActions, type UseGradingReviewActionsOptions } from "./useGradingReviewActions";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), graders: vi.fn(), refreshMath: vi.fn(), remember: vi.fn(), warning: vi.fn(), info: vi.fn() }));
-vi.mock("antd", () => ({ Modal: { confirm: vi.fn() } }));
+vi.mock("antd", () => ({ App: { useApp: () => ({ modal: { confirm: vi.fn() } }) } }));
 vi.mock("../../../../api/review", () => ({ listReviewTasks: api.list, getReviewTask: api.get, submitHumanGrade: vi.fn(), returnReviewTask: vi.fn() }));
 vi.mock("../../../../api/users", () => ({ listAllActiveGraders: api.graders }));
 

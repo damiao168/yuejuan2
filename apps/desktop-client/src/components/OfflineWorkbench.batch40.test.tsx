@@ -9,10 +9,9 @@ import { OfflineWorkbench, type OfflineLeaveGuard } from "./OfflineWorkbench";
 type LeaveDialog = { onOk: () => Promise<void>; footer: (node: ReactNode, buttons: { OkBtn: () => ReactNode; CancelBtn: () => ReactNode }) => ReactNode };
 const mocks = vi.hoisted(() => ({ load: vi.fn(), list: vi.fn(), save: vi.fn(), confirm: vi.fn(), destroy: vi.fn(), update: vi.fn(), changeScore: undefined as undefined | ((value: number) => void) }));
 vi.mock("../lib/durableStore", () => ({ hasDurableDesktopStore: () => true }));
-vi.mock("../lib/offlineStore", () => ({ readOfflineDraftEnvelopes: () => [], loadOfflineDraft: mocks.load, listOfflineDraftEnvelopes: mocks.list, saveOfflineDraft: mocks.save, updateOfflineDraftStatus: vi.fn(), purgeExpiredOfflineDrafts: vi.fn() }));
+vi.mock("../lib/offlineStore", () => ({ loadOfflineDraft: mocks.load, listOfflineDraftEnvelopes: mocks.list, saveOfflineDraft: mocks.save, updateOfflineDraftStatus: vi.fn(), purgeExpiredOfflineDrafts: vi.fn() }));
 vi.mock("../api/exams", () => ({ listExams: vi.fn() }));
 vi.mock("../api/review", () => ({ getReviewTask: vi.fn(), getReviewTaskContext: vi.fn(), downloadReviewTaskImage: vi.fn(), listAiGrades: vi.fn(), listReviewTasks: vi.fn() }));
-vi.mock("../api/submissions", () => ({ listAnswerSegments: vi.fn(), listOcrTasks: vi.fn(), listSubmissionPages: vi.fn() }));
 vi.mock("../api/files", () => ({ downloadFileBlob: vi.fn() }));
 vi.mock("antd", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;

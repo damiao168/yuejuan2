@@ -80,7 +80,11 @@ func (s *PostgresStore) SavePaperImportReview(ctx context.Context, tenantID, id,
 		refreshDraftCompleteness(&input.Questions[i], len(job.QuestionCandidates) > 0)
 	}
 	structured := appendReviewedDraftIssues(issuesAfterHumanReview(job.StructuredIssues, input.Questions, true), input.Questions)
-	structured = s.appendPaperImportBlueprintIssues(ctx, tenantID, id, questionCandidatesFromDrafts(input.Questions), withoutBlueprintIssues(structured))
+	// 核对事务已占用一条连接。蓝图查询使用同一条连接，避免连接池耗尽时持锁等待。
+	structured, err = appendPaperImportBlueprintIssues(ctx, tx, tenantID, id, questionCandidatesFromDrafts(input.Questions), withoutBlueprintIssues(structured))
+	if err != nil {
+		return PaperImportJob{}, err
+	}
 	structured = withPaperImportReconciliationIssues(structured, reconciliationIssues)
 	q, _ := json.Marshal(input.Questions)
 	si, _ := json.Marshal(structured)
@@ -131,29 +135,37 @@ type paperImportBlueprintSection struct {
 	score       float64
 }
 
-func (s *PostgresStore) paperImportBlueprintSections(ctx context.Context, tenantID, examID string) []paperImportBlueprintSection {
+func paperImportBlueprintSections(ctx context.Context, db postgresQueryer, tenantID, examID string) ([]paperImportBlueprintSection, error) {
 	sections := []paperImportBlueprintSection{}
-	rows, err := s.db.QueryContext(ctx, `SELECT title,question_type,question_count,score_per_question::float8 FROM exam_blueprint_section WHERE tenant_id=$1 AND exam_id=$2::uuid AND deleted_at IS NULL ORDER BY sort_order`, tenantID, examID)
-	// Blueprint 是补充核对信息；沿用查询或单行读取失败时忽略该信息的行为。
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item paperImportBlueprintSection
-			if rows.Scan(&item.title, &item.kind, &item.count, &item.score) == nil {
-				sections = append(sections, item)
-			}
-		}
+	rows, err := db.QueryContext(ctx, `SELECT title,question_type,question_count,score_per_question::float8 FROM exam_blueprint_section WHERE tenant_id=$1 AND exam_id=$2::uuid AND deleted_at IS NULL ORDER BY sort_order`, tenantID, examID)
+	if err != nil {
+		return nil, err
 	}
-	return sections
+	defer rows.Close()
+	for rows.Next() {
+		var item paperImportBlueprintSection
+		if err := rows.Scan(&item.title, &item.kind, &item.count, &item.score); err != nil {
+			return nil, err
+		}
+		sections = append(sections, item)
+	}
+	// 蓝图未读完整时不能据此生成数量差异，也不能把读取故障保存成导入结果。
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sections, nil
 }
 
-func (s *PostgresStore) appendPaperImportBlueprintIssues(ctx context.Context, tenantID, importID string, questions []QuestionCandidate, issues []PaperImportIssue) []PaperImportIssue {
+func appendPaperImportBlueprintIssues(ctx context.Context, db postgresQueryer, tenantID, importID string, questions []QuestionCandidate, issues []PaperImportIssue) ([]PaperImportIssue, error) {
 	var examID string
 	var total float64
-	if err := s.db.QueryRowContext(ctx, `SELECT exam_id::text,total_score::float8 FROM exam JOIN paper_import_job j ON j.exam_id=exam.id AND j.tenant_id=exam.tenant_id WHERE j.tenant_id=$1 AND j.id=$2::uuid AND exam.deleted_at IS NULL`, tenantID, importID).Scan(&examID, &total); err != nil {
-		return issues
+	if err := db.QueryRowContext(ctx, `SELECT exam_id::text,total_score::float8 FROM exam JOIN paper_import_job j ON j.exam_id=exam.id AND j.tenant_id=exam.tenant_id WHERE j.tenant_id=$1 AND j.id=$2::uuid AND exam.deleted_at IS NULL`, tenantID, importID).Scan(&examID, &total); err != nil {
+		return nil, err
 	}
-	sections := s.paperImportBlueprintSections(ctx, tenantID, examID)
+	sections, err := paperImportBlueprintSections(ctx, db, tenantID, examID)
+	if err != nil {
+		return nil, err
+	}
 	knownTotal := 0.0
 	byType := map[string]int{}
 	for _, q := range questions {
@@ -186,7 +198,7 @@ func (s *PostgresStore) appendPaperImportBlueprintIssues(ctx context.Context, te
 	if len(questions) > 0 && !scoreEqual(knownTotal, total) {
 		issues = append(issues, candidateIssue("SCORE_TOTAL_MISMATCH", "error", "confirmed", "", fmt.Sprintf("当前识别题目合计%.2f分，与考试配置%.2f分不一致", knownTotal, total), "可能存在漏题、分值识别错误或考试配置差异", nil))
 	}
-	return dedupePaperImportIssues(issues)
+	return dedupePaperImportIssues(issues), nil
 }
 
 func (s *PostgresStore) CompletePaperImport(ctx context.Context, tenantID, id string, questions []PaperImportDraftQuestion, issues []string) (PaperImportJob, error) {
@@ -204,6 +216,7 @@ func reconcilePaperImportQuestions(ctx context.Context, reader paperImportQuesti
 	if err != nil {
 		return nil, nil, err
 	}
+	defer totalRows.Close()
 	var expectedTotal float64
 	if !totalRows.Next() {
 		err := totalRows.Err()

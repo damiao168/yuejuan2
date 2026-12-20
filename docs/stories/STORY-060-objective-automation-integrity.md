@@ -139,6 +139,14 @@ Software Accepted / Physical Validation Pending（2026-07-29：060D PostgreSQL �
 
 当前状态为 `Software Accepted / Physical Validation Pending`。实体打印/扫描证据作为明确的外部验收硬门禁保留，不以软件渲染和解码结果冒充；在物理报告批准前，不得宣称 STORY-060 全量完成或 Production Ready。
 
+## 大批次受控打印包
+
+100 个物理页及以下可以通过 `GET /api/v1/answer-sheet-print-batches/{id}/package.pdf` 直接下载。更大的批次在此路径返回 `409` 和 `print_package_async_required`。调用 `POST /api/v1/answer-sheet-print-batches/{id}/package-jobs` 可获取 `202` 和 `export_id`。重复请求按当前账号和同一台账版本复用作业，失败或过期后的重新提交会生成新作业。旧批次需要确认二维码位置时，应先保存位置再提交。
+
+状态查询使用 `GET /api/v1/answer-sheet-print-batches/{id}/package-jobs/{exportId}`。成功后从同一路径追加 `/download` 读取私有 PDF。读取时再次核对学校管理权限、账号和台账版本。实体答题卡已开始扫描或作废时，已生成文件也不可下载。
+
+迁移 `000248` 为共用导出表新增打印作业类型。Go Worker 从独立 `print-package` 队列领任务。产物写入临时文件并记录长度、页数与 SHA-256，上传成功且仍持有租约才发布下载回执。发布后 24 小时到期，扫描或作废可提前使下载失效。
+
 ## Plan review
 
 ### Why this is the correct next Story

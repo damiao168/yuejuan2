@@ -2,6 +2,7 @@ package releasegate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -13,6 +14,34 @@ type fakeBaseGate struct{ gate scorerelease.Gate }
 
 func (f fakeBaseGate) Gate(context.Context, string, string) (scorerelease.Gate, error) {
 	return f.gate, nil
+}
+
+type releaseEvidenceRecordingStore struct {
+	Store
+	writes int
+}
+
+func (s *releaseEvidenceRecordingStore) AppendEvidence(ctx context.Context, evidence Evidence) (Evidence, error) {
+	s.writes++
+	return s.Store.AppendEvidence(ctx, evidence)
+}
+
+func TestInvalidReleaseGateEvidenceCannotBePersistedOrPublished(t *testing.T) {
+	store := &releaseEvidenceRecordingStore{Store: NewMemoryStore()}
+	base := scorerelease.Gate{Version: "A18", Passed: true}
+	service := NewService(store, fakeBaseGate{gate: base})
+	service.now = func() time.Time { return time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) }
+
+	preview, err := service.Preview(t.Context(), "tenant", "exam", "release", "reviewer")
+	var marshalErr *json.MarshalerError
+	if !errors.As(err, &marshalErr) || preview.ID != "" || preview.Hash != "" {
+		t.Fatalf("preview accepted evidence that cannot be serialized: %+v %v", preview, err)
+	}
+	release := scorerelease.Release{ID: "release", TenantID: "tenant", ExamID: "exam"}
+	published, err := service.finalPublishCheck(t.Context(), nil, release, "reviewer", base)
+	if !errors.As(err, &marshalErr) || published.ID != "" || published.Hash != "" || store.writes != 0 {
+		t.Fatalf("publication reached evidence persistence: %+v writes=%d error=%v", published, store.writes, err)
+	}
 }
 
 func TestWarningWaiverCanSatisfyVersionedPolicyWithoutBypassingBlockers(t *testing.T) {

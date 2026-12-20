@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 // 任务创建、领取和结果提交先取得与整场归档相同的考试锁，再锁任务行。
@@ -12,6 +14,23 @@ func lockRubricDraftExamTx(ctx context.Context, tx *sql.Tx, tenantID, examID str
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))`, tenantID, examID); err != nil {
 		return "", false, err
 	}
+	return readRubricDraftExamState(ctx, tx, tenantID, examID)
+}
+
+func tryLockRubricDraftExam(ctx context.Context, tx *sql.Tx, tenantID, examID string) (bool, error) {
+	var locked bool
+	err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1),hashtext($2))`, tenantID, examID).Scan(&locked)
+	if err != nil || !locked {
+		return false, err
+	}
+	_, archived, err := readRubricDraftExamState(ctx, tx, tenantID, examID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return !archived, err
+}
+
+func readRubricDraftExamState(ctx context.Context, tx *sql.Tx, tenantID, examID string) (string, bool, error) {
 	var status string
 	var archived bool
 	err := tx.QueryRowContext(ctx, `SELECT e.status,e.archived_at IS NOT NULL OR e.status='archived'
@@ -25,47 +44,60 @@ WHERE e.tenant_id=$1::uuid AND e.id=$2::uuid AND e.deleted_at IS NULL`, tenantID
 }
 
 func (s *PostgresStore) cleanupExpiredRubricDraftJobs(ctx context.Context) error {
+	// 五个槽最多有五条需要恢复的记录，每场考试单独提交，繁忙时留给下一轮。
+	rows, err := s.db.QueryContext(ctx, `SELECT j.tenant_id::text,j.exam_id::text,j.id::text,t.id::text,j.created_at
+FROM question_rubric_draft_job j`+rubricDraftRuntimeJoin+`
+WHERE j.execution_slot IS NOT NULL AND j.status IN ('running','cancelling') AND j.lease_until<=statement_timestamp()
+ORDER BY j.lease_until,j.id`)
+	if err != nil {
+		return err
+	}
+	candidates, err := scanRubricDraftCandidates(rows)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		if err := s.expireRubricDraftCandidate(ctx, candidate); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *PostgresStore) expireRubricDraftCandidate(ctx context.Context, candidate rubricDraftCandidate) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(674218519)`); err != nil {
+	mutable, err := tryLockRubricDraftExam(ctx, tx, candidate.tenantID, candidate.examID)
+	if err != nil || !mutable {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT tenant_id::text,exam_id::text FROM question_rubric_draft_job
-WHERE status IN ('running','cancelling') AND lease_until<=now() ORDER BY tenant_id::text,exam_id::text`)
+	var status, token string
+	err = tx.QueryRowContext(ctx, `
+SELECT status,lease_token FROM question_rubric_draft_job WHERE tenant_id=$1 AND id=$2
+AND status IN ('running','cancelling') AND lease_until<=clock_timestamp() FOR UPDATE SKIP LOCKED`, candidate.tenantID, candidate.jobID).Scan(&status, &token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	var exams [][2]string
-	for rows.Next() {
-		var item [2]string
-		if err := rows.Scan(&item[0], &item[1]); err != nil {
-			rows.Close()
-			return err
-		}
-		exams = append(exams, item)
+	done := workerruntime.StatusFailed
+	if status == "cancelling" {
+		done = workerruntime.StatusCancelled
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	// 已过期的调用可能付过费。结算失败或取消，并关闭统一队列尝试，不能把原任务重新排队。
+	if _, err := workerruntime.ExpireRubricDraftTaskInTx(ctx, tx, candidate.tenantID, candidate.taskID, token, done); err != nil {
 		return err
 	}
-	for _, item := range exams {
-		_, archived, err := lockRubricDraftExamTx(ctx, tx, item[0], item[1])
-		if err != nil {
-			return err
-		}
-		if archived {
-			continue
-		}
-		// 可能已计费的调用不能重放。清理单独提交，避免持有多个考试锁时再领取另一场考试造成锁序反转。
-		if _, err := tx.ExecContext(ctx, `UPDATE question_rubric_draft_job SET status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'failed' END,
-payload=jsonb_set(payload,'{Job,error}',to_jsonb('执行中断，请手动重试；上次调用可能已计费'::text)),lease_token='',lease_until=NULL,updated_at=now()
-WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND status IN ('running','cancelling') AND lease_until<=now()`, item[0], item[1]); err != nil {
-			return err
-		}
+	_, err = tx.ExecContext(ctx, `UPDATE question_rubric_draft_job SET status=$3,
+payload=jsonb_set(payload,'{Job,error}',to_jsonb('执行中断，请手动重试；上次调用可能已计费'::text)),
+lease_token='',lease_until=NULL,execution_slot=NULL,updated_at=clock_timestamp()
+WHERE tenant_id=$1 AND id=$2`, candidate.tenantID, candidate.jobID, done)
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }

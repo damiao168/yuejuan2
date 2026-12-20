@@ -86,6 +86,29 @@ describe("考试创建展示与学校范围", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("按所属学校返回的当前学年区分历年记录，保留原年级 ID", async () => {
+    const availableSchools = [
+      { ...schools[0], current_academic_year_start: 2027 },
+      { ...schools[1], current_academic_year_start: 2028 }
+    ];
+    const common = { tenant_id: "tenant-a", school_id: "school-b", education_stage: "senior" as const, status: "active" };
+    const availableGrades: Grade[] = [
+      { ...common, id: "grade-current", grade_cohort_id: "cohort-27", entry_year: 2027, name: "高二", level_no: 11, academic_year: "2028-2029" },
+      { ...common, id: "grade-next", grade_cohort_id: "cohort-27", entry_year: 2027, name: "高三", level_no: 12, academic_year: "2029-2030" },
+      { ...common, id: "grade-old-only", grade_cohort_id: "cohort-26", entry_year: 2026, name: "高二", level_no: 11, academic_year: "2027-2028" }
+    ];
+    await render({ ...initialCreateExamDraft("school-b"), gradeId: "grade-old-only" }, availableSchools, false, availableGrades);
+    const options = [...host.querySelectorAll<HTMLOptionElement>(`#${createExamFieldId("gradeId")} option`)];
+    expect(options.map(item => [item.value, item.textContent])).toEqual([
+      ["", ""],
+      ["grade-current", "2027级 · 高二"],
+      ["grade-next", "2027级 · 高三（未来学年 2029-2030）"],
+      ["grade-old-only", "2026级 · 高二（归档 2027-2028）"]
+    ]);
+    expect(host.querySelector(".exam-composer-submit")?.textContent).toContain("2026级 · 高二（归档 2027-2028）");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it.each([
     { mode: "materials", label: "创建考试并上传试卷", mobile: "创建并上传" },
     { mode: "template", label: "使用方案创建考试", mobile: "创建考试" },

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"edugrade-enterprise/services/api-gateway/internal/aieligibility"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
 )
 
 var (
@@ -84,7 +85,13 @@ func (p *GradeSettlementPipeline) Settle(ctx context.Context, input GradeSettlem
 	guard := InspectPromptInjection(input.Context.AnswerText)
 	ApplyPromptGuard(output, guard)
 	if !input.MathRun {
-		DeriveSuggestedScore(output)
+		if err := DeriveSuggestedScore(output); err != nil {
+			return &GradeSettlementError{Kind: ErrGradeOutputValidation, Cause: err}
+		}
+		// 模拟适配器不要求量规覆盖或分项合计等于报送分。重算后仍须服从题分上限。
+		if output.Mock && gradingevidence.CheckTotalScore(output.SuggestedScore, input.Context.Question.Score) != "" {
+			return &GradeSettlementError{Kind: ErrGradeOutputValidation, Cause: ErrInvalidModelOutput}
+		}
 		if p.recordCalibration != nil {
 			if err := p.recordCalibration(ctx, input.TenantID, input.RunID, input.Context, input.Policy, input.Decision, output); err != nil {
 				return &GradeSettlementError{Kind: ErrGradeCalibration, Cause: err}

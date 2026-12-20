@@ -24,6 +24,13 @@ func TestCohortConflictPostgresCreationBoundariesAndRepair(t *testing.T) {
 	input := func(entry, level int) Grade {
 		return Grade{SchoolID: f.school, Name: standardGradeName(level), EducationStage: "senior", EntryYear: entry, LevelNo: level}
 	}
+	for _, id := range []string{"invalid", "{" + f.school + "}"} {
+		grade := input(2026, 10)
+		grade.SchoolID = id
+		if _, err := f.store.CreateGrade(t.Context(), f.tenant, grade); !errors.Is(err, ErrInvalidParent) {
+			t.Fatalf("create grade with noncanonical school ID %q: %v", id, err)
+		}
+	}
 	for _, tc := range []struct {
 		grade Grade
 		want  error

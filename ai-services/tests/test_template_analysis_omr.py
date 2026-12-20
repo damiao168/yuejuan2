@@ -1,7 +1,6 @@
 """验证粗语义区可以直接采用实测OMR；模板题目白名单不参与生成题号或缺格。"""
 
 import copy
-import subprocess
 import time
 
 import cv2
@@ -132,7 +131,7 @@ def test_number_reader_timeout_is_local_failure_and_does_not_erase_coarse_observ
     original = copy.deepcopy(row)
 
     def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired("tesseract", .1)
+        raise TimeoutError("synthetic model timeout")
 
     result = populate_objective_items([row], image, payload, label_reader=timeout)
     assert result["label_read_count"] == 1

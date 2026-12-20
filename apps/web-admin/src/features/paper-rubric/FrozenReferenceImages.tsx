@@ -2,7 +2,7 @@ import { Alert, Button } from "antd";
 import { useEffect, useState } from "react";
 import { getTaskReferenceImage, getTaskReferenceMaterials, getRunReferenceImage, getRunReferenceMaterials, type ReferenceMaterials } from "../../api/referenceMaterials";
 import { getBusinessCommandSession } from "../../api/businessCommand";
-import { ProtectedReferenceImage, referenceRoleLabel, useReferenceSession } from "./ReferenceMaterialEditor";
+import { ProtectedReferenceImage, referenceRoleLabel, useReferenceSession } from "../shared/ProtectedReferenceImage";
 
 export function FrozenReferenceImages({ taskId, runId, questionId }: Readonly<{ taskId?: string; runId?: string; questionId?: string }>) {
   const session=useReferenceSession();const identity=`${session.scope}:${session.generation}:${taskId}:${runId}:${questionId}`;

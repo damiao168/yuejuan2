@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"path"
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
@@ -15,6 +17,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 type Handler struct {
@@ -24,6 +27,11 @@ type Handler struct {
 	cfg            config.FileConfig
 	reconciliation ReconciliationReader
 	downloads      *DownloadService
+}
+
+type workerProxyUploadResolver interface {
+	ResolveWorkerProxyUpload(context.Context, workerruntime.Task, CreateAssetInput) (CreateAssetInput, error)
+	ActivateWorkerProxyUpload(context.Context, workerruntime.Task, CreateAssetInput, FileAsset) (FileAsset, error)
 }
 
 func (h *Handler) WithReconciliationReader(reader ReconciliationReader) *Handler {
@@ -80,8 +88,19 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	workerUpload := auth.IsServiceUser(user)
+	if workerUpload {
+		var err error
+		input, err = h.authorizeWorkerProxyUpload(r.Context(), input)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+		// 持久对象键区分需经任务确认的待启用产物与可由通用巡检恢复的上传。
+		input.StorageKey = workerProxyStoragePrefix(input.TenantID) + path.Base(input.StorageKey)
+	}
 	lifecycle, hasLifecycle := h.store.(LifecycleStore)
-	existing, duplicate, ok := h.lookupUploadDuplicate(w, r, input, lifecycle, hasLifecycle)
+	existing, duplicate, ok := h.lookupUploadDuplicate(w, r, input, lifecycle, hasLifecycle, workerUpload)
 	if !ok {
 		return
 	}
@@ -99,7 +118,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		input.StorageKey = asset.StorageKey
 		input.StorageBucket = asset.StorageBucket
 	}
-	if !h.writeAndVerifyUpload(w, r, input, file, asset, lifecycle, hasLifecycle) {
+	if !h.writeAndVerifyUpload(w, r, input, file, asset, lifecycle, duplicate) {
 		return
 	}
 	h.finishUpload(w, r, input, asset, lifecycle, hasLifecycle)
@@ -193,7 +212,17 @@ func (h *Handler) uploadInput(w http.ResponseWriter, r *http.Request, user auth.
 	}, true
 }
 
-func (h *Handler) lookupUploadDuplicate(w http.ResponseWriter, r *http.Request, input CreateAssetInput, lifecycle LifecycleStore, hasLifecycle bool) (FileAsset, bool, bool) {
+// Worker 的学校、考试、答卷和上传者由持久任务来源取得，权限止于该任务的产物。
+func (h *Handler) authorizeWorkerProxyUpload(ctx context.Context, input CreateAssetInput) (CreateAssetInput, error) {
+	task, authorized := workerruntime.TaskCapabilityFromContext(ctx)
+	resolver, canResolve := h.store.(workerProxyUploadResolver)
+	if !authorized || !canResolve {
+		return CreateAssetInput{}, ErrForbidden
+	}
+	return resolver.ResolveWorkerProxyUpload(ctx, task, input)
+}
+
+func (h *Handler) lookupUploadDuplicate(w http.ResponseWriter, r *http.Request, input CreateAssetInput, lifecycle LifecycleStore, hasLifecycle, workerUpload bool) (FileAsset, bool, bool) {
 	var accessScope auth.AccessScope
 	if hasLifecycle {
 		scope, ok := auth.AccessScopeFromContext(r.Context())
@@ -201,9 +230,11 @@ func (h *Handler) lookupUploadDuplicate(w http.ResponseWriter, r *http.Request, 
 			httpx.Error(w, r, http.StatusForbidden, "access_scope_missing", "no valid data access scope is assigned")
 			return FileAsset{}, false, false
 		}
-		if err := lifecycle.ValidateCreateScope(r.Context(), scope, input); err != nil {
-			writeStoreError(w, r, err)
-			return FileAsset{}, false, false
+		if !workerUpload {
+			if err := lifecycle.ValidateCreateScope(r.Context(), scope, input); err != nil {
+				writeStoreError(w, r, err)
+				return FileAsset{}, false, false
+			}
 		}
 		accessScope = scope
 	}
@@ -215,13 +246,34 @@ func (h *Handler) lookupUploadDuplicate(w http.ResponseWriter, r *http.Request, 
 	}
 	if duplicate && hasLifecycle {
 		// 重复项查询覆盖整个租户。返回已持久化资源或写入其存储键前，须对该资源本身授权；请求元数据不能证明已有对象属于调用方的数据作用域。
+		if workerUpload {
+			// 仅检查该重复项，仍走 GetScoped 的题库 ACL。旧代理记录可能没有学校或答卷字段。
+			accessScope.FileIDs = []string{existing.ID}
+		}
 		existing, err = lifecycle.GetScoped(r.Context(), accessScope, existing.ID)
+		if err == nil && workerUpload && !matchesWorkerUploadAsset(existing, input) {
+			err = ErrForbidden
+		}
+		if err == nil && (existing.Lifecycle == LifecyclePendingUpload || existing.Lifecycle == LifecycleUploadFailed) &&
+			workerUpload != strings.HasPrefix(existing.StorageKey, workerProxyStoragePrefix(existing.TenantID)) {
+			// 普通上传不能恢复旧代理的待确认文件，旧代理也不能接手其他入口预留的文件。
+			err = ErrForbidden
+		}
 		if err != nil {
 			writeStoreError(w, r, err)
 			return FileAsset{}, false, false
 		}
 	}
 	return existing, duplicate, true
+}
+
+func matchesWorkerUploadAsset(asset FileAsset, input CreateAssetInput) bool {
+	// 旧版质检回执必须带有明确答卷。其它旧代理记录可能早于这些作用域字段。
+	submissionMatches := asset.SubmissionID == input.SubmissionID || (asset.SubmissionID == "" && input.OwnerType != normalizedWorkerOwner)
+	return asset.TenantID == input.TenantID && asset.OwnerType == input.OwnerType && asset.OwnerID == input.OwnerID &&
+		asset.ExamID == input.ExamID && asset.HashSHA256 == input.HashSHA256 && asset.SizeBytes == input.SizeBytes &&
+		asset.ContentType == input.ContentType && asset.Visibility == input.Visibility &&
+		(asset.SchoolID == "" || asset.SchoolID == input.SchoolID) && submissionMatches
 }
 
 func (h *Handler) writeUploadDuplicate(w http.ResponseWriter, r *http.Request, ownerType string, existing FileAsset) {
@@ -261,29 +313,39 @@ func (h *Handler) pendingUploadAsset(w http.ResponseWriter, r *http.Request, inp
 	return asset, true
 }
 
-func (h *Handler) writeAndVerifyUpload(w http.ResponseWriter, r *http.Request, input CreateAssetInput, file multipart.File, asset FileAsset, lifecycle LifecycleStore, hasLifecycle bool) bool {
-	if err := h.objects.Put(r.Context(), input.StorageBucket, input.StorageKey, file, input.SizeBytes, input.ContentType); err != nil {
-		if hasLifecycle && asset.Lifecycle == LifecyclePendingUpload {
-			_, _ = lifecycle.MarkUploadFailed(r.Context(), input.TenantID, asset.ID, asset.Revision, "object_put_failed")
+func (h *Handler) writeAndVerifyUpload(w http.ResponseWriter, r *http.Request, input CreateAssetInput, file multipart.File, asset FileAsset, lifecycle LifecycleStore, duplicate bool) bool {
+	var err error
+	if storage, ok := h.objects.(*MinIOObjectStorage); ok && lifecycle != nil && storage.trustedResponse && input.SizeBytes <= maxSinglePutBytes {
+		// 恢复沿用资产记录的内容类型，避免用不同文件名的重试修改原对象元数据。
+		input.ContentType = asset.ContentType
+		err = storage.putVerifiedUpload(r.Context(), input, file, duplicate)
+	} else if err = h.objects.Put(r.Context(), input.StorageBucket, input.StorageKey, file, input.SizeBytes, input.ContentType); err == nil {
+		if err = h.verifyStoredObject(r, input.StorageBucket, input.StorageKey, input.SizeBytes, input.HashSHA256); err != nil {
+			err = fmt.Errorf("%w: %w", errUploadVerification, err)
 		}
-		httpx.Error(w, r, http.StatusBadGateway, "object_storage_failed", "failed to write object storage")
-		return false
 	}
-	// 对象写入成功仍须回读验证大小和哈希，验证通过后才能把元数据标记为 active。
-	if err := h.verifyStoredObject(r, input.StorageBucket, input.StorageKey, input.SizeBytes, input.HashSHA256); err != nil {
-		if hasLifecycle && asset.Lifecycle == LifecyclePendingUpload {
-			_, _ = lifecycle.MarkUploadFailed(r.Context(), input.TenantID, asset.ID, asset.Revision, "object_verification_failed")
-		}
-		httpx.Error(w, r, http.StatusBadGateway, "object_verification_failed", "uploaded object could not be verified")
-		return false
+	if err == nil {
+		return true
 	}
-	return true
+	detail, code, message := "object_put_failed", "object_storage_failed", "failed to write object storage"
+	if errors.Is(err, errUploadVerification) {
+		detail, code, message = "object_verification_failed", "object_verification_failed", "uploaded object could not be verified"
+	}
+	// Worker 失败时保留待确认资产，新尝试按相同摘要续用该对象并重新核对租约。
+	if lifecycle != nil && asset.Lifecycle == LifecyclePendingUpload && !auth.IsServiceUser(mustUser(r)) {
+		_, _ = lifecycle.MarkUploadFailed(r.Context(), input.TenantID, asset.ID, asset.Revision, detail)
+	}
+	httpx.Error(w, r, http.StatusBadGateway, code, message)
+	return false
 }
 
 func (h *Handler) finishUpload(w http.ResponseWriter, r *http.Request, input CreateAssetInput, asset FileAsset, lifecycle LifecycleStore, hasLifecycle bool) {
 	var err error
 	if hasLifecycle {
-		if asset.Lifecycle == LifecycleMissingObject {
+		if task, worker := workerruntime.TaskCapabilityFromContext(r.Context()); worker {
+			// 存储写入期间可能发生接管。只有当前租约能发布代理产物。
+			asset, err = h.store.(workerProxyUploadResolver).ActivateWorkerProxyUpload(r.Context(), task, input, asset)
+		} else if asset.Lifecycle == LifecycleMissingObject {
 			asset, err = h.store.(MissingObjectRecovery).RecoverMissing(r.Context(), input.TenantID, asset.ID, asset.Revision)
 		} else {
 			asset, err = lifecycle.Activate(r.Context(), input.TenantID, asset.ID, asset.Revision)
@@ -331,7 +393,9 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
-	resource, err := h.downloads.ReadDownload(r.Context(), user, r.PathValue("id"))
+	_, hasTaskCapability := workerruntime.TaskCapabilityFromContext(r.Context())
+	workerDownload := r.Method == http.MethodGet && auth.IsServiceUser(user) && hasTaskCapability
+	resource, err := h.downloads.readDownload(r.Context(), user, r.PathValue("id"), workerDownload)
 	if err != nil {
 		WriteDownloadError(w, r, err)
 		return

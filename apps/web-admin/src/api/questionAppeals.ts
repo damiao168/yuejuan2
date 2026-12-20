@@ -47,6 +47,6 @@ export function resolveQuestionAppeal(id: string, body: ResolveQuestionAppealReq
   return questionAppealApi.resolveQuestionAppeal({ path: { id }, body });
 }
 
-export async function getQuestionAppealAnswerImage(id: string) {
-  return apiClient.requestBlob(`/api/v1/question-appeals/${encodeURIComponent(id)}/answer-image`);
+export async function getQuestionAppealAnswerImage(id: string, signal?: AbortSignal) {
+  return questionAppealApi.getQuestionAppealAnswerImage({ path: { id }, signal });
 }

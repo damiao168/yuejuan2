@@ -3,10 +3,12 @@ package captureupload
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/files"
 	"github.com/google/uuid"
 )
 
@@ -22,16 +24,26 @@ const sessionColumns = `
 id::text, tenant_id::text, exam_id::text, capture_batch_id::text,
 idempotency_key, original_name, content_type, expected_sha256, total_size,
 chunk_size, confirmed_offset, status, COALESCE(file_asset_id::text, ''),
-COALESCE(capture_file_id::text, ''), COALESCE(error_code, ''), created_at, completed_at, COALESCE(completion_token::text, ''), COALESCE(completion_lease_until, 'epoch'::timestamptz)`
+COALESCE(capture_file_id::text, ''), COALESCE(error_code, ''), created_at, completed_at, COALESCE(completion_token::text, ''), COALESCE(completion_lease_until, 'epoch'::timestamptz),
+(SELECT json_build_array(m.storage_bucket, m.storage_key, COALESCE(m.storage_upload_id, ''))
+ FROM capture_upload_multipart m
+ WHERE m.tenant_id=capture_upload_session.tenant_id AND m.capture_upload_session_id=capture_upload_session.id)`
 
 func (s *PostgresStore) Init(ctx context.Context, tenantID, _ string, input InitInput, chunkSize int64) (Session, bool, error) {
+	return s.init(ctx, tenantID, input, chunkSize, files.MultipartUploadRef{})
+}
+
+func (s *PostgresStore) init(ctx context.Context, tenantID string, input InitInput, chunkSize int64, target files.MultipartUploadRef) (Session, bool, error) {
+	if !isCanonicalUploadID(input.BatchID) || !isCanonicalUploadID(input.ExamID) {
+		return Session{}, false, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Session{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "capture_batch_id::text = $2 AND idempotency_key = $3", input.BatchID, input.IdempotencyKey)
+	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "capture_batch_id=$2::uuid AND idempotency_key = $3", input.BatchID, input.IdempotencyKey)
 	if err != nil {
 		return Session{}, false, err
 	}
@@ -86,6 +98,16 @@ RETURNING `+sessionColumns, uuid.NewString(), tenantID, input.ExamID, input.Batc
 		}
 		return Session{}, false, err
 	}
+	if target.Key != "" {
+		// 先提交会话与独占对象键。后续即使 MinIO 初始化回执丢失，也不能把其他会话的键拿来重试。
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO capture_upload_multipart (tenant_id, capture_upload_session_id, storage_bucket, storage_key)
+VALUES ($1::uuid, $2::uuid, $3, $4)
+`, tenantID, created.ID, target.Bucket, target.Key); err != nil {
+			return Session{}, false, err
+		}
+		created.Multipart = target
+	}
 	if err := tx.Commit(); err != nil {
 		return Session{}, false, err
 	}
@@ -95,31 +117,37 @@ RETURNING `+sessionColumns, uuid.NewString(), tenantID, input.ExamID, input.Batc
 func (s *PostgresStore) findByIdempotency(ctx context.Context, tenantID, batchID, idempotencyKey string) (Session, error) {
 	row := s.db.QueryRowContext(ctx, `
 SELECT `+sessionColumns+` FROM capture_upload_session
-WHERE tenant_id=$1 AND capture_batch_id::text=$2 AND idempotency_key=$3
+WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND idempotency_key=$3
 `, tenantID, batchID, idempotencyKey)
 	return scanSession(row)
 }
 
 func (s *PostgresStore) Get(ctx context.Context, tenantID, uploadID string) (Session, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM capture_upload_session WHERE tenant_id=$1 AND id::text=$2`, tenantID, uploadID)
+	if !isCanonicalUploadID(uploadID) {
+		return Session{}, ErrNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM capture_upload_session WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, uploadID)
 	return scanSession(row)
 }
 
 func (s *PostgresStore) AppendChunk(ctx context.Context, tenantID, uploadID string, input ChunkInput) (Session, error) {
+	if !isCanonicalUploadID(uploadID) {
+		return Session{}, ErrNotFound
+	}
 	// 锁住会话并把分块与确认偏移一起提交，避免客户端看到尚未持久化的进度。
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Session{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "id::text = $2", uploadID)
+	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "id=$2::uuid", uploadID)
 	if err != nil {
 		return Session{}, err
 	}
 	if !found {
 		return Session{}, ErrNotFound
 	}
-	if session.Status != "uploading" {
+	if session.Status != "uploading" || session.Multipart.Key != "" {
 		return Session{}, ErrConflict
 	}
 	if input.Offset < session.ConfirmedOffset {
@@ -127,7 +155,7 @@ func (s *PostgresStore) AppendChunk(ctx context.Context, tenantID, uploadID stri
 		var existingSize int
 		err := tx.QueryRowContext(ctx, `
 SELECT chunk_sha256, size_bytes FROM capture_upload_chunk
-WHERE tenant_id=$1 AND capture_upload_session_id::text=$2 AND offset_bytes=$3
+WHERE tenant_id=$1 AND capture_upload_session_id=$2::uuid AND offset_bytes=$3
 `, tenantID, uploadID, input.Offset).Scan(&existingHash, &existingSize)
 		if err == nil && existingHash == input.SHA256 && existingSize == len(input.Data) {
 			if err := tx.Commit(); err != nil {
@@ -155,7 +183,7 @@ VALUES ($1, $2::uuid, $3, $4, $5, $6)
 	row := tx.QueryRowContext(ctx, `
 UPDATE capture_upload_session
 SET confirmed_offset=confirmed_offset+$3, updated_at=now(), error_code=NULL
-WHERE tenant_id=$1 AND id::text=$2 AND confirmed_offset=$4 AND status='uploading'
+WHERE tenant_id=$1 AND id=$2::uuid AND confirmed_offset=$4 AND status='uploading'
 RETURNING `+sessionColumns, tenantID, uploadID, len(input.Data), input.Offset)
 	updated, err := scanSession(row)
 	if err != nil {
@@ -168,12 +196,15 @@ RETURNING `+sessionColumns, tenantID, uploadID, len(input.Data), input.Offset)
 }
 
 func (s *PostgresStore) BeginComplete(ctx context.Context, tenantID, uploadID string) (Session, bool, error) {
+	if !isCanonicalUploadID(uploadID) {
+		return Session{}, false, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Session{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "id::text = $2", uploadID)
+	session, found, err := getSessionForUpdate(ctx, tx, tenantID, "id=$2::uuid", uploadID)
 	if err != nil {
 		return Session{}, false, err
 	}
@@ -199,7 +230,7 @@ func (s *PostgresStore) BeginComplete(ctx context.Context, tenantID, uploadID st
 	}
 	row := tx.QueryRowContext(ctx, `
 UPDATE capture_upload_session SET status='finalizing', updated_at=now(), completion_token=$3::uuid, completion_lease_until=clock_timestamp()+($4 * interval '1 millisecond')
-WHERE tenant_id=$1 AND id::text=$2 AND status IN ('uploading','finalizing')
+WHERE tenant_id=$1 AND id=$2::uuid AND status IN ('uploading','finalizing')
 RETURNING `+sessionColumns, tenantID, uploadID, uuid.NewString(), completionLeaseDuration.Milliseconds())
 	updated, err := scanSession(row)
 	if err != nil {
@@ -222,6 +253,9 @@ type storedChunk struct {
 
 // ReadChunks 只用于持有完成租约的上传。分块在完成期间不再追加，清理使尚未读完的请求校验失败。
 func (s *PostgresStore) ReadChunks(ctx context.Context, tenantID, uploadID string, consume func([]byte) error) error {
+	if !isCanonicalUploadID(uploadID) {
+		return ErrNotFound
+	}
 	lastOffset, expectedOffset := int64(-1), int64(0)
 	for {
 		// 下一页按最后读到的偏移查询，不能按期望偏移跳过重叠分块。
@@ -279,6 +313,9 @@ LIMIT $4
 }
 
 func (s *PostgresStore) Complete(ctx context.Context, tenantID, uploadID, fileAssetID, captureFileID, completionToken string) (Session, error) {
+	if !isCanonicalUploadID(uploadID) {
+		return Session{}, ErrConflict
+	}
 	// 完成回执和分块清理同事务提交；失败回滚后仍可读取原分块重试。
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -289,7 +326,7 @@ func (s *PostgresStore) Complete(ctx context.Context, tenantID, uploadID, fileAs
 UPDATE capture_upload_session
 SET status='completed', file_asset_id=$3::uuid, capture_file_id=$4::uuid,
     error_code=NULL, completed_at=now(), updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND status='finalizing' AND completion_token=$5::uuid
+WHERE tenant_id=$1 AND id=$2::uuid AND status='finalizing' AND completion_token=$5::uuid
 RETURNING `+sessionColumns, tenantID, uploadID, fileAssetID, captureFileID, completionToken)
 	session, err := scanSession(row)
 	if errors.Is(err, ErrNotFound) {
@@ -298,7 +335,12 @@ RETURNING `+sessionColumns, tenantID, uploadID, fileAssetID, captureFileID, comp
 	if err != nil {
 		return Session{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM capture_upload_chunk WHERE tenant_id=$1 AND capture_upload_session_id::text=$2`, tenantID, uploadID); err != nil {
+	if session.Multipart.Key != "" {
+		err = retireNativeParts(ctx, tx, tenantID, uploadID)
+	} else {
+		_, err = tx.ExecContext(ctx, `DELETE FROM capture_upload_chunk WHERE tenant_id=$1 AND capture_upload_session_id=$2::uuid`, tenantID, uploadID)
+	}
+	if err != nil {
 		return Session{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -312,6 +354,9 @@ func (s *PostgresStore) Resume(ctx context.Context, tenantID, uploadID, errorCod
 }
 
 func (s *PostgresStore) Fail(ctx context.Context, tenantID, uploadID, errorCode, completionToken string) error {
+	if !isCanonicalUploadID(uploadID) {
+		return ErrConflict
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -319,7 +364,7 @@ func (s *PostgresStore) Fail(ctx context.Context, tenantID, uploadID, errorCode,
 	defer func() { _ = tx.Rollback() }()
 	result, err := tx.ExecContext(ctx, `
 UPDATE capture_upload_session SET status='failed', error_code=NULLIF($3, ''), updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND status='finalizing' AND completion_token=$4::uuid
+WHERE tenant_id=$1 AND id=$2::uuid AND status='finalizing' AND completion_token=$4::uuid
 `, tenantID, uploadID, errorCode, completionToken)
 	if err != nil {
 		return err
@@ -332,16 +377,19 @@ WHERE tenant_id=$1 AND id::text=$2 AND status='finalizing' AND completion_token=
 		return ErrConflict
 	}
 	// 工作站保留来源资源。保留服务端失败分块只会留下不可信副本，无法帮助续传。
-	if _, err := tx.ExecContext(ctx, `DELETE FROM capture_upload_chunk WHERE tenant_id=$1 AND capture_upload_session_id::text=$2`, tenantID, uploadID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM capture_upload_chunk WHERE tenant_id=$1 AND capture_upload_session_id=$2::uuid`, tenantID, uploadID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *PostgresStore) setFinalizingStatus(ctx context.Context, tenantID, uploadID, status, errorCode, completionToken string) error {
+	if !isCanonicalUploadID(uploadID) {
+		return ErrConflict
+	}
 	result, err := s.db.ExecContext(ctx, `
 UPDATE capture_upload_session SET status=$3, error_code=NULLIF($4, ''), updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND status='finalizing' AND completion_token=$5::uuid
+WHERE tenant_id=$1 AND id=$2::uuid AND status='finalizing' AND completion_token=$5::uuid
 `, tenantID, uploadID, status, errorCode, completionToken)
 	if err != nil {
 		return err
@@ -356,6 +404,12 @@ WHERE tenant_id=$1 AND id::text=$2 AND status='finalizing' AND completion_token=
 	return nil
 }
 
+// UUID 列直接比较才能使用会话和分块索引。入口只接受原文本查询能匹配的规范 ID。
+func isCanonicalUploadID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
+}
+
 func getSessionForUpdate(ctx context.Context, tx *sql.Tx, tenantID, predicate string, args ...any) (Session, bool, error) {
 	params := append([]any{tenantID}, args...)
 	row := tx.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM capture_upload_session WHERE tenant_id=$1 AND `+predicate+` FOR UPDATE`, params...)
@@ -368,16 +422,24 @@ func getSessionForUpdate(ctx context.Context, tx *sql.Tx, tenantID, predicate st
 
 func scanSession(scanner interface{ Scan(...any) error }) (Session, error) {
 	var session Session
+	var multipart []byte
 	if err := scanner.Scan(
 		&session.ID, &session.TenantID, &session.ExamID, &session.BatchID,
 		&session.IdempotencyKey, &session.OriginalName, &session.ContentType, &session.SHA256, &session.Size,
 		&session.ChunkSize, &session.ConfirmedOffset, &session.Status, &session.FileAssetID, &session.CaptureFileID,
-		&session.ErrorCode, &session.CreatedAt, &session.CompletedAt, &session.CompletionToken, &session.CompletionLeaseUntil,
+		&session.ErrorCode, &session.CreatedAt, &session.CompletedAt, &session.CompletionToken, &session.CompletionLeaseUntil, &multipart,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Session{}, ErrNotFound
 		}
 		return Session{}, err
+	}
+	if len(multipart) > 0 {
+		var ref [3]string
+		if err := json.Unmarshal(multipart, &ref); err != nil {
+			return Session{}, err
+		}
+		session.Multipart = files.MultipartUploadRef{Bucket: ref[0], Key: ref[1], ID: ref[2]}
 	}
 	return session, nil
 }

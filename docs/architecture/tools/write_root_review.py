@@ -10,7 +10,7 @@ ROOT = BASE.parents[1]
 COMPLETE = [
     'AGENTS.md', 'lab/AGENTS.md', 'docs/engineering/commenting-standard.md',
     'package.json', 'lab/package.json', 'services/api-gateway/go.mod',
-    'docs/architecture/overview.md', 'apps/teacher-portal/README.md',
+    'docs/architecture/overview.md',
     'services/api-gateway/internal/server/application_modules.go',
     'services/api-gateway/internal/server/infrastructure.go',
     'services/api-gateway/internal/server/router_guards.go',

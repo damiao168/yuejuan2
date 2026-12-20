@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresource"
 	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
@@ -325,6 +326,8 @@ func (h *Handler) StudentQuestionImage(w http.ResponseWriter, r *http.Request) {
 		segment.WriteImageError(w, r, err)
 		return
 	}
+	// 只给已校验本人归属的发布入口分级，共用的图片读取能力继续沿用调用方审计策略。
+	resource.AuditMode = binaryresource.AuditModeAccessLog
 	binaryresourcehttp.Serve(w, r, resource, h.audit)
 }
 
@@ -372,6 +375,8 @@ func (h *Handler) StudentPaperPageImage(w http.ResponseWriter, r *http.Request) 
 		segment.WriteImageError(w, r, err)
 		return
 	}
+	// 该分支读取学生本人页面，匿名高分卷在前一分支保留强审计。
+	resource.AuditMode = binaryresource.AuditModeAccessLog
 	binaryresourcehttp.Serve(w, r, resource, h.audit)
 }
 

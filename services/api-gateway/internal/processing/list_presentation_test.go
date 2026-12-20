@@ -30,8 +30,9 @@ func TestPostgresExceptionListIncludesScopedReadableSummary(t *testing.T) {
 }
 
 type exceptionPresentationConnector struct {
-	t   *testing.T
-	row []driver.Value
+	t       *testing.T
+	row     []driver.Value
+	summary *summaryCursorFailure
 }
 
 func (c exceptionPresentationConnector) Connect(context.Context) (driver.Conn, error) {
@@ -56,12 +57,24 @@ func (exceptionPresentationConn) Prepare(string) (driver.Stmt, error) {
 }
 func (exceptionPresentationConn) Close() error                             { return nil }
 func (exceptionPresentationConn) CheckNamedValue(*driver.NamedValue) error { return nil }
-func (exceptionPresentationConn) Begin() (driver.Tx, error) {
+func (c exceptionPresentationConn) Begin() (driver.Tx, error) {
+	if c.config.summary != nil {
+		return c.config.summary, nil
+	}
 	return nil, errors.New("unexpected mutation")
+}
+func (c exceptionPresentationConn) BeginTx(_ context.Context, options driver.TxOptions) (driver.Tx, error) {
+	if !options.ReadOnly || options.Isolation != driver.IsolationLevel(sql.LevelRepeatableRead) {
+		return nil, errors.New("unexpected transaction options")
+	}
+	return c.Begin()
 }
 func (c exceptionPresentationConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if len(args) < 2 || args[0].Value != "tenant" || args[1].Value != "exam" {
 		return nil, errors.New("wrong tenant or exam arguments")
+	}
+	if c.config.summary != nil {
+		return c.config.summary.query(query)
 	}
 	if strings.Contains(query, "MAX(projected_at)") {
 		return &exceptionPresentationRows{rows: [][]driver.Value{{c.config.row[12]}}}, nil
@@ -75,8 +88,9 @@ func (c exceptionPresentationConn) QueryContext(_ context.Context, query string,
 }
 
 type exceptionPresentationRows struct {
-	rows  [][]driver.Value
-	index int
+	rows      [][]driver.Value
+	index     int
+	cursorErr error
 }
 
 func (r *exceptionPresentationRows) Columns() []string {
@@ -89,9 +103,44 @@ func (r *exceptionPresentationRows) Columns() []string {
 func (*exceptionPresentationRows) Close() error { return nil }
 func (r *exceptionPresentationRows) Next(dest []driver.Value) error {
 	if r.index >= len(r.rows) {
+		if r.cursorErr != nil {
+			return r.cursorErr
+		}
 		return io.EOF
 	}
 	copy(dest, r.rows[r.index])
 	r.index++
 	return nil
 }
+
+func TestPostgresSummaryStopsAfterInterruptedStageCursor(t *testing.T) {
+	failure := errors.New("stage count cursor interrupted")
+	scenario := &summaryCursorFailure{err: failure}
+	database := sql.OpenDB(exceptionPresentationConnector{summary: scenario})
+	defer database.Close()
+	result, err := NewPostgresStore(database).Summary(t.Context(), "tenant", "exam")
+	if !errors.Is(err, failure) || len(result.ByStage) != 0 || scenario.queries != 2 || !scenario.rolledBack {
+		t.Fatalf("stage cursor failed without aborting the summary: result=%#v err=%v scenario=%#v", result, err, scenario)
+	}
+}
+
+type summaryCursorFailure struct {
+	err        error
+	queries    int
+	rolledBack bool
+}
+
+func (s *summaryCursorFailure) query(query string) (driver.Rows, error) {
+	s.queries++
+	if strings.Contains(query, "COUNT(*) FILTER") {
+		return &exceptionPresentationRows{rows: [][]driver.Value{{int64(2), int64(1), int64(0), int64(1), time.Unix(1, 0)}}}, nil
+	}
+	if strings.Contains(query, "GROUP BY current_stage") {
+		// 第一行可正常扫描，下一次 Next 才返回故障，刻意区分部分结果和空结果。
+		return &exceptionPresentationRows{rows: [][]driver.Value{{"READY", int64(1)}}, cursorErr: s.err}, nil
+	}
+	return nil, errors.New("unexpected additional summary query")
+}
+
+func (s *summaryCursorFailure) Rollback() error { s.rolledBack = true; return nil }
+func (*summaryCursorFailure) Commit() error     { return errors.New("incomplete summary committed") }

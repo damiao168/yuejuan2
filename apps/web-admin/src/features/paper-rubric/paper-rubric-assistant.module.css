@@ -1,0 +1,21 @@
+.assistant { display: grid; gap: 14px; margin: 16px 0; min-width: 0; }
+.assistant h3, .assistant p { margin: 0; }
+.assistant :global(.ant-segmented) { justify-self: start; max-width: 100%; }
+.ai { display: grid; gap: 12px; min-width: 0; }
+.ai > :global(.ant-btn) { justify-self: start; }
+.aiPoint { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px 16px; padding: 14px 0; border-bottom: 1px solid var(--border-color, #d9e3ef); }
+.aiPoint > strong, .aiPoint > details, .aiPoint > p { grid-column: 1 / -1; }
+.aiPoint label { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.aiPoint :global(.ant-input-number-group-wrapper) { max-width: 100%; }
+.aiPoint details { overflow-wrap: anywhere; }
+.segmentToolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.splitDialog, .splitDialog label { display: grid; gap: 12px; min-width: 0; }
+.splitPreview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.splitPreview section, .unitList section { padding: 12px; border: 1px solid #d9e3ef; border-radius: 6px; min-width: 0; overflow-wrap: anywhere; }
+.splitDialog :global(.ant-select) { width: 100%; }
+.unitList { display: grid; gap: 12px; }
+.boundarySuggestion > div { display: grid; justify-items: start; gap: 12px; padding: 12px 0; }
+.boundarySuggestion ol { padding-left: 22px; width: 100%; }
+.boundarySuggestion li { overflow-wrap: anywhere; }
+@media (max-width: 600px) { .splitPreview { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .aiPoint { grid-template-columns: minmax(0, 1fr); } }

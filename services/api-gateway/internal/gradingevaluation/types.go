@@ -216,7 +216,8 @@ type Store interface {
 	GetRun(context.Context, string, string) (Run, error)
 	ListRuns(context.Context, string, RunFilter) ([]Run, error)
 	AddObservation(context.Context, string, string, AddObservationInput) (Observation, error)
-	ListObservations(context.Context, string, string) ([]Observation, error)
+	// 回调按固定快照顺序执行，不得重新调用同一存储。读取失败时调用方必须丢弃已收到的部分结果。
+	VisitObservations(context.Context, string, string, func(Observation)) error
 	ReplaceComputed(context.Context, string, string, int, []SliceMetric, []ResponseDifficulty, time.Time) (Run, error)
 	ListSliceMetrics(context.Context, string, string) ([]SliceMetric, error)
 	ListResponseDifficulty(context.Context, string, string) ([]ResponseDifficulty, error)

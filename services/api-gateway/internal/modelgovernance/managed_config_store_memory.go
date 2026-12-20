@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 	"github.com/google/uuid"
 )
 
@@ -301,7 +302,8 @@ func applyManagedCapabilityProbe(item *ManagedAPIConfig, result ManagedAPIProbeR
 }
 
 func transientManagedProbeFailure(result ManagedAPIProbeResult) bool {
-	if result.ErrorCode == "provider_timeout" || result.ErrorCode == "provider_unavailable" || result.ErrorCode == "provider_rate_limited" {
+	switch result.ErrorCode {
+	case "provider_timeout", "provider_unavailable", "provider_rate_limited", modelprovider.CircuitOpenCode:
 		return true
 	}
 	return result.StatusCode == 408 || result.StatusCode == 425 || result.StatusCode == 429 || result.StatusCode >= 500 ||

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -42,8 +44,9 @@ type formalExportResult struct {
 	Data     *teacherScoreData
 }
 
-type publishedCSVExporter interface {
+type publishedScoreExporter interface {
 	ExportCurrentPublishedCSV(context.Context, auth.AccessScope, string, time.Time) (formalExportResult, error)
+	LoadCurrentPublishedWorkbookData(context.Context, auth.AccessScope, string) (formalExportResult, error)
 }
 
 // ExportCurrentPublished 只导出当前正式发布的不可变成绩。复评期间的可变题分、总分不会进入此文件。
@@ -70,13 +73,19 @@ func (h *Handler) ExportCurrentPublished(w http.ResponseWriter, r *http.Request)
 	if format == "" {
 		format = "csv"
 	}
-	exporter, ok := h.service.store.(publishedCSVExporter)
+	exporter, ok := h.service.store.(publishedScoreExporter)
 	if !ok || h.audit == nil {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "formal_export_unavailable", "正式成绩导出或审计暂不可用，请稍后重试。")
 		return
 	}
 	now := h.service.now().UTC()
-	result, err := exporter.ExportCurrentPublishedCSV(r.Context(), scope, r.PathValue("examId"), now)
+	var result formalExportResult
+	var err error
+	if format == "xlsx" {
+		result, err = exporter.LoadCurrentPublishedWorkbookData(r.Context(), scope, r.PathValue("examId"))
+	} else {
+		result, err = exporter.ExportCurrentPublishedCSV(r.Context(), scope, r.PathValue("examId"), now)
+	}
 	if errors.Is(err, errFormalExportIncomplete) {
 		httpx.Error(w, r, http.StatusConflict, "formal_export_incomplete", "本场考试尚有学科未正式发布，或缺少完整冻结名册，暂不能导出正式成绩。")
 		return
@@ -87,21 +96,16 @@ func (h *Handler) ExportCurrentPublished(w http.ResponseWriter, r *http.Request)
 	}
 	contentType, filename, templateVersion := "text/csv; charset=utf-8", "exam-"+r.PathValue("examId")+"-published-scores.csv", formalExportTemplate
 	if format == "xlsx" {
-		sheets, buildErr := teacherScoreSheets(result.Data)
-		if errors.Is(buildErr, errTeacherExportTooLarge) {
-			httpx.Error(w, r, http.StatusRequestEntityTooLarge, "teacher_export_too_large", "教师成绩表最多支持10000名学生、200个班级，请缩小考试范围。")
-			return
-		}
-		if buildErr != nil {
-			writeError(w, r, buildErr)
-			return
-		}
-		pins, _ := json.Marshal(result.Pins)
-		result.Content, err = buildScoreWorkbook(sheets, map[string]string{"发布版本": string(pins), "模板版本": teacherScoreTemplate, "导出时间": now.Format(time.RFC3339), "导出人": user.ID})
-		if err != nil {
+		var buffer bytes.Buffer
+		if err := writeTeacherWorkbook(&buffer, result, user.ID, now); err != nil {
+			if errors.Is(err, errTeacherExportTooLarge) {
+				httpx.Error(w, r, http.StatusRequestEntityTooLarge, "teacher_export_too_large", "教师成绩表最多支持10000名学生、200个班级，请缩小考试范围。")
+				return
+			}
 			writeError(w, r, err)
 			return
 		}
+		result.Content = buffer.Bytes()
 		contentType, templateVersion = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", teacherScoreTemplate
 		filename = result.Data.Name + "-教师成绩表.xlsx"
 	}
@@ -118,7 +122,7 @@ func (h *Handler) ExportCurrentPublished(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", contentType)
 	disposition := `attachment; filename="` + filename + `"`
 	if format == "xlsx" {
-		disposition = `attachment; filename="teacher-scores.xlsx"; filename*=UTF-8''` + url.PathEscape(filename)
+		disposition = teacherWorkbookDisposition(filename)
 	}
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -126,7 +130,34 @@ func (h *Handler) ExportCurrentPublished(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-EduGrade-Content-SHA256", digest)
 	w.Header().Set("X-EduGrade-Watermark", "EduGrade published sha256="+digest)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(result.Content)
+	if written, err := io.Copy(w, bytes.NewReader(result.Content)); err != nil {
+		// 正式导出已留存审计，响应头已发出。传输失败只记录，不能追加错误响应。
+		slog.WarnContext(r.Context(), "formal_score_export_response_write_failed", "request_id", logger.RequestID(r.Context()),
+			"exam_id", r.PathValue("examId"), "bytes_written", written, "error", err)
+	}
+}
+
+// TeacherWorkbookDisposition 保留浏览器兼容文件名，并对冻结的中文考试名编码。
+func (s FormalWorkbookSnapshot) TeacherWorkbookDisposition() string {
+	return teacherWorkbookDisposition(s.Name + "-教师成绩表.xlsx")
+}
+
+func teacherWorkbookDisposition(filename string) string {
+	return `attachment; filename="teacher-scores.xlsx"; filename*=UTF-8''` + url.PathEscape(filename)
+}
+
+func writeTeacherWorkbook(out io.Writer, result formalExportResult, actorID string, now time.Time) error {
+	sheets, err := teacherScoreSheets(result.Data)
+	if err != nil {
+		return err
+	}
+	pins, err := json.Marshal(result.Pins)
+	if err != nil {
+		return err
+	}
+	return writeScoreWorkbook(out, sheets, map[string]string{
+		"发布版本": string(pins), "模板版本": teacherScoreTemplate, "导出时间": now.UTC().Format(time.RFC3339), "导出人": actorID,
+	})
 }
 
 type formalExportSubject struct {
@@ -198,35 +229,15 @@ func formalStatsCells(stats map[string]*formalExportStats, key string, value int
 }
 
 // 同一学生跨科的冻结身份不一致时整份文件拒绝生成，不能靠当前学籍替换历史事实。
-// 未出现在某科发布条目中的应考生只显示“该发布版本无成绩”，不推断缺考，更不会补零。
-func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, now time.Time) (formalExportResult, error) {
+// 未出现在某科发布条目中的应考生不推断缺考，也不补零。两种格式共用这份校验后的数据。
+func prepareFormalExport(name, school string, subjects []formalExportSubject) (formalExportResult, error) {
 	if len(subjects) == 0 {
 		return formalExportResult{}, errFormalExportIncomplete
 	}
 	students := map[string]*formalExportStudent{}
-	labels, used := map[string]string{}, map[string]int{}
-	stats := map[string]*formalExportStats{}
-	totalPolicy := VisibilityPolicy{ShowExactRank: true, ShowCohortStatistics: true}
-	add := func(key string, value int64) {
-		if stats[key] == nil {
-			stats[key] = &formalExportStats{}
-		}
-		stats[key].Values = append(stats[key].Values, value)
-		stats[key].Sum += value
-	}
-	result := formalExportResult{Pins: []formalExportPin{}}
+	pins := make([]formalExportPin, 0, len(subjects))
 	for _, subject := range subjects {
-		used[formalLabel(subject.Subject)]++
-	}
-	for _, subject := range subjects {
-		label := formalLabel(subject.Subject)
-		if used[label] > 1 {
-			label += "（" + subject.ExamID + "）"
-		}
-		labels[subject.ExamID] = label
-		result.Pins = append(result.Pins, subject.formalExportPin)
-		totalPolicy.ShowExactRank = totalPolicy.ShowExactRank && subject.Policy.ShowExactRank
-		totalPolicy.ShowCohortStatistics = totalPolicy.ShowCohortStatistics && subject.Policy.ShowCohortStatistics
+		pins = append(pins, subject.formalExportPin)
 		for _, entry := range subject.Entries {
 			student := students[entry.StudentID]
 			if student == nil {
@@ -247,9 +258,6 @@ func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, 
 			}
 			student.Total += value
 			student.Maximum += maximum
-			for _, class := range []bool{true, false} {
-				add(formalGroup(entry, subject.ExamID, "", maximum, class), value)
-			}
 		}
 	}
 	ordered := make([]*formalExportStudent, 0, len(students))
@@ -262,15 +270,7 @@ func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, 
 		}
 		sort.Strings(combo)
 		student.Combo = strings.Join(combo, ",")
-		if student.Complete {
-			for _, class := range []bool{true, false} {
-				add(formalGroup(student.formalExportEntry, "total", student.Combo, student.Maximum, class), student.Total)
-			}
-		}
 		ordered = append(ordered, student)
-	}
-	for _, group := range stats {
-		sort.Slice(group.Values, func(i, j int) bool { return group.Values[i] > group.Values[j] })
 	}
 	sort.Slice(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
@@ -285,6 +285,57 @@ func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, 
 		}
 		return a.StudentID < b.StudentID
 	})
+	return formalExportResult{
+		Pins: pins, RowCount: len(ordered),
+		Data: &teacherScoreData{Name: name, School: school, Subjects: subjects, Students: ordered},
+	}, nil
+}
+
+func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, now time.Time) (formalExportResult, error) {
+	result, err := prepareFormalExport(name, school, subjects)
+	if err != nil {
+		return formalExportResult{}, err
+	}
+	// 教师工作簿不包含排名。只有 CSV 导出才建立排名与公开统计所需的分组。
+	labels, used := map[string]string{}, map[string]int{}
+	stats := map[string]*formalExportStats{}
+	totalPolicy := VisibilityPolicy{ShowExactRank: true, ShowCohortStatistics: true}
+	add := func(key string, value int64) {
+		if stats[key] == nil {
+			stats[key] = &formalExportStats{}
+		}
+		stats[key].Values = append(stats[key].Values, value)
+		stats[key].Sum += value
+	}
+	for _, subject := range subjects {
+		used[formalLabel(subject.Subject)]++
+	}
+	for _, subject := range subjects {
+		label := formalLabel(subject.Subject)
+		if used[label] > 1 {
+			label += "（" + subject.ExamID + "）"
+		}
+		labels[subject.ExamID] = label
+		totalPolicy.ShowExactRank = totalPolicy.ShowExactRank && subject.Policy.ShowExactRank
+		totalPolicy.ShowCohortStatistics = totalPolicy.ShowCohortStatistics && subject.Policy.ShowCohortStatistics
+		for _, entry := range subject.Entries {
+			if value, maximum, ok := formalNumeric(entry); ok {
+				for _, class := range []bool{true, false} {
+					add(formalGroup(entry, subject.ExamID, "", maximum, class), value)
+				}
+			}
+		}
+	}
+	for _, student := range result.Data.Students {
+		if student.Complete {
+			for _, class := range []bool{true, false} {
+				add(formalGroup(student.formalExportEntry, "total", student.Combo, student.Maximum, class), student.Total)
+			}
+		}
+	}
+	for _, group := range stats {
+		sort.Slice(group.Values, func(i, j int) bool { return group.Values[i] > group.Values[j] })
+	}
 	var buffer bytes.Buffer
 	buffer.WriteString("\ufeff")
 	writer := csv.NewWriter(&buffer)
@@ -299,7 +350,7 @@ func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, 
 	if err := writer.Write(csvsafe.Row(header)); err != nil {
 		return formalExportResult{}, err
 	}
-	for _, student := range ordered {
+	for _, student := range result.Data.Students {
 		combo := []string{}
 		for _, subject := range subjects {
 			if _, selected := student.Subjects[subject.ExamID]; selected {
@@ -338,7 +389,5 @@ func buildFormalCSV(name, school, actor string, subjects []formalExportSubject, 
 		return formalExportResult{}, err
 	}
 	result.Content = buffer.Bytes()
-	result.RowCount = len(ordered)
-	result.Data = &teacherScoreData{Name: name, School: school, Subjects: subjects, Students: ordered}
 	return result, nil
 }

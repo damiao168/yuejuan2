@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { QualityCheckResult } from "../../api/scores";
 import {
   basePublicationLabel, portalPublicationLabel, qualityCheckStatus,
   rosterReconciliationStatus, rosterStatusTone, scoreWorkspacePresentation, scoreExamOptionLabel, summaryStatus, type ScorePublicationState
@@ -63,7 +64,7 @@ describe("score publication presentation", () => {
 
   it("does not invent a quality result and counts blocking issue records rather than affected papers", () => {
     expect(qualityCheckStatus(null)).toBeNull();
-    const quality = {
+    const quality: QualityCheckResult = {
       stage: "publish", can_publish: false,
       quality: { passed: false, issues: [
         { code: "blocked", message: "blocked", blocking: true, count: 20 },

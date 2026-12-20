@@ -75,7 +75,7 @@ func TestPlatformWorkerClaimsAndHeartbeatsSchoolTask(t *testing.T) {
 	}
 	platformWorker := auth.User{
 		ID: auth.PlatformTenantID, TenantID: auth.PlatformTenantID,
-		Roles: []string{"page_processing_worker"}, Permissions: []string{"ocr:manage"},
+		Roles: []string{auth.RoleOCRWorker}, Permissions: []string{auth.PermissionWorkerExecute},
 	}
 	claim := httptest.NewRequest(http.MethodPost, "/api/v1/internal/worker/tasks/claim", bytes.NewBufferString(
 		`{"queue_name":"ocr","worker_service":"ocr-worker","worker_instance_id":"platform-ocr-1","limit":1,"lease_seconds":300}`,
@@ -137,11 +137,11 @@ func TestPlatformPageWorkerCannotClaimSubjectiveGradingTask(t *testing.T) {
 
 func TestMathUnderstandingWorkerIdentityAndLeaseBoundaries(t *testing.T) {
 	for _, tc := range []mathWorkerIdentityCase{
-		{name: "OCR identity", roles: []string{"page_processing_worker"}, service: "ocr-worker", allowed: true},
-		{name: "wrong service", roles: []string{"page_processing_worker"}, service: "page-processing"},
+		{name: "OCR identity", roles: []string{auth.RoleOCRWorker}, service: "ocr-worker", allowed: true},
+		{name: "wrong service", roles: []string{auth.RoleOCRWorker}, service: "page-processing"},
 		{name: "unrecognized worker role", roles: []string{"other_worker"}, service: "ocr-worker"},
 		{name: "subjective worker", roles: []string{"subjective_grading_worker"}, service: "ocr-worker"},
-		{name: "subjective role still restricts mixed roles", roles: []string{"page_processing_worker", "subjective_grading_worker"}, service: "ocr-worker"},
+		{name: "mixed worker roles", roles: []string{auth.RoleOCRWorker, auth.RoleSubjectiveGradingWorker}, service: "ocr-worker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("claim", func(t *testing.T) { assertMathWorkerClaimIdentity(t, tc) })
@@ -164,8 +164,16 @@ func TestHandlerRejectsSensitivePayload(t *testing.T) {
 func TestHandlerRequiresSourceAdapterForManagedCompletion(t *testing.T) {
 	for _, source := range []managedWorkerSourceCase{
 		{name: "ocr", taskType: "ocr", queueName: "ocr", sourceType: "ocr_task"},
+		{name: "paper-import-ocr", taskType: "ocr", queueName: "ocr", sourceType: "paper_import_job"},
+		{name: "paper-import-formula", taskType: "paper_formula", queueName: "paper-formula", sourceType: "paper_import_job"},
+		{name: "paper-import-decode", taskType: "layout", queueName: "page-processing", sourceType: "paper_import_job"},
+		{name: "page-template-match", taskType: "page_template_match", queueName: "page-processing", sourceType: "page_template_match_run"},
+		// 专用配准任务由领域 SQL 创建。用通用任务类型单独验证来源拦截。
+		{name: "page-registration", taskType: "preprocess", queueName: "page-processing", sourceType: "page_registration_run"},
+		{name: "page-registration-correction", taskType: "preprocess", queueName: "page-processing", sourceType: "page_registration_correction"},
 		{name: "omr", taskType: "omr_extract", queueName: "page-processing", sourceType: "omr_run"},
 		{name: "subjective", taskType: "ai_grade", queueName: "subjective-grading", sourceType: "subjective_grading_run"},
+		{name: "math-recognition", taskType: "evidence_verify", queueName: "math-understanding", sourceType: "answer_segment", allowGenericFailure: true},
 		{name: "math-verification", taskType: "evidence_verify", queueName: "math-verification", sourceType: "math_understanding_artifact"},
 	} {
 		t.Run(source.name, func(t *testing.T) {
@@ -181,10 +189,11 @@ func requestWithUser(method string, path string, body string) *http.Request {
 }
 
 type managedWorkerSourceCase struct {
-	name       string
-	taskType   string
-	queueName  string
-	sourceType string
+	name                string
+	taskType            string
+	queueName           string
+	sourceType          string
+	allowGenericFailure bool
 }
 
 func assertManagedWorkerRequiresSourceCompletion(t *testing.T, source managedWorkerSourceCase) {
@@ -212,7 +221,25 @@ func assertManagedWorkerRequiresSourceCompletion(t *testing.T, source managedWor
 		t.Fatalf("source task generic complete expected 409, got %d %s", rec.Code, rec.Body.String())
 	}
 	stored, err := store.Get(t.Context(), runtimeTenantID, task.ID)
-	if err != nil || stored.Status != workerruntime.StatusLeased {
+	if err != nil || stored.Status != workerruntime.StatusLeased || stored.Revision != claimed[0].Revision {
 		t.Fatalf("generic completion must leave managed task leased: %v %#v", err, stored)
+	}
+	req = requestWithUser(http.MethodPost, "/api/v1/internal/worker/tasks/"+task.ID+"/fail", `{"lease_token":"`+claimed[0].LeaseToken+`","retryable":true,"error_code":"synthetic","duration_ms":1}`)
+	req.SetPathValue("taskId", task.ID)
+	rec = httptest.NewRecorder()
+	handler.Fail(rec, req)
+	stored, err = store.Get(t.Context(), runtimeTenantID, task.ID)
+	// 数学识别失败没有已激活的领域事实需要回滚，仍使用统一失败入口安排重试。
+	if source.allowGenericFailure {
+		if rec.Code != http.StatusOK || err != nil || stored.Status != workerruntime.StatusQueued {
+			t.Fatalf("generic failure must requeue math recognition: %d %s, task=%#v err=%v", rec.Code, rec.Body.String(), stored, err)
+		}
+		return
+	}
+	if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte("worker_source_activation_required")) {
+		t.Fatalf("source task generic failure expected 409, got %d %s", rec.Code, rec.Body.String())
+	}
+	if err != nil || stored.Status != workerruntime.StatusLeased || stored.Revision != claimed[0].Revision {
+		t.Fatalf("generic failure must leave managed task leased: %v %#v", err, stored)
 	}
 }

@@ -266,6 +266,7 @@ func guardAutomaticRuleGradeTx(ctx context.Context, tx *sql.Tx, tenantID, segmen
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	claimed := false
 	for rows.Next() {
 		var id string
@@ -296,7 +297,7 @@ func (s *PostgresStore) ConfirmRuleGrade(ctx context.Context, tenantID, segmentI
 	if grade.AnswerSegmentID != segmentID || grade.NeedsHumanReview || !grade.AutoPass || math.IsNaN(grade.SuggestedScore) || math.IsInf(grade.SuggestedScore, 0) || math.IsNaN(grade.MaxScore) || math.IsInf(grade.MaxScore, 0) || grade.SuggestedScore < 0 || grade.SuggestedScore > grade.MaxScore {
 		return QuestionGrade{}, ErrInvalidInput
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.scoringRunDB().BeginTx(ctx, nil)
 	if err != nil {
 		return QuestionGrade{}, err
 	}

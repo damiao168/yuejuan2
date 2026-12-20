@@ -12,97 +12,37 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	submissionpkg "edugrade-enterprise/services/api-gateway/internal/submission"
 )
 
 type Handler struct {
 	store       Store
-	papers      paper.QuestionRepository
 	submissions submissionpkg.Store
 	audit       auth.Store
 	images      *ImageService
 }
 
-func NewHandler(store Store, papers paper.QuestionRepository, submissions submissionpkg.Store, audit auth.Store, fileStore files.Store, objects files.ObjectStorage) *Handler {
-	return &Handler{store: store, papers: papers, submissions: submissions, audit: audit,
+func NewHandler(store Store, submissions submissionpkg.Store, audit auth.Store, fileStore files.Store, objects files.ObjectStorage) *Handler {
+	return &Handler{store: store, submissions: submissions, audit: audit,
 		images: NewImageService(store, submissions, fileStore, objects)}
 }
 
-func (h *Handler) Generate(w http.ResponseWriter, r *http.Request) {
-	// 旧接口只负责把已配置的答题区域转换为片段；提交物必须先进入 ready_for_ocr，避免对未完成质检的页面生成坐标。
-	w.Header().Set("Deprecation", "true")
-	w.Header().Set("Sunset", "Thu, 01 Oct 2026 00:00:00 GMT")
-	w.Header().Set("Warning", `299 EduGrade "Legacy direct segmentation is deprecated; use the capture batch registration pipeline"`)
+// LegacyGenerateGone 仅为已授权答卷提供当前考试的采集入口，不再创建题块或写入生成审计。
+func (h *Handler) LegacyGenerateGone(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
-	submissionID := r.PathValue("id")
-	sub, err := h.submissions.Get(r.Context(), user.TenantID, submissionID)
+	sub, err := h.submissions.Get(r.Context(), user.TenantID, r.PathValue("id"))
 	if err != nil {
-		writeStoreError(w, r, ErrNotFound)
-		return
-	}
-	w.Header().Set("Link", fmt.Sprintf("</api/v1/exams/%s/capture-batches>; rel=\"successor-version\"", sub.ExamID))
-	if sub.Status != "ready_for_ocr" {
-		writeStoreError(w, r, ErrNotReady)
-		return
-	}
-	questions, err := h.papers.ListQuestions(r.Context(), user.TenantID, sub.ExamID)
-	if err != nil {
-		httpx.Error(w, r, http.StatusInternalServerError, "segment_question_load_failed", "failed to load questions")
-		return
-	}
-	pages, err := h.submissions.ListPages(r.Context(), user.TenantID, submissionID)
-	if err != nil {
-		httpx.Error(w, r, http.StatusInternalServerError, "segment_page_load_failed", "failed to load submission pages")
-		return
-	}
-	pageByNo := map[int]string{}
-	for _, page := range pages {
-		pageByNo[page.PageNo] = page.ID
-	}
-
-	issues := []Issue{}
-	inputs := []CreateSegmentInput{}
-	if len(questions) == 0 {
-		issues = append(issues, Issue{Code: "no_questions", Message: "exam has no configured questions"})
-	}
-	for _, question := range questions {
-		if question.AnswerArea == nil {
-			issues = append(issues, Issue{Code: "answer_area_missing", Message: "question " + question.QuestionNo + " is missing answer_area"})
-			continue
-		}
-		pageNo, bbox, err := ParseAnswerArea(question.AnswerArea)
-		if err != nil {
-			issues = append(issues, Issue{Code: "answer_area_invalid", Message: "question " + question.QuestionNo + ": " + err.Error()})
-			continue
-		}
-		pageID, ok := pageByNo[pageNo]
-		if !ok {
-			issues = append(issues, Issue{Code: "submission_page_missing", Message: fmt.Sprintf("question %s expects page %d, but submission page is missing", question.QuestionNo, pageNo)})
-			continue
-		}
-		inputs = append(inputs, CreateSegmentInput{
-			TenantID:         user.TenantID,
-			SubmissionID:     submissionID,
-			SubmissionPageID: pageID,
-			QuestionID:       question.ID,
-			QuestionNo:       question.QuestionNo,
-			BBox:             bbox,
-			Source:           "configured_answer_area",
-			Status:           "generated",
-		})
-	}
-	// 即使部分题目配置有误，也返回可生成的片段和逐题问题，便于维护人员修正配置后重试。
-	segments := []Segment{}
-	if len(inputs) > 0 {
-		segments, err = h.store.CreateSegments(r.Context(), inputs)
-		if err != nil {
-			writeStoreError(w, r, err)
+		if errors.Is(err, submissionpkg.ErrNotFound) {
+			writeStoreError(w, r, ErrNotFound)
 			return
 		}
+		writeStoreError(w, r, err)
+		return
 	}
-	h.auditAction(r, "segment.generated", "submission", submissionID, "generate answer segments from configured answer areas")
-	httpx.JSON(w, http.StatusOK, map[string]any{"result": GenerateResult{Valid: len(issues) == 0, Issues: issues, Segments: segments}})
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Deprecation", "true")
+	w.Header().Set("Link", fmt.Sprintf(`</api/v1/exams/%s/capture-batches>; rel="successor-version"`, sub.ExamID))
+	httpx.Error(w, r, http.StatusGone, "legacy_segment_generation_retired", "旧切题入口已下线，请使用考试的采集批次配准流程")
 }
 
 func (h *Handler) ListBySubmission(w http.ResponseWriter, r *http.Request) {
@@ -186,8 +126,6 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, "answer_segment_not_found", "answer segment not found")
-	case errors.Is(err, ErrNotReady):
-		httpx.Error(w, r, http.StatusConflict, "submission_not_ready_for_segmentation", "submission must be ready_for_ocr before segmentation")
 	case errors.Is(err, ErrInvalidInput):
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_answer_segment", "answer segment input is invalid")
 	case errors.Is(err, ErrEvidenceUnavailable):

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createAdapter, LocalModelAdapter, OpenAICompatibleGradingAdapter } from "../src/adapters/index.js";
+import { createAdapter, OpenAICompatibleGradingAdapter } from "../src/adapters/index.js";
 import { validateGradingOutput } from "../src/schemas/gradingSchema.js";
 import { baseInput } from "./helpers.js";
 
@@ -22,10 +22,6 @@ test("openai-compatible adapter fails clearly without env", () => {
   assert.throws(() => new OpenAICompatibleGradingAdapter({}), /GRADING_OPENAI_API_KEY/);
 });
 
-test("local adapter exposes the verified llama.cpp model identity", () => {
-  const adapter = new LocalModelAdapter({ fetchImpl: async () => { throw new Error("not called"); } });
-  assert.equal(adapter.get_model_info().adapter, "local_llama_cpp");
-  assert.equal(adapter.get_model_info().mock, false);
-  assert.equal(adapter.supports_structured_output(), true);
-  assert.equal(adapter.supports_vision(), false);
+test("adapter factory rejects the retired local runtime", () => {
+  assert.throws(() => createAdapter("local"), /Unsupported grading adapter: local/);
 });

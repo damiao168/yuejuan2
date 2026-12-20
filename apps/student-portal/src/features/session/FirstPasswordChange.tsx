@@ -1,3 +1,4 @@
+import { newPasswordProblem } from "@edugrade/auth-client";
 import { useRef, useState, type SubmitEvent } from "react";
 import { friendlyError } from "../../errors";
 
@@ -16,7 +17,7 @@ export function FirstPasswordChange({ onChangePassword, onLogout }: Readonly<{
     event.preventDefault();
     if (pending.current) return;
     if (!current || !password || !confirmation) { setError("请填写当前初始密码、新密码和确认密码。"); return; }
-    if (Array.from(password).length < 8 || !password.trim() || new TextEncoder().encode(password).byteLength > 1024) { setError("新密码至少8个字符，且不能超过1024字节或全部为空格。"); return; }
+    if (newPasswordProblem(password)) { setError("新密码至少8个字符，且不能超过1024字节或全部为空格。"); return; }
     if (password === current) { setError("新密码不能与初始密码相同。"); return; }
     if (password !== confirmation) { setError("两次输入的密码不一致。"); return; }
     pending.current = true; setBusy(true); setError("");

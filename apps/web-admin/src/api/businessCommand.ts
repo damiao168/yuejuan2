@@ -1,6 +1,7 @@
+import { EduGradeApi, type BusinessCommandReceipt } from "@edugrade/sdk";
 import { apiClient, ApiClientError } from "./client";
-import type { BusinessCommandReceipt } from "@edugrade/sdk";
 
+const commandApi = new EduGradeApi(apiClient);
 export type BusinessCommandSession = Readonly<{ scope: string; generation: number }>;
 let session: BusinessCommandSession = { scope: "", generation: 0 };
 
@@ -11,6 +12,15 @@ export function setBusinessCommandScope(tenant: string, actor: string) {
 }
 
 export function getBusinessCommandSession(): BusinessCommandSession { return session; }
+
+function persistedCommandKey(expected: BusinessCommandSession, operation: string, target: string): string {
+  return `business-command:${expected.scope}:${operation}:${target}`;
+}
+
+export function hasPersistedBusinessCommand(operation: string, target: string, expected: BusinessCommandSession): boolean {
+  assertBusinessCommandSession(expected);
+  return localStorage.getItem(persistedCommandKey(expected, operation, target)) !== null;
+}
 
 export function isBusinessCommandSessionCurrent(expected: BusinessCommandSession): boolean {
   return Boolean(expected.scope) && expected.scope === session.scope && expected.generation === session.generation;
@@ -36,12 +46,25 @@ export function captureBusinessCommandSession(tenant?: string, actor?: string): 
   return expected;
 }
 
-const active = new Map<string, { session: BusinessCommandSession; promise: Promise<unknown> }>();
-
 // 浏览器只持久化不透明的命令 ID，
 // 不可变载荷保存在服务端的幂等预留记录中。
 export type PersistedBusinessCommand = { id: string };
+export type BusinessCommandAttempt = { commandId?: string };
 type RecoveryFallback = { payload: unknown };
+const active = new Map<string, {
+  session: BusinessCommandSession;
+  promise: Promise<unknown>;
+  commandId?: string;
+  attempts: Set<BusinessCommandAttempt>;
+}>();
+
+function matchesPersistedBusinessCommand(raw: string | null, commandId: string): boolean {
+  try {
+    return raw !== null && (JSON.parse(raw) as Partial<PersistedBusinessCommand> | null)?.id === commandId;
+  } catch {
+    return false;
+  }
+}
 
 export function loadPersistedBusinessCommand(storage: Storage, key: string, raw: string): { command: PersistedBusinessCommand; fallback?: RecoveryFallback } {
   let parsed: { id?: unknown; payload?: unknown };
@@ -75,14 +98,27 @@ export function businessCommandRecoveryError(receipt: BusinessCommandReceipt) {
   return new ApiClientError(receipt.http_status ?? 400, receipt.error_code ?? "command_rejected", "原操作已被明确拒绝，请修改后重新提交");
 }
 
+function readBusinessCommandReceipt(operation: string, commandId: string): Promise<BusinessCommandReceipt> {
+  const domain = operation.split(".")[0];
+  const path = { commandId };
+  switch (domain) {
+    case "review": return commandApi.recoverReviewCommand({ path });
+    case "score": return commandApi.recoverScoreCommand({ path });
+    case "report": return commandApi.recoverReportCommand({ path });
+    default:
+      // 旧记录可能来自其他版本。没有对应的回执契约时保留命令 ID，不能猜测请求地址或重新提交。
+      throw new Error("无法识别原操作类型，已保留待确认记录，请联系管理员核对");
+  }
+}
+
 // 全局入口先只读回执供用户核对。查看不能顺带重新发送冻结载荷。
 export async function inspectPersistedBusinessCommand(operation: string, target: string, expectedSession: BusinessCommandSession) {
   assertBusinessCommandSession(expectedSession);
-  const key = `business-command:${expectedSession.scope}:${operation}:${target}`;
+  const key = persistedCommandKey(expectedSession, operation, target);
   const raw = localStorage.getItem(key);
   if (!raw) throw new Error("待确认操作记录已不存在");
   const { command } = loadPersistedBusinessCommand(localStorage, key, raw);
-  const receipt = await apiClient.request<BusinessCommandReceipt>(`/api/v1/${operation.split(".")[0]}-commands/${encodeURIComponent(command.id)}`);
+  const receipt = await readBusinessCommandReceipt(operation, command.id);
   assertBusinessCommandSession(expectedSession);
   if (receipt.command_id !== command.id || (receipt.operation && receipt.operation !== operation) || (receipt.target_id && receipt.target_id !== target)) throw new Error("操作恢复结果不匹配");
   return receipt;
@@ -101,8 +137,7 @@ export async function recoverBusinessCommand<T>(
   expectedSession: BusinessCommandSession = captureBusinessCommandSession(),
 ): Promise<T> {
   assertBusinessCommandSession(expectedSession);
-  const domain = operation.split(".")[0];
-  const receipt = await apiClient.request<BusinessCommandReceipt>(`/api/v1/${domain}-commands/${encodeURIComponent(command.id)}`);
+  const receipt = await readBusinessCommandReceipt(operation, command.id);
   assertBusinessCommandSession(expectedSession);
   if (receipt.command_id !== command.id) throw new Error("操作恢复结果不匹配");
   if (receipt.status === "succeeded") return recover(receipt.result);
@@ -127,10 +162,9 @@ export async function recoverBusinessCommand<T>(
   throw businessCommandRecoveryError(receipt);
 }
 
-// 请求结果明确前，以持久化请求为准。编辑后的界面草稿
-// 不能替换可能已经提交成功的请求。
-export function executeBusinessCommand<T>(operation: string, target: string, payload: unknown, send: (id: string, original: unknown) => Promise<T>, recover: (result: unknown) => T): Promise<T> {
-  return runBusinessCommand(operation, target, payload, send, recover, false);
+/** 请求结果明确前以原请求为准。传入 attempt 的调用方在重试时沿用先前命令 ID，即使其他入口已清理本地记录。 */
+export function executeBusinessCommand<T>(operation: string, target: string, payload: unknown, send: (id: string, original: unknown) => Promise<T>, recover: (result: unknown) => T, attempt?: BusinessCommandAttempt): Promise<T> {
+  return runBusinessCommand(operation, target, payload, send, recover, false, getBusinessCommandSession(), attempt);
 }
 
 // 全局恢复入口与原业务页面共用进行中的 Promise，避免同一个命令同时触发两次续发。
@@ -138,28 +172,66 @@ export function resumePersistedBusinessCommand<T>(operation: string, target: str
   return runBusinessCommand(operation, target, undefined, send, recover, true, expectedSession);
 }
 
-function runBusinessCommand<T>(operation: string, target: string, payload: unknown, send: (id: string, original: unknown) => Promise<T>, recover: (result: unknown) => T, requirePersisted: boolean, expectedSession = getBusinessCommandSession()): Promise<T> {
+function runBusinessCommand<T>(operation: string, target: string, payload: unknown, send: (id: string, original: unknown) => Promise<T>, recover: (result: unknown) => T, requirePersisted: boolean, expectedSession: BusinessCommandSession, attempt?: BusinessCommandAttempt): Promise<T> {
   try { assertBusinessCommandSession(expectedSession); } catch (error) { return Promise.reject(error); }
-  const key = `business-command:${expectedSession.scope}:${operation}:${target}`;
-  const existing = active.get(key);
-  if (existing?.session.generation === expectedSession.generation) return existing.promise as Promise<T>;
+  const key = persistedCommandKey(expectedSession, operation, target);
+  const boundId = attempt?.commandId;
+  const shared = active.get(key);
+  let existing = shared?.session.generation === expectedSession.generation ? shared : undefined;
+
+  let activeKey = key;
+  let boundRecord: string | null = null;
+  if (boundId !== undefined && existing?.commandId !== boundId) {
+    const boundKey = JSON.stringify([key, boundId]);
+    const recovering = active.get(boundKey);
+    if (recovering?.session.generation === expectedSession.generation) {
+      existing = recovering;
+    } else {
+      let current: string | null;
+      try { current = localStorage.getItem(key); } catch (error) { return Promise.reject(error); }
+      if (matchesPersistedBusinessCommand(current, boundId)) boundRecord = current;
+      // 其他入口可能已经清除或替换了本地记录。原命令仍可查询回执，不能占用新命令的等待槽。
+      if (boundRecord === null || existing) activeKey = boundKey;
+      existing = undefined;
+    }
+  }
+  if (existing) {
+    if (attempt) {
+      attempt.commandId = existing.commandId;
+      existing.attempts.add(attempt);
+    }
+    return existing.promise as Promise<T>;
+  }
+
+  let commandId: string | undefined;
+  const attempts = new Set<BusinessCommandAttempt>(attempt ? [attempt] : []);
   const work = (async () => {
-    const raw = localStorage.getItem(key);
+    const raw = boundId === undefined ? localStorage.getItem(key) : boundRecord;
     if (!raw && requirePersisted) throw new Error("待确认操作记录已不存在");
     const loaded = raw ? loadPersistedBusinessCommand(localStorage, key, raw) : undefined;
-    const command = loaded?.command ?? { id: crypto.randomUUID() };
-    const initialPayload = raw ? undefined : { payload: structuredClone(payload) };
-    if (!raw) localStorage.setItem(key, JSON.stringify(command));
+    const command = loaded?.command ?? { id: boundId ?? crypto.randomUUID() };
+    const recovering = Boolean(raw) || boundId !== undefined;
+    const initialPayload = recovering ? undefined : { payload: structuredClone(payload) };
+    if (!recovering) localStorage.setItem(key, JSON.stringify(command));
+    commandId = command.id;
+    if (attempt) attempt.commandId = command.id;
     const removeOriginalRecord = () => {
       assertBusinessCommandSession(expectedSession);
       // 同一持久化键可能已经被另一页或后来的操作替换，只能清除本次命令 ID。
       const current = localStorage.getItem(key);
-      if (current && (JSON.parse(current) as PersistedBusinessCommand).id === command.id) localStorage.removeItem(key);
+      if (matchesPersistedBusinessCommand(current, command.id)) localStorage.removeItem(key);
+    };
+    const releaseRejectedCommand = () => {
+      removeOriginalRecord();
+      // 服务端明确拒绝后才允许调用方在下一次提交时分配新 ID。
+      for (const current of attempts) {
+        if (current.commandId === command.id) delete current.commandId;
+      }
     };
     try {
       let result: T;
-      if (raw) {
-        result = await recoverBusinessCommand(operation, command, send, recover, removeOriginalRecord, loaded?.fallback, expectedSession);
+      if (recovering) {
+        result = await recoverBusinessCommand(operation, command, send, recover, releaseRejectedCommand, loaded?.fallback, expectedSession);
       } else {
         assertBusinessCommandSession(expectedSession);
         result = await send(command.id, initialPayload!.payload);
@@ -177,12 +249,12 @@ function runBusinessCommand<T>(operation: string, target: string, payload: unkno
         error.status === 400
         || error.code === "recent_auth_required"
         || ["review_revision_conflict", "review_task_revision_conflict", "arbitration_revision_conflict"].includes(error.code)
-      )) removeOriginalRecord();
+      )) releaseRejectedCommand();
       if (typeof window !== "undefined") window.dispatchEvent(new Event("business-command-changed"));
       throw error;
     }
   })();
-  active.set(key, { session: expectedSession, promise: work });
-  void work.finally(() => { if (active.get(key)?.promise === work) active.delete(key); }).catch(() => undefined);
+  active.set(activeKey, { session: expectedSession, promise: work, commandId, attempts });
+  void work.finally(() => { if (active.get(activeKey)?.promise === work) active.delete(activeKey); }).catch(() => undefined);
   return work;
 }

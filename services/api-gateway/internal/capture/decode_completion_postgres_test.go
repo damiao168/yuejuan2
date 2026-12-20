@@ -51,7 +51,7 @@ VALUES ($1,$2,$3,$4,'synthetic.pdf','application/pdf',$5,10,'decode-callback',$6
 		{SourceIndex: 2, FileAssetID: uuid.NewString(), SHA256: strings.Repeat("c", 64), Width: 100, Height: 200},
 	}}
 	result := map[string]any{"capture_file_id": fileID, "original_page_count": 2, "pages": input.Pages, "result_version": input.ResultVersion}
-	submit := func(input FileResultInput, result map[string]any) (File, error) {
+	submit := func(input FileResultInput, result map[string]any) (File, bool, error) {
 		return store.SubmitFileResultCommand(ctx, tenant, fileID, input, runtime, result)
 	}
 	assertFacts := func(status string, counts [5]int, batchRevision int) {
@@ -102,10 +102,10 @@ BEGIN
 END $$`)
 	exec(`CREATE TRIGGER reject_decode_attempt_receipt BEFORE UPDATE ON agent_worker_task_attempt
 FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION reject_decode_attempt_receipt()`)
-	_, err = submit(input, result)
+	_, applied, err := submit(input, result)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Message != "synthetic decode attempt write failure" {
-		t.Fatalf("expected injected late receipt failure, got %v", err)
+	if applied || !errors.As(err, &pgErr) || pgErr.Message != "synthetic decode attempt write failure" {
+		t.Fatalf("expected injected late receipt failure, got applied=%v, %v", applied, err)
 	}
 	assertFacts("queued", [5]int{}, queued.Revision)
 	assertFirstAttemptUnchanged()
@@ -120,7 +120,7 @@ BEGIN
 END $$`)
 	exec(`CREATE TRIGGER expire_materialized_decode_lease AFTER UPDATE ON capture_file
 FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION expire_materialized_decode_lease()`)
-	if _, err := submit(input, result); !errors.Is(err, workerruntime.ErrLeaseExpired) {
+	if _, applied, err := submit(input, result); applied || !errors.Is(err, workerruntime.ErrLeaseExpired) {
 		t.Fatalf("expected lease error after file materialization, got %v", err)
 	}
 	assertFacts("queued", [5]int{}, queued.Revision)
@@ -132,15 +132,15 @@ FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION expire_materialized_
 	if reclaimed.ID != task.ID || reclaimed.AttemptCount != 2 || reclaimed.LeaseToken == task.LeaseToken {
 		t.Fatalf("replacement worker did not take over same decode task: %+v", reclaimed)
 	}
-	if _, err := submit(input, result); !errors.Is(err, workerruntime.ErrLeaseMismatch) {
+	if _, applied, err := submit(input, result); applied || !errors.Is(err, workerruntime.ErrLeaseMismatch) {
 		t.Fatalf("previous worker changed file after takeover: %v", err)
 	}
 	assertFacts("queued", [5]int{}, queued.Revision)
 
 	input.LeaseToken = reclaimed.LeaseToken
-	completed, err := submit(input, result)
-	if err != nil || completed.ID != fileID || completed.Status != "completed" || completed.PageCount != 2 {
-		t.Fatalf("new lease completion: file=%+v err=%v", completed, err)
+	completed, applied, err := submit(input, result)
+	if err != nil || !applied || completed.ID != fileID || completed.Status != "completed" || completed.PageCount != 2 {
+		t.Fatalf("new lease completion: file=%+v applied=%v err=%v", completed, applied, err)
 	}
 	accepted, err := runtime.Get(ctx, tenant, task.ID)
 	if err != nil || accepted.Status != workerruntime.StatusSucceeded || accepted.ResultPayloadHash == "" ||
@@ -149,8 +149,8 @@ FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION expire_materialized_
 	}
 	wantCounts := [5]int{1, 2, 2, 2, 2}
 	assertFacts("completed", wantCounts, queued.Revision+1)
-	if replayed, err := submit(input, result); err != nil || replayed.ID != fileID {
-		t.Fatalf("identical successful result did not replay: file=%+v err=%v", replayed, err)
+	if replayed, applied, err := submit(input, result); err != nil || applied || replayed.ID != fileID {
+		t.Fatalf("identical successful result did not replay: file=%+v applied=%v err=%v", replayed, applied, err)
 	}
 	assertFacts("completed", wantCounts, queued.Revision+1)
 }

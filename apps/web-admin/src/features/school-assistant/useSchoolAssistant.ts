@@ -1,3 +1,4 @@
+import { getWebAdminApiErrorMessage } from "@edugrade/auth-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getSchoolAssistantCapabilities, streamSchoolAssistantQuery,
@@ -98,7 +99,8 @@ export function useSchoolAssistant(accountKey: string) {
           setQuery((previous) => receivedResult ? { ...previous, status: "completed", progress: "查询完成" } : { ...previous, status: "error", error: "查询没有返回结果，请重新查询" }); break;
         case "error":
           terminal = true;
-          setQuery((previous) => ({ ...previous, status: "error", error: event.message || "查询失败，请重试", progress: "" })); break;
+          // 流开始后错误帧不会经过 HTTP 失败处理，仍按公开错误码选择文案。
+          setQuery((previous) => ({ ...previous, status: "error", error: getWebAdminApiErrorMessage(event.code, undefined, "查询失败，请重试"), progress: "" })); break;
       }
     };
     try {

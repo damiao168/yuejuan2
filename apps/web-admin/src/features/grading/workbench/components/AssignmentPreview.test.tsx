@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReviewTask } from "../../../../api/review";
 import type { AssignmentBatch } from "../assignmentPlan";
 import { AssignmentPreview } from "./AssignmentPreview";
+import featureStyles from "../teacher-product-ux.module.css";
 
 const controls = vi.hoisted(() => ({
   confirm: null as null | (() => Promise<void>), cancel: null as null | (() => void)
@@ -72,9 +73,9 @@ describe("统一安排教师预览", () => {
     const props = fixture();
     const { container } = render(<AssignmentPreview {...props} />);
     expect(screen.getByText("已选 3 道题 · 4 份答卷")).toBeTruthy();
-    expect(Array.from(container.querySelectorAll(".grading-assignment-preview-question"), item => item.textContent)).toEqual(["第 2 题1 份", "第 10 题1 份", "第 12 题2 份"]);
+    expect(Array.from(container.querySelectorAll(`.${featureStyles.question}`), item => item.textContent)).toEqual(["第 2 题1 份", "第 10 题1 份", "第 12 题2 份"]);
     expect(screen.getAllByRole("listbox")).toHaveLength(1);
-    expect(container.querySelector(".grading-assignment-preview-teacher")?.textContent).toBe("教师甲4 份");
+    expect(container.querySelector(`.${featureStyles.teacher}`)?.textContent).toBe("教师甲4 份");
     await act(async () => { fireEvent.click(confirmButton()); });
     const plan = (props.onConfirm as ReturnType<typeof vi.fn>).mock.calls[0][0] as AssignmentBatch[];
     expect(identities(plan)).toEqual([["a", ["2", "10", "12-b", "12-a"]]]);
@@ -87,7 +88,7 @@ describe("统一安排教师预览", () => {
     const { container } = render(<AssignmentPreview {...props} />);
     expect(confirmButton().disabled).toBe(true);
     chooseTeachers(["a", "b"]);
-    expect(Array.from(container.querySelectorAll(".grading-assignment-preview-teacher"), item => item.textContent)).toEqual(["教师甲3 份", "教师乙3 份"]);
+    expect(Array.from(container.querySelectorAll(`.${featureStyles.teacher}`), item => item.textContent)).toEqual(["教师甲3 份", "教师乙3 份"]);
     await act(async () => { fireEvent.click(confirmButton()); });
     expect(identities((props.onConfirm as ReturnType<typeof vi.fn>).mock.calls[0][0])).toEqual([["a", ["14", "16", "18"]], ["b", ["15", "17", "19"]]]);
   });

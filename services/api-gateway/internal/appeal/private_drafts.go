@@ -2,9 +2,13 @@ package appeal
 
 import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"edugrade-enterprise/services/api-gateway/internal/opiniondraft"
 	"net/http"
+	"os"
 )
+
+var privateDraftFailureLogger = logger.New(os.Stderr, "error")
 
 func (h *Handler) WithPrivateDrafts(store opiniondraft.Store) *Handler {
 	h.privateDrafts = store
@@ -48,6 +52,12 @@ func (h *PublishedQuestionAppealHandler) PrivateDraft(w http.ResponseWriter, r *
 func commitPrivateDraft(r *http.Request, store opiniondraft.Store, kind string, revision int64) {
 	user, ok := auth.UserFromContext(r.Context())
 	if ok && store != nil {
-		_ = store.Commit(r.Context(), user.TenantID, user.ID, kind, r.PathValue("id"), revision)
+		if err := store.Commit(r.Context(), user.TenantID, user.ID, kind, r.PathValue("id"), revision); err != nil {
+			// 正式意见已经提交，草稿清理失败不能把成功回执改成失败；记录归属供排查，不记录敏感意见。
+			privateDraftFailureLogger.Error(r.Context(), "appeal_private_draft_commit_failed", map[string]any{
+				"tenant_id": user.TenantID, "actor_id": user.ID, "kind": kind,
+				"record_id": r.PathValue("id"), "source_revision": revision, "error": err.Error(),
+			})
+		}
 	}
 }

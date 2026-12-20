@@ -6,9 +6,9 @@ import { useSubmissionQuality } from "./useSubmissionQuality";
 import { useExamCaptureContext } from "../capture/useExamCaptureContext";
 import type { SubmissionQualityResult } from "../../types";
 
-const api = vi.hoisted(() => ({ getSubmissionImageQuality: vi.fn(), runSubmissionQualityCheck: vi.fn(), listExams: vi.fn(), listCaptureBatches: vi.fn(), getCaptureBatchDetail: vi.fn() }));
+const api = vi.hoisted(() => ({ getSubmissionImageQuality: vi.fn(), runSubmissionQualityCheck: vi.fn(), listExams: vi.fn(), listCaptureBatches: vi.fn(), getCaptureBatchProgress: vi.fn(), listCaptureBatchSubmissions: vi.fn(), getCaptureScanContext: vi.fn() }));
 vi.mock("../../api/submissions", () => ({ getSubmissionImageQuality: api.getSubmissionImageQuality, runSubmissionQualityCheck: api.runSubmissionQualityCheck }));
-vi.mock("../../api/exams", () => ({ listExams: api.listExams, listCaptureBatches: api.listCaptureBatches, getCaptureBatchDetail: api.getCaptureBatchDetail }));
+vi.mock("../../api/exams", () => api);
 function deferred<T>() {
   let resolve!: (value: T) => void; let reject!: (error: Error) => void;
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
@@ -103,8 +103,10 @@ describe("submission quality ownership", () => {
   });
   it("switches the real capture controller from A to B without posting A under B", async () => {
     api.listCaptureBatches.mockResolvedValue({ batches: [{ id: "batch-a", exam_id: "exam-a", status: "uploading" }, { id: "batch-b", exam_id: "exam-a", status: "uploading" }] });
-    api.getCaptureBatchDetail.mockImplementation((_client, batchId: string) => Promise.resolve({ batch: { id: batchId, exam_id: "exam-a" },
-      pages: [{ submission_id: batchId === "batch-a" ? "answer-a" : "answer-b" }], files: [] }));
+    api.getCaptureBatchProgress.mockImplementation((_client, id) => Promise.resolve({ batch: { id, exam_id: "exam-a", submission_count: 1 }, has_pending_files: false }));
+    api.getCaptureScanContext.mockImplementation((_client, id) => Promise.resolve({ batch: { id, exam_id: "exam-a" }, exam: { id: "exam-a" }, template_status: "missing" }));
+    api.listCaptureBatchSubmissions.mockImplementation((_client, batchId) => Promise.resolve({
+      submissions: [{ submission_id: batchId === "batch-a" ? "answer-a" : "answer-b", page_count: 1 }], next_cursor: "", has_more: false }));
     api.runSubmissionQualityCheck.mockResolvedValue({ result: { valid: true, issues: [] } });
     await act(async () => root.render(<IntegratedProbe />)); await act(async () => capture.setSelectedExamId("exam-a"));
     await act(async () => { await current.handleRunQualityCheck(); });

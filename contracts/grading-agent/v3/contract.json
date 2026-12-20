@@ -1,0 +1,56 @@
+{
+  "schema_version": "grading-image-v3",
+  "operation": "observe",
+  "scope": "gateway_image_observation",
+  "method": "POST",
+  "path": "/grading/observe-image-v3",
+  "request_schema": "observe.request.schema.json",
+  "response_schema": "observe.response.schema.json",
+  "operations": {
+    "observe": {
+      "method": "POST",
+      "path": "/grading/observe-image-v3",
+      "request_schema": "observe.request.schema.json",
+      "response_schema": "observe.response.schema.json"
+    },
+    "grade": {
+      "method": "POST",
+      "path": "/grading/grade-image-v3",
+      "request_schema": "request.schema.json",
+      "response_schema": "response.schema.json",
+      "request_fixture": "fixtures/grade-request.json",
+      "response_fixture": "fixtures/grade-response.json",
+      "scope": "gateway_image_grading",
+      "authentication": "service_bearer_token",
+      "idempotency_header": "Idempotency-Key",
+      "human_review_required": true,
+      "score_calculation": "gateway_frozen_rubric",
+      "final_grade_publication_allowed": false
+    },
+    "probe": {
+      "method": "POST",
+      "path": "/grading/probe-image-v3",
+      "request_schema": "probe.request.schema.json",
+      "response_schema": "probe.response.schema.json",
+      "request_fixture": "fixtures/probe-request.json",
+      "response_fixture": "fixtures/probe-response.json",
+      "status_response_fixture": "fixtures/probe-status-response.json",
+      "scope": "gateway_image_model_probe",
+      "authentication": "service_bearer_token",
+      "idempotency_header": "Idempotency-Key",
+      "replay_header": "Idempotent-Replay",
+      "active_probe_input": "synthetic_color_grid",
+      "status_only_dispatch_allowed": false,
+      "student_material_allowed": false,
+      "final_grade_publication_allowed": false
+    }
+  },
+  "maximum_http_body_bytes": 8388608,
+  "maximum_decoded_image_bytes": 5242880,
+  "maximum_image_pixels": 12000000,
+  "model_binding": {
+    "algorithm": "sha256-go-json-array-v1",
+    "parts": ["adapter_type", "provider_key", "base_url", "model_name", "model_version", "config_revision"]
+  },
+  "final_grade_publication_allowed": false
+}

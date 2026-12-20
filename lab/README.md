@@ -4,6 +4,8 @@
 
 ## 常用命令
 
+主观题离线评分、答题卡固定响应与数学识别的入口见 [Lab 评测索引](evals/README.md)。
+
 先进入 `lab/`，再按需要运行：
 
 ```powershell
@@ -33,7 +35,7 @@ npm run benchmark:jorgpt:rules
 
 仓库中 [毕业审计报告](evals/reports/graduation-audit.json)记录 Story G–R 已完成，实验室状态为 `LAB_IMPLEMENTATION_COMPLETE`。但 [Pilot 就绪报告](evals/pilot/pilot-candidate-v1/readiness-report.json)仍为 `NOT_READY`：缺少本领域真实 Gold 数据、基于该数据的模型选择、教师一致性以及校准和公平性证据。确定性的对抗测试 Pilot 门禁已通过。这些状态对应报告生成时的证据，后续判断应以重新运行门禁和最新报告为准。
 
-本地基线选择了通过便携版 llama.cpp 运行的 Qwen3 4B Q4_K_M。模型及运行时文件放在 `lab/` 下被 Git 忽略的目录中；当时的 14 GB 内存测试机上，Qwen3 8B 在固定测试集的 4 个样本中只完成 1 个，因此未被选用。这个硬件结论不应外推到其他机器。
+实验室保留本地模型历史基线和已冻结的 Pilot 证据。旧的模型准备、启动和评分命令已退役。当前实验入口使用模拟适配器或规则基准。
 
 Zenodo JorGPT 记录 `18981627` 可作为经过治理、仅用于评测的外部基准。其 3,041 份匿名真实答案来自目标场景之外，只有单位教师评分且 Rubric 由机器生成，不能满足 Pilot Gold 数据或训练门禁。
 

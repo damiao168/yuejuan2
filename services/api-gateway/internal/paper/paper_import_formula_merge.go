@@ -55,7 +55,11 @@ type paperFormulaBlockMerge struct {
 }
 
 func mergeAcceptedPaperFormulaRegion(blocks []PaperImportOCRBlock, region PaperImportFormulaRegion) ([]PaperImportOCRBlock, bool) {
-	formulaBlock := PaperImportOCRBlock{SourceID: region.SourceID, DocumentIndex: region.DocumentIndex, BlockID: region.RegionID, PageNo: region.PageNo, Text: "\\(" + region.SelectedLatex + "\\)", BBox: region.BBox, Confidence: selectedFormulaConfidence(region), Kind: "formula", CanonicalLatex: region.SelectedLatex, Engine: "paddle-formula", EngineVersion: region.SelectedModel, ReviewStatus: "accepted", Segments: []PaperImportContentSegment{{Kind: "formula", Latex: region.SelectedLatex, BBox: region.BBox, SourceBlockID: region.RegionID}}}
+	engine := region.DetectorEngine
+	if engine == "" {
+		engine = "paddle-formula"
+	}
+	formulaBlock := PaperImportOCRBlock{SourceID: region.SourceID, DocumentIndex: region.DocumentIndex, BlockID: region.RegionID, PageNo: region.PageNo, Text: "\\(" + region.SelectedLatex + "\\)", BBox: region.BBox, Confidence: selectedFormulaConfidence(region), Kind: "formula", CanonicalLatex: region.SelectedLatex, Engine: engine, EngineVersion: region.SelectedModel, ReviewStatus: "accepted", Segments: []PaperImportContentSegment{{Kind: "formula", Latex: region.SelectedLatex, BBox: region.BBox, SourceBlockID: region.RegionID}}}
 	merge := paperFormulaBlockMerge{kept: make([]PaperImportOCRBlock, 0, len(blocks)+1), insertAt: -1}
 	for _, block := range blocks {
 		merge.appendBlock(block, region)

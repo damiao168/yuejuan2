@@ -77,7 +77,15 @@ func TestScoringTrialOpenAPIContract(t *testing.T) {
 		if required == "suggested_score" {
 			t.Fatal("unavailable trial suggestions must remain optional")
 		}
+		if required == "material_receipt" {
+			t.Fatal("samples without a dispatch record cannot require a material receipt")
+		}
 	}
+	receipt := object(t, object(t, result, "properties"), "material_receipt")
+	if receipt["$ref"] != "#/components/schemas/MaterialReceiptSummary" {
+		t.Fatal("trial results must use the shared material receipt contract")
+	}
+	assertRequired(t, object(t, schemas, "MaterialReceiptSummary"), []string{"stage", "manifest_hash", "image_count", "permit_consumed", "recorded_at"})
 	evidence := object(t, object(t, object(t, result, "properties"), "evidence"), "items")
 	if evidence["$ref"] != "#/components/schemas/SubjectiveGradeEvidence" {
 		t.Fatal("trial results must retain the governed grading evidence contract")

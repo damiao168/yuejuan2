@@ -2,7 +2,6 @@ package appeal
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 )
 
@@ -26,7 +25,6 @@ type scanner interface {
 
 func scanAppeal(row scanner) (Appeal, error) {
 	var out Appeal
-	var attachmentRaw []byte
 	var recommendedScore sql.NullFloat64
 	var recommendationAt sql.NullTime
 	var reviewedAt sql.NullTime
@@ -44,7 +42,8 @@ func scanAppeal(row scanner) (Appeal, error) {
 		&out.QuestionNo,
 		&out.DeductionPointID,
 		&out.Reason,
-		&attachmentRaw,
+		// 旧记录的 JSON null 表示无附件，其他非对象值作为读取错误返回。
+		jsonMapScanner(&out.Attachment),
 		&out.Status,
 		&out.ResultReason,
 		&out.AssignedTo,
@@ -67,7 +66,6 @@ func scanAppeal(row scanner) (Appeal, error) {
 		}
 		return Appeal{}, err
 	}
-	_ = json.Unmarshal(attachmentRaw, &out.Attachment)
 	if recommendedScore.Valid {
 		out.RecommendedScore = &recommendedScore.Float64
 	}
@@ -87,7 +85,6 @@ func scanAppeal(row scanner) (Appeal, error) {
 
 func scanAppealSummary(row scanner) (Appeal, error) {
 	var out Appeal
-	var attachmentRaw []byte
 	var recommendedScore sql.NullFloat64
 	var recommendationAt sql.NullTime
 	var reviewedAt sql.NullTime
@@ -105,7 +102,7 @@ func scanAppealSummary(row scanner) (Appeal, error) {
 		&out.QuestionNo,
 		&out.DeductionPointID,
 		&out.Reason,
-		&attachmentRaw,
+		jsonMapScanner(&out.Attachment),
 		&out.Status,
 		&out.ResultReason,
 		&out.AssignedTo,
@@ -131,7 +128,6 @@ func scanAppealSummary(row scanner) (Appeal, error) {
 		}
 		return Appeal{}, err
 	}
-	_ = json.Unmarshal(attachmentRaw, &out.Attachment)
 	if recommendedScore.Valid {
 		out.RecommendedScore = &recommendedScore.Float64
 	}

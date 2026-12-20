@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/capture"
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/subjective"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
@@ -23,10 +24,10 @@ func TestPostgresWorkerExhaustionRecoversBusinessSources(t *testing.T) {
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
 	fixture := e2eCreateStory056AcceptanceFixture(t, db, router, token, "exhausted-source", 2)
 	t.Run("capture expiration preserves transaction and allows retry", func(t *testing.T) {
-		assertExhaustionRecoversCaptureFile(t, db, fixture)
+		assertExhaustionRecoversCaptureFile(t, db, maintenanceRLSFixturePool(t, db, dsn), fixture)
 	})
 	t.Run("historical subjective dead letter refreshes batch", func(t *testing.T) {
-		assertExhaustionRecoversSubjectiveBatch(t, db, fixture)
+		assertExhaustionRecoversSubjectiveBatch(t, db, maintenanceRLSFixturePool(t, db, dsn), fixture)
 	})
 }
 
@@ -50,9 +51,10 @@ WHERE tenant_id=$1 AND id=$2::uuid`, task.TenantID, task.ID); err != nil {
 	}
 }
 
-func assertExhaustionRecoversCaptureFile(t *testing.T, db *sql.DB, fixture story056AcceptanceFixture) {
+func assertExhaustionRecoversCaptureFile(t *testing.T, db, maintenanceDB *sql.DB, fixture story056AcceptanceFixture) {
 	t.Helper()
 	ctx := t.Context()
+	maintenanceCtx := database.WithTenantMaintenance(ctx)
 	store := capture.NewPostgresStore(db)
 	runtime := workerruntime.NewPostgresStore(db)
 	batch, err := store.CreateBatch(ctx, fixture.TenantID, fixture.ExamID, fixture.AdminID, capture.CreateBatchInput{
@@ -86,10 +88,19 @@ WHERE tenant_id=$1 AND source_id=$2::uuid AND source_type='capture_file'`, fixtu
 CREATE FUNCTION reject_capture_exhaustion() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'fixture rejected source update'; END $$;
 CREATE TRIGGER reject_capture_exhaustion BEFORE UPDATE ON capture_file
-FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION reject_capture_exhaustion()`); err != nil {
+FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION reject_capture_exhaustion();
+CREATE FUNCTION require_capture_exhaustion_tenant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('edugrade.tenant_id',true) IS DISTINCT FROM NEW.tenant_id::text THEN
+    RAISE EXCEPTION 'capture recovery must write in the source tenant';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER require_capture_exhaustion_tenant BEFORE UPDATE ON capture_file
+FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION require_capture_exhaustion_tenant()`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reconcileWorkerExhaustion(ctx, db, workerruntime.ExhaustedSourceTask{}); err == nil || !strings.Contains(err.Error(), "fixture rejected source update") {
+	if _, err := reconcileWorkerExhaustion(maintenanceCtx, maintenanceDB, workerruntime.ExhaustedSourceTask{}); err == nil || !strings.Contains(err.Error(), "fixture rejected source update") {
 		t.Fatalf("expected injected transactional failure: %v", err)
 	}
 	before, err := runtime.Get(ctx, fixture.TenantID, taskID)
@@ -102,7 +113,7 @@ FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION reject_capture_exhausti
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := reconcileWorkerExhaustion(ctx, db, workerruntime.ExhaustedSourceTask{}); err != nil {
+		if _, err := reconcileWorkerExhaustion(maintenanceCtx, maintenanceDB, workerruntime.ExhaustedSourceTask{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,7 +136,7 @@ FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION reject_capture_exhausti
 	}
 }
 
-func assertExhaustionRecoversSubjectiveBatch(t *testing.T, db *sql.DB, f story056AcceptanceFixture) {
+func assertExhaustionRecoversSubjectiveBatch(t *testing.T, db, maintenanceDB *sql.DB, f story056AcceptanceFixture) {
 	t.Helper()
 	ctx := t.Context()
 	var submissionID, pageID, segmentID, batchID, runID string
@@ -174,12 +185,26 @@ UPDATE agent_worker_task SET status='dead_letter',error_code='lease_expired',
 WHERE tenant_id=$1 AND id=$2::uuid`, f.TenantID, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reconcileWorkerExhaustion(ctx, db, workerruntime.ExhaustedSourceTask{}); err != nil {
+	// 使用受限维护池扫描批次。触发器检查结算事务已切回任务租户。
+	if _, err := db.ExecContext(ctx, `
+CREATE FUNCTION require_subjective_batch_recovery_tenant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('edugrade.tenant_id',true) IS DISTINCT FROM NEW.tenant_id::text THEN
+    RAISE EXCEPTION 'subjective batch recovery must write in the source tenant';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER require_subjective_batch_recovery_tenant BEFORE UPDATE ON subjective_grading_batch
+FOR EACH ROW WHEN (NEW.status='failed') EXECUTE FUNCTION require_subjective_batch_recovery_tenant()`); err != nil {
 		t.Fatal(err)
 	}
-	store := subjective.NewPostgresStore(db)
-	run, err := store.GetRun(ctx, f.TenantID, runID)
-	batch, batchErr := store.GetBatch(ctx, f.TenantID, batchID)
+	if _, err := reconcileWorkerExhaustion(database.WithTenantMaintenance(ctx), maintenanceDB, workerruntime.ExhaustedSourceTask{}); err != nil {
+		t.Fatal(err)
+	}
+	store := subjective.NewPostgresStore(maintenanceDB)
+	scoped := database.WithTenant(ctx, f.TenantID)
+	run, err := store.GetRun(scoped, f.TenantID, runID)
+	batch, batchErr := store.GetBatch(scoped, f.TenantID, batchID)
 	if err != nil || batchErr != nil || run.Status != subjective.RunFailed || run.ErrorCode != "lease_expired" || run.AttemptCount != 1 ||
 		batch.Status != "failed" || batch.FailedCount != 1 || batch.QueuedCount != 0 {
 		t.Fatalf("historical source and batch were not reconciled: run=%+v batch=%+v %v %v", run, batch, err, batchErr)

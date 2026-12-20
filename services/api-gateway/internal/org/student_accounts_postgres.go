@@ -184,17 +184,16 @@ RETURNING account.id::text`, tenantID, studentID, statusChanged, identityChanged
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	userIDs := []string{}
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
 			return err
 		}
 		userIDs = append(userIDs, id)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return err
 	}
 	rows.Close()

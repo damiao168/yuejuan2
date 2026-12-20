@@ -98,7 +98,44 @@ func repairBatch51DB(t *testing.T, steps []repairBatch50Step) (*sql.DB, *repairB
 func repairBatch51InspectionSteps() []repairBatch50Step {
 	return []repairBatch50Step{
 		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{"tenant", "", ""}, columns: 9},
-		{kind: "query", fragment: "ORDER BY session.command_completed_at,session.id", args: []any{"tenant", "", ""}, columns: 6},
+		{kind: "query", fragment: "ORDER BY session.command_completed_at,session.id", args: []any{"tenant", "", ""}, columns: 10},
+	}
+}
+
+func TestExamCommandRepairDryRunChecksCurrentScopeReadOnly(t *testing.T) {
+	request := []byte(`{"school_id":"school","grade_id":"grade","name":"Synthetic session","grading_mode":"ai_assisted","publish_policy":"manual_after_confirmation","class_ids":["class"],"subjects":[{"subject":"physics","total_score":10,"duration_minutes":30}]}`)
+	hash, err := exam.ExamSessionCommandRequestHash("processing-command", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := repairBatch51InspectionSteps()
+	steps[1].rows = [][]driver.Value{{"tenant", "actor", "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request}}
+	steps = append(steps, repairCommandActorSteps()...)
+	now := time.Unix(100, 0)
+	steps = append(steps,
+		repairBatch50Step{kind: "query", fragment: "FROM exam_session", args: []any{"tenant", "actor", "processing-command"}, columns: 18, rows: [][]driver.Value{{
+			"session", "tenant", "school", "grade", "", int64(0), "Synthetic session", "", "draft", "ai_assisted", true, "manual_after_confirmation", "actor", "processing-command", int64(1), now, now, "completed",
+		}}},
+		repairBatch50Step{kind: "query", fragment: "LEFT JOIN exam_class ec", args: []any{"tenant", "session"}, columns: 16, rows: [][]driver.Value{{
+			"exam", "tenant", "school", "Synthetic physics", "physics", "", float64(10), "draft", "ai_assisted", true, "manual_after_confirmation", "actor", int64(1), now, now, "{class}",
+		}}},
+	)
+	db, state := repairBatch51DB(t, steps)
+	// 单连接也能完成诊断。业务恢复只开只读事务，不能占用尚未释放的诊断游标。
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var output bytes.Buffer
+	if err := runRepair(ctx, db, "tenant", "", "", false, &output); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Commands []commandFinding `json:"exam_command_findings"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &report); err != nil || len(report.Commands) != 1 ||
+		report.Commands[0].Action != "complete_replay_from_business_fact" || state.begins != 1 || !state.options[0].ReadOnly ||
+		state.commits != 1 || state.rollbacks != 0 || strings.Contains(output.String(), "synthetic-private-hash") {
+		t.Fatalf("wrong dry-run result or transaction: commands=%+v tx=%+v err=%v", report.Commands, state, err)
 	}
 }
 
@@ -264,7 +301,7 @@ func assertIncompleteRepairInspectionStopsMutation(t *testing.T, phase string, f
 	case "command query":
 		steps[1].err = failure
 	case "command scan":
-		steps[1].rows = [][]driver.Value{{"tenant", "actor", "command-id", "hash", nil, "processing"}}
+		steps[1].rows = [][]driver.Value{{"tenant", "actor", "command-id", "hash", nil, "completed", "processing", "receipt", "transport-hash", nil}}
 	case "command rows":
 		steps[1].rowsErr = failure
 	}
@@ -406,7 +443,7 @@ func assertRecoveryFailureStopsLaterGeneration(t *testing.T, phase string, failu
 // 每个故障阶段单独执行原顺序脚本，断言保留事务及回执的失败边界。
 func assertExamReplayFailureCannotCompleteReceipt(t *testing.T, phase string, failure error) {
 	t.Helper()
-	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", RequestHash: "business-hash", Action: "complete_replay_from_business_fact"}
+	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
 	recoverer := &examBatch50Recovery{result: exam.ExamSessionCommandResult{Status: "succeeded", Session: &exam.ExamSession{ID: "session"}}}
 	var steps []repairBatch50Step
 	if phase == "encoding" {
@@ -417,15 +454,18 @@ func assertExamReplayFailureCannotCompleteReceipt(t *testing.T, phase string, fa
 		if err != nil {
 			t.Fatal(err)
 		}
-		steps = []repairBatch50Step{{kind: "exec", fragment: "session.command_request_hash=$5", args: []any{"tenant", "actor", "command-id", "session", "business-hash", body}, err: failure}}
+		steps = []repairBatch50Step{{kind: "exec", fragment: "session.command_request_hash=$5", args: []any{"tenant", "actor", "command-id", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, err: failure}}
 	}
-	db, state := repairBatch51DB(t, steps)
+	db, state := repairBatch51DB(t, append(repairCommandActorSteps(), steps...))
 	tx, err := db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	count, err := applyExamCommandFindings(t.Context(), tx, recoverer, []commandFinding{f})
-	if err == nil || count != 0 || recoverer.scope.TenantID != "tenant" || !recoverer.scope.TenantWide || !reflect.DeepEqual(recoverer.args, []string{"actor", "command-id"}) {
+	recovery := newExamCommandRecovery(db)
+	recovery.sessions = recoverer
+	count, err := applyExamCommandFindings(t.Context(), tx, recovery, []commandFinding{f})
+	if err == nil || count != 0 || recoverer.scope.TenantID != "tenant" || recoverer.scope.TenantWide ||
+		!recoverer.scope.ManagesSchool("school") || !reflect.DeepEqual(recoverer.args, []string{"actor", "command-id"}) {
 		t.Fatalf("failed replay count=%d error=%v scope=%+v args=%v", count, err, recoverer.scope, recoverer.args)
 	}
 	if phase == "encoding" {
@@ -464,8 +504,8 @@ func repairTransactionFailureFixture(t *testing.T, phase string, failure error) 
 		examID = "exam"
 		steps = []repairBatch50Step{{kind: "exec", fragment: "request_processing_projection_refresh", args: []any{"tenant", "exam"}, err: failure}}
 	case "command recovery":
-		commands = []commandFinding{{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", Action: "complete_replay_from_business_fact"}}
-		steps = []repairBatch50Step{{kind: "query", fragment: "WHERE tenant_id=$1 AND created_by=$2::uuid AND command_id=$3", args: []any{"tenant", "actor", "command-id"}, err: failure}}
+		commands = []commandFinding{{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", CommandStatus: "completed", Action: "complete_replay_from_business_fact"}}
+		steps = append(repairCommandActorSteps(), repairBatch50Step{kind: "query", fragment: "WHERE tenant_id=$1 AND created_by=$2::uuid AND command_id=$3", args: []any{"tenant", "actor", "command-id"}, err: failure})
 	case "command evidence":
 		commands = []commandFinding{{TenantID: "tenant", SessionID: "session", Action: "use_business_command_recovery"}}
 		steps = []repairBatch50Step{{kind: "query", fragment: "jsonb_build_object('command_id',session.command_id", args: []any{"tenant", "session"}, err: failure}}

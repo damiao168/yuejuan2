@@ -16,14 +16,19 @@ export function gradeCurrentLevelLabel(grade: Pick<Grade, "level_no" | "name">) 
   return (level && levelLabels[level]) || "年级未设置";
 }
 
+export function gradeAcademicYearStart(grade: Pick<Grade, "academic_year">): number | undefined {
+  const match = /^(\d{4})-\d{4}$/.exec(grade.academic_year);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function gradeEntryYear(grade: Grade): number | undefined {
   if (Number.isInteger(grade.entry_year) && grade.entry_year! >= 1900 && grade.entry_year! <= 2200) return grade.entry_year;
   // 旧记录仅按存档学年推导，不读取当前日期；后端回填固定届别后，升年级也不会让届别跟着改变。
-  const match = /^(\d{4})-\d{4}$/.exec(grade.academic_year);
+  const academicYearStart = gradeAcademicYearStart(grade);
   const firstLevel = grade.education_stage === "junior" ? 7 : 10;
   const offset = (gradeCurrentLevelNumber(grade) ?? 0) - firstLevel;
-  if (!match || !Number.isInteger(offset) || offset < 0 || offset > 2) return undefined;
-  const year = Number(match[1]) - offset;
+  if (academicYearStart === undefined || !Number.isInteger(offset) || offset < 0 || offset > 2) return undefined;
+  const year = academicYearStart - offset;
   return year >= 1900 && year <= 2200 ? year : undefined;
 }
 

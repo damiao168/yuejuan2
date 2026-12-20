@@ -265,12 +265,10 @@ func questionBankACLTransactionFixture(stage string, failure error) questionBank
 				batch22Step{kind: "exec", fragment: "VALUES($1,$2,$3,'manage')", args: map[int]any{0: scope.TenantID, 1: bankID, 2: scope.ActorID}},
 				batch22Step{kind: "exec", fragment: "DELETE FROM question_bank_acl", args: map[int]any{0: scope.TenantID, 1: bankID, 2: "creator", 3: scope.ActorID}},
 				batch22Step{kind: "exec", fragment: "DELETE FROM question_bank_group", args: map[int]any{0: scope.TenantID, 1: bankID}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_acl", args: map[int]any{1: bankID, 2: userID, 3: "read"}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_acl", args: map[int]any{3: "statistics"}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group(", args: map[int]any{0: groupID, 1: scope.TenantID, 2: bankID, 3: "reviewers", 4: scope.ActorID}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group_acl", args: map[int]any{0: scope.TenantID, 1: bankID, 2: groupID, 3: "read"}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group_acl", args: map[int]any{3: "review"}},
-				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group_member", args: map[int]any{0: scope.TenantID, 1: groupID, 2: userID}})
+				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_acl", args: map[int]any{0: scope.TenantID, 1: bankID, 2: []string{userID, userID}, 3: []string{"read", "statistics"}}},
+				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group(", args: map[int]any{0: scope.TenantID, 1: bankID, 2: scope.ActorID, 3: []string{groupID}, 4: []string{"reviewers"}}},
+				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group_acl", args: map[int]any{0: scope.TenantID, 1: bankID, 2: []string{groupID, groupID}, 3: []string{"read", "review"}}},
+				batch22Step{kind: "exec", fragment: "INSERT INTO question_bank_group_member", args: map[int]any{0: scope.TenantID, 1: []string{groupID}, 2: []string{userID}}})
 			if stage == "member_write" {
 				steps[len(steps)-1].err, want, end = failure, failure, "rollback"
 			} else {

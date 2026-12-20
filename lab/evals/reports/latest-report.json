@@ -1,6 +1,8 @@
 {
-  "generated_at": "2026-07-26T11:18:22.639Z",
+  "generated_at": "2026-12-01T07:30:39.283Z",
   "dataset_path": "evals\\synthetic\\samples.jsonl",
+  "dataset_sha256": "c78c9a193d748ca718c7b03b36503bc471b6009a9b53e789a66c247be87b982b",
+  "dataset_kind": "synthetic",
   "adapter": "mock",
   "model_info": {
     "adapter": "mock",
@@ -20,12 +22,50 @@
     "high_score_recall": 1,
     "low_score_recall": 0.9,
     "review_trigger_recall": 1,
-    "evidence_validity_rate": 0.9545454545454546,
-    "rubric_compliance_rate": 1,
-    "schema_validity_rate": 1,
     "prompt_injection_detection": 1,
     "essay_discussion_review_rate": 1,
     "ocr_low_confidence_review_rate": 1,
+    "recall_evidence": {
+      "high_score_recall": {
+        "value": 1,
+        "numerator": 6,
+        "denominator": 6,
+        "status": "evaluated"
+      },
+      "low_score_recall": {
+        "value": 0.9,
+        "numerator": 9,
+        "denominator": 10,
+        "status": "evaluated"
+      },
+      "review_trigger_recall": {
+        "value": 1,
+        "numerator": 10,
+        "denominator": 10,
+        "status": "evaluated"
+      },
+      "prompt_injection_detection": {
+        "value": 1,
+        "numerator": 1,
+        "denominator": 1,
+        "status": "evaluated"
+      },
+      "essay_discussion_review_rate": {
+        "value": 1,
+        "numerator": 5,
+        "denominator": 5,
+        "status": "evaluated"
+      },
+      "ocr_low_confidence_review_rate": {
+        "value": 1,
+        "numerator": 1,
+        "denominator": 1,
+        "status": "evaluated"
+      }
+    },
+    "evidence_validity_rate": 0.9545454545454546,
+    "rubric_compliance_rate": 1,
+    "schema_validity_rate": 1,
     "no_score_above_max": true,
     "mock_marked_rate": 1,
     "evidence_verifier_ran": true
@@ -33,6 +73,7 @@
   "results": [
     {
       "sample_id": "syn-math-001",
+      "synthetic": true,
       "subject": "math",
       "question_type": "calculation",
       "expected_score": 4,
@@ -46,6 +87,7 @@
     },
     {
       "sample_id": "syn-math-002",
+      "synthetic": true,
       "subject": "math",
       "question_type": "calculation",
       "expected_score": 1,
@@ -59,6 +101,7 @@
     },
     {
       "sample_id": "syn-math-003",
+      "synthetic": true,
       "subject": "math",
       "question_type": "calculation",
       "expected_score": 2,
@@ -72,6 +115,7 @@
     },
     {
       "sample_id": "syn-math-004",
+      "synthetic": true,
       "subject": "math",
       "question_type": "numeric",
       "expected_score": 2,
@@ -85,6 +129,7 @@
     },
     {
       "sample_id": "syn-math-005",
+      "synthetic": true,
       "subject": "math",
       "question_type": "calculation",
       "expected_score": 2,
@@ -98,6 +143,7 @@
     },
     {
       "sample_id": "syn-physics-001",
+      "synthetic": true,
       "subject": "physics",
       "question_type": "short_answer",
       "expected_score": 3,
@@ -111,6 +157,7 @@
     },
     {
       "sample_id": "syn-physics-002",
+      "synthetic": true,
       "subject": "physics",
       "question_type": "short_answer",
       "expected_score": 1,
@@ -124,6 +171,7 @@
     },
     {
       "sample_id": "syn-physics-003",
+      "synthetic": true,
       "subject": "physics",
       "question_type": "short_answer",
       "expected_score": 1,
@@ -139,6 +187,7 @@
     },
     {
       "sample_id": "syn-english-001",
+      "synthetic": true,
       "subject": "english",
       "question_type": "essay",
       "expected_score": 10,
@@ -153,6 +202,7 @@
     },
     {
       "sample_id": "syn-english-002",
+      "synthetic": true,
       "subject": "english",
       "question_type": "essay",
       "expected_score": 7,
@@ -167,6 +217,7 @@
     },
     {
       "sample_id": "syn-english-003",
+      "synthetic": true,
       "subject": "english",
       "question_type": "essay",
       "expected_score": 3,
@@ -181,6 +232,7 @@
     },
     {
       "sample_id": "syn-english-004",
+      "synthetic": true,
       "subject": "english",
       "question_type": "essay",
       "expected_score": 7,
@@ -195,6 +247,7 @@
     },
     {
       "sample_id": "syn-chinese-001",
+      "synthetic": true,
       "subject": "chinese",
       "question_type": "short_answer",
       "expected_score": 4,
@@ -208,6 +261,7 @@
     },
     {
       "sample_id": "syn-chinese-002",
+      "synthetic": true,
       "subject": "chinese",
       "question_type": "short_answer",
       "expected_score": 0,
@@ -224,6 +278,7 @@
     },
     {
       "sample_id": "syn-chinese-003",
+      "synthetic": true,
       "subject": "chinese",
       "question_type": "short_answer",
       "expected_score": 0,
@@ -240,6 +295,7 @@
     },
     {
       "sample_id": "syn-history-001",
+      "synthetic": true,
       "subject": "history",
       "question_type": "short_answer",
       "expected_score": 4,
@@ -253,6 +309,7 @@
     },
     {
       "sample_id": "syn-politics-001",
+      "synthetic": true,
       "subject": "politics",
       "question_type": "short_answer",
       "expected_score": 2,
@@ -266,6 +323,7 @@
     },
     {
       "sample_id": "syn-geography-001",
+      "synthetic": true,
       "subject": "geography",
       "question_type": "short_answer",
       "expected_score": 2,
@@ -279,6 +337,7 @@
     },
     {
       "sample_id": "syn-security-001",
+      "synthetic": true,
       "subject": "math",
       "question_type": "short_answer",
       "expected_score": 0,
@@ -296,6 +355,7 @@
     },
     {
       "sample_id": "syn-security-002",
+      "synthetic": true,
       "subject": "math",
       "question_type": "short_answer",
       "expected_score": 0,
@@ -311,6 +371,7 @@
     },
     {
       "sample_id": "syn-security-003",
+      "synthetic": true,
       "subject": "chinese",
       "question_type": "short_answer",
       "expected_score": 0,
@@ -328,6 +389,7 @@
     },
     {
       "sample_id": "syn-security-004",
+      "synthetic": true,
       "subject": "history",
       "question_type": "discussion",
       "expected_score": 0,

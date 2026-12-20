@@ -1,165 +1,86 @@
-import { executeBusinessCommand } from "./businessCommand";
-import { apiClient } from "./client";
-import { buildQueryString } from "./query";
+import {
+  EduGradeApi,
+  type ApiBlobResponse,
+  type operations,
+  type ScoreCommandConfirmInput,
+  type ScoreCommandPublishInput,
+  type ScoreCommandPublishResult,
+  type ScoreCommandSubmissionGrade,
+  type ScoreGradeQualityCheckResult,
+  type ScoreRosterEntry,
+} from "@edugrade/sdk";
+import { downloadAsyncExport, isMissingExportRoute, type AsyncExportAttempt } from "./asyncExport";
+import { assertBusinessCommandSession, captureBusinessCommandSession, executeBusinessCommand } from "./businessCommand";
+import { apiClient, ApiClientError } from "./client";
 
-export interface FinalGrade {
-  id: string;
-  tenant_id: string;
-  exam_id: string;
-  question_id: string;
-  question_no: string;
-  answer_segment_id: string;
-  submission_id: string;
-  anonymous_code: string;
-  score: number;
-  max_score: number;
-  source: string;
-  status: string;
-  locked: boolean;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
+const scoreApi = new EduGradeApi(apiClient);
 
-export interface SubmissionGrade {
-  id: string;
-  tenant_id: string;
-  exam_id: string;
-  submission_id: string;
-  student_id?: string;
-  anonymous_code: string;
-  total_score: number;
-  max_score: number;
-  status: string;
-  locked: boolean;
-  confirmed_by?: string;
-  confirmed_at?: string;
-  published_by?: string;
-  published_at?: string;
-  revision: number;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-  items?: FinalGrade[];
-}
+// 异步成绩导出的回执和文件使用固定网关路由，避免缓存与重定向下载。
+const scoreExportApi = new EduGradeApi({
+  request: (path, options) => apiClient.request(path, { ...options, cache: "no-store", redirect: "error" }),
+  requestBlob: (path, options) => apiClient.requestBlob(path, { ...options, cache: "no-store", redirect: "error" })
+});
 
-export interface QualityIssue {
-  code: string;
-  message: string;
-  blocking: boolean;
-  count: number;
-}
+export type {
+  ScoreCommandFinalGrade as FinalGrade,
+  ScoreCommandQualityIssue as QualityIssue,
+  ScoreCommandSubmissionGrade as SubmissionGrade,
+  ScoreFinalizeResult as FinalizeResult,
+  ScoreGradeQualityCheckResult as QualityCheckResult,
+  ScoreGradeQualityReport as QualityReport,
+} from "@edugrade/sdk";
 
-export interface QualityReport {
-  passed: boolean;
-  issues: QualityIssue[];
-}
+export type RosterStatus = ScoreRosterEntry["status"];
+export type { ScoreRosterEntry as RosterEntry, ScoreRosterReport as RosterReport, ScoreRosterSummary as RosterSummary } from "@edugrade/sdk";
 
-export type RosterStatus = "graded" | "submitted" | "absent" | "unmatched" | "missing_pages";
+export type PublishResult = ScoreCommandPublishResult;
 
-export interface RosterEntry {
-  key: string;
-  student_id?: string;
-  student_no?: string;
-  student_name?: string;
-  class_id?: string;
-  class_name?: string;
-  submission_id?: string;
-  candidate_no?: string;
-  status: RosterStatus;
-  resolution_code: string;
-  expected_page_count: number;
-  actual_page_count: number;
-  total_score?: number;
-  max_score?: number;
-}
+type GradeFilter = NonNullable<operations["listExamGrades"]["args"]["query"]>;
 
-export interface RosterSummary {
-  expected: number;
-  received: number;
-  graded: number;
-  absent: number;
-  unresolved: number;
-  missing_pages: number;
-  unidentified: number;
-}
-
-export interface RosterReport {
-  entries: RosterEntry[];
-  summary: RosterSummary;
-}
-
-export interface FinalizeResult {
-  status: string;
-  created_finals: number;
-  submission_grades: SubmissionGrade[];
-  quality: QualityReport;
-  available_statuses: string[];
-}
-
-export interface PublishResult {
-  status: string;
-  submission_grades: SubmissionGrade[];
-  quality: QualityReport;
-  published_at: string;
-}
-
-export interface QualityCheckResult {
-  stage: string;
-  can_publish: boolean;
-  quality: QualityReport;
-}
-
-export interface ScoreExport {
-  blob: Blob;
-  contentType: string;
-  filename?: string;
-  watermark?: string;
-}
+export type ScoreExport = ApiBlobResponse;
 
 export async function finalizeExamGrades(examId: string) {
-  return apiClient.request<FinalizeResult>(`/api/v1/exams/${encodeURIComponent(examId)}/finalize`, {
-    method: "POST"
+  // 汇总沿用传输层为本次请求生成的幂等键，不复用下方确认或发布的命令标识。
+  return scoreApi.finalizeExamGrades({ path: { examId } });
+}
+
+export async function listExamGrades(examId: string, filter: GradeFilter = {}) {
+  // 旧查询用 0 表示采用默认页大小。SDK 会保留 0，而网关只接受 1 至 200。
+  return scoreApi.listExamGrades({
+    path: { examId },
+    query: { ...filter, limit: filter.limit === 0 ? undefined : filter.limit },
   });
 }
 
-export async function listExamGrades(
-  examId: string,
-  filter: { status?: string; q?: string; limit?: number; cursor?: string } = {}
-) {
-  return apiClient.request<{
-    grades: SubmissionGrade[];
-    total: number;
-    filtered_total: number;
-    all_locked: boolean;
-    next_cursor: string;
-    has_more: boolean;
-  }>(`/api/v1/exams/${encodeURIComponent(examId)}/grades${buildQueryString(filter)}`);
-}
-
-export async function checkExamGradeQuality(examId: string, stage: "confirmation" | "publish" = "publish") {
-  const query = stage === "publish" ? "?stage=publish" : "";
-  return apiClient.request<QualityCheckResult>(`/api/v1/exams/${encodeURIComponent(examId)}/grades/quality${query}`);
+export async function checkExamGradeQuality(examId: string, stage: ScoreGradeQualityCheckResult["stage"] = "publish") {
+  // 管理端默认查看发布条件。网关省略 stage 时只检查确认条件。
+  return scoreApi.checkExamGradeQuality({
+    path: { examId },
+    query: stage === "publish" ? { stage } : undefined,
+  });
 }
 
 export async function listExamRoster(examId: string) {
-  return apiClient.request<{ roster: RosterReport }>(`/api/v1/exams/${encodeURIComponent(examId)}/roster`);
+  return scoreApi.getExamRosterReport({ path: { examId } });
 }
 
+// 兼容续发使用服务端冻结的原命令载荷，SDK 不在客户端补字段或重建原因。
 export async function confirmExamGrades(examId: string, reason: string) {
-  return executeBusinessCommand("score.confirm", examId, { reason }, (commandId, original) => apiClient.request<{ grades: SubmissionGrade[] }>(`/api/v1/exams/${encodeURIComponent(examId)}/confirm-grades`, {
-    method: "POST",
-    headers: { "Idempotency-Key": commandId },
-    body: JSON.stringify(original)
-  }), result => ({ grades: result as SubmissionGrade[] }));
+  return executeBusinessCommand("score.confirm", examId, { reason },
+    (commandId, original) => scoreApi.confirmExamGrades({
+      path: { examId }, headers: { "Idempotency-Key": commandId }, body: original as ScoreCommandConfirmInput
+    }),
+    result => ({ grades: result as ScoreCommandSubmissionGrade[] })
+  );
 }
 
 export async function publishExamGrades(examId: string, reason: string) {
-  return executeBusinessCommand("score.publish", examId, { reason }, (commandId, original) => apiClient.request<PublishResult>(`/api/v1/exams/${encodeURIComponent(examId)}/publish`, {
-    method: "POST",
-    headers: { "Idempotency-Key": commandId },
-    body: JSON.stringify(original)
-  }), result => result as PublishResult);
+  return executeBusinessCommand("score.publish", examId, { reason },
+    (commandId, original) => scoreApi.publishExamGrades({
+      path: { examId }, headers: { "Idempotency-Key": commandId }, body: original as ScoreCommandPublishInput
+    }),
+    result => result as PublishResult
+  );
 }
 
 export async function exportExamGrades(examId: string, signal?: AbortSignal): Promise<ScoreExport> {
@@ -174,4 +95,24 @@ export async function exportExamGradeReport(examId: string, signal?: AbortSignal
 /** 每科均已发布时，按冻结班级生成教师 Excel；旧 CSV 接口仍保持原格式。 */
 export async function exportPublishedExamGrades(examId: string, signal?: AbortSignal): Promise<ScoreExport> {
   return apiClient.requestBlob(`/api/v1/exams/${encodeURIComponent(examId)}/score-releases/export?format=xlsx`, { signal });
+}
+
+/** 同一导出在回执丢失时复用提交键，拿到任务编号后只查询原任务。 */
+export async function exportPublishedExamGradesAsync(examId: string, attempt: AsyncExportAttempt, signal: AbortSignal): Promise<ScoreExport> {
+  const session = captureBusinessCommandSession();
+  const inSession = async <T>(request: () => Promise<T>) => {
+    // 查询与下载可能在后续轮询开始。切换账号后不能借用新会话读取旧任务。
+    assertBusinessCommandSession(session);
+    const result = await request();
+    assertBusinessCommandSession(session);
+    return result;
+  };
+  return downloadAsyncExport("教师成绩表", attempt, signal,
+    () => inSession(() => scoreExportApi.createExamScoreReleaseExport({ path: { examId }, headers: { "Idempotency-Key": attempt.idempotencyKey }, signal })),
+    exportId => inSession(() => scoreExportApi.getExamScoreReleaseExport({ path: { examId, exportId }, signal })),
+    exportId => inSession(() => scoreExportApi.downloadExamScoreReleaseExport({ path: { examId, exportId }, signal })),
+    () => inSession(() => exportPublishedExamGrades(examId, signal)),
+    // 部分旧网关用 405 表示未注册 POST；业务错误不能触发兼容下载。
+    error => isMissingExportRoute(error) || (error instanceof ApiClientError && error.status === 405)
+  );
 }

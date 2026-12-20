@@ -35,7 +35,7 @@ func TestCaptureUploadNegotiatedChunksPassCompleteRouter(t *testing.T) {
 	}
 	router := NewRouterWithApplicationStores(testConfig(), logger.New(io.Discard, "error"), nil, files.NewMemoryObjectStorage(), stores)
 	token := serverLogin(t, router)
-	send := func(method, path string, payload []byte, offset int, unknownLength bool) *httptest.ResponseRecorder {
+	send := func(method, path string, payload []byte, offset int, unknownLength bool, idempotencyKey ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -45,6 +45,9 @@ func TestCaptureUploadNegotiatedChunksPassCompleteRouter(t *testing.T) {
 			req.Header.Set("Upload-Offset", strconv.Itoa(offset))
 			if unknownLength {
 				req.ContentLength = -1
+			}
+			if len(idempotencyKey) > 0 {
+				req.Header.Set("Idempotency-Key", idempotencyKey[0])
 			}
 		} else {
 			req.Header.Set("Content-Type", "application/json")
@@ -75,6 +78,18 @@ func TestCaptureUploadNegotiatedChunksPassCompleteRouter(t *testing.T) {
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("oversized chunk unknownLength=%v: %d %s", unknownLength, rec.Code, rec.Body.String())
 		}
+	}
+	// 带幂等键时会先读完请求计算指纹，仍须遵守进入处理器前的全局分片上限。
+	for _, unknownLength := range []bool{false, true} {
+		tooLarge := make([]byte, captureupload.NativeMultipartChunkSize+1)
+		rec = send(http.MethodPut, path, tooLarge, 0, unknownLength, "transport-chunk-limit")
+		if rec.Code != http.StatusRequestEntityTooLarge || !bytes.Contains(rec.Body.Bytes(), []byte("request_body_too_large")) {
+			t.Fatalf("transport limit unknownLength=%v: %d %s", unknownLength, rec.Code, rec.Body.String())
+		}
+	}
+	rec = send(http.MethodPut, path, payload[:captureupload.DefaultChunkSize], 0, true, "transport-chunk-limit")
+	if rec.Code != http.StatusOK || rec.Header().Get("Idempotency-Replayed") != "false" {
+		t.Fatalf("valid chunk after transport rejection: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = send(http.MethodPut, path, payload[captureupload.DefaultChunkSize:], int(captureupload.DefaultChunkSize), false)
 	if rec.Code != http.StatusOK {

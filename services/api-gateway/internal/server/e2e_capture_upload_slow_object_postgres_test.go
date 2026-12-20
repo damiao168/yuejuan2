@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func (s *pausedCaptureObjectStorage) Put(ctx context.Context, bucket, key string
 }
 
 func TestPostgresCaptureUploadSlowObjectStorageReleasesDatabaseConnection(t *testing.T) {
-	db, _, _, f, _, _ := repairFixture(t)
+	db, router, token, f, _, _ := repairFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	db.SetMaxOpenConns(1)
@@ -80,6 +81,13 @@ func TestPostgresCaptureUploadSlowObjectStorageReleasesDatabaseConnection(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	// 旧客户端队列带错摘要时应拒绝完成请求。随后直接用服务端已确认的分块完成，无需重新上传。
+	wrongHash := fmt.Sprintf("%x", sha256.Sum256([]byte("older local scan")))
+	e2ePostJSON(t, router, http.MethodPost, "/api/v1/capture/uploads/"+uploadID+"/complete", token, fmt.Sprintf(`{"sha256":%q}`, wrongHash), http.StatusUnprocessableEntity)
+	checkpoint, err := service.Get(ctx, f.TenantID, uploadID)
+	if err != nil || checkpoint.Status != "uploading" || checkpoint.ConfirmedOffset != int64(len(payload)) || checkpoint.CompletionToken != "" {
+		t.Fatalf("invalid completion changed the stored checkpoint: %+v %v", checkpoint, err)
 	}
 
 	type completionResult struct {

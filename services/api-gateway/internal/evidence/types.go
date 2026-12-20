@@ -7,6 +7,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/grading"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"edugrade-enterprise/services/api-gateway/internal/subjective"
 )
 
 var (
@@ -37,6 +38,16 @@ type Context struct {
 	OCRConfidence     *float64
 	AnswerSegmentBBox []float64
 	Rubric            paper.Rubric
+
+	imageGrade  bool
+	frozenImage *frozenImageEvidence
+	textGradeV1 bool
+	textBound   bool
+}
+
+type frozenImageEvidence struct {
+	context subjective.Context
+	grade   subjective.Grade
 }
 
 type Issue struct {

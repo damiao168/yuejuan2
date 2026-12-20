@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Button, Checkbox, Drawer, Input, List, Select, Space } from "antd";
 import { Eye, RefreshCw, Search, UserRoundCheck } from "lucide-react";
-import { ResponsiveTable } from "../../../../components/ResponsiveTable";
-import { ErrorState } from "../../../../components/PageState";
+import { ResponsiveTable } from "../../../../components/common/ResponsiveTable";
+import { ErrorState } from "../../../../components/common/PageState";
 import type { ReviewTask } from "../../../../api/review";
 import { assignmentGroups } from "../assignmentPlan";
 import { taskFilterOptions, taskStatusLabels } from "../gradingWorkbench.model";
 import type { TaskRailProps } from "./TaskRail";
+import managementStyles from "../grading-management.module.css";
 
 function taskPurpose(task: ReviewTask) {
   const reason = (task as ReviewTask & { reason_code?: string }).reason_code;
@@ -27,7 +28,7 @@ function assignmentSummary(tasks: ReviewTask[], graderNames: Record<string, stri
     if (!task.assigned_to) unassigned += 1;
     else teachers.set(task.assigned_to, (teachers.get(task.assigned_to) ?? 0) + 1);
   }
-  return <div className="grading-assignment-status">
+  return <div className={managementStyles.assignmentStatus}>
     {unassigned ? <strong>未安排教师 {unassigned} 份</strong> : null}
     {teachers.size ? <span>{[...teachers].map(([id, count]) => `${graderNames[id] ?? "已安排教师"} ${count} 份`).join("、")}</span> : null}
     {!unassigned && !teachers.size ? <span>已处理</span> : null}
@@ -57,9 +58,9 @@ export function GradingAssignmentTable(props: Readonly<TaskRailProps>) {
     if (group.tasks.length === 1) props.onSelectTask(group.tasks[0].id);
     else setViewingGroupKey(group.key);
   };
-  return <section className="grading-assignment-workspace" aria-label="阅卷任务分配">
+  return <section className={managementStyles.assignmentWorkspace} aria-label="阅卷任务分配">
     <header><div><h1>安排教师</h1><p>按考试学科选择答卷，再指定对应学科的教师与分配份数。</p></div><Button icon={<RefreshCw size={15} />} loading={props.loadingTasks} disabled={Boolean(actioning) || scope.selectingAll} onClick={() => void props.onLoadTasks()}>刷新</Button></header>
-    <div className="grading-assignment-filters">
+    <div className={managementStyles.assignmentFilters}>
       {!fixedExam ? <Select allowClear value={scope.effectiveExamId || undefined} placeholder="选择考试" options={scope.examOptions} onChange={value => props.onExamChange(value || "")} disabled={busy} /> : null}
       {!fixedExam ? <Select aria-label="按考试学科筛选" allowClear value={scope.subjectFilter || undefined} placeholder="全部学科" options={scope.subjectOptions} onChange={value => props.onSubjectChange(value || "")} disabled={busy} /> : null}
       <Select aria-label="按题目筛选" allowClear value={scope.questionFilter || undefined} placeholder="全部题目" options={scope.questionOptions} onChange={value => props.onQuestionChange(value || "")} disabled={busy} />
@@ -81,13 +82,13 @@ export function GradingAssignmentTable(props: Readonly<TaskRailProps>) {
         })
       }}
       columns={[
-        { title: "题目 / 剩余答卷", width: 210, render: (_, group) => <div className="grading-assignment-question"><strong>{group.shortLabel}</strong><span>{incomplete ? "统计中" : `剩余 ${group.tasks.filter(task => !finishedStatuses.has(task.status)).length} 份`}</span>{!fixedExam ? <small>{group.contextLabel}</small> : null}</div> },
+        { title: "题目 / 剩余答卷", width: 210, render: (_, group) => <div className={managementStyles.assignmentQuestion}><strong>{group.shortLabel}</strong><span>{incomplete ? "统计中" : `剩余 ${group.tasks.filter(task => !finishedStatuses.has(task.status)).length} 份`}</span>{!fixedExam ? <small>{group.contextLabel}</small> : null}</div> },
         { title: "待办事项", render: (_, group) => [...new Set(group.tasks.map(taskPurpose))].join("、") },
         { title: "安排情况", render: (_, group) => incomplete ? "统计中" : assignmentSummary(group.tasks, graderNames) },
-        { title: "", width: 132, render: (_, group) => <Button type="link" className="grading-view-answer" icon={<Eye size={14} />} onClick={() => viewGroup(group)} disabled={Boolean(actioning)}>查看答卷</Button> }
+        { title: "", width: 132, render: (_, group) => <Button type="link" className={managementStyles.viewAnswer} icon={<Eye size={14} />} onClick={() => viewGroup(group)} disabled={Boolean(actioning)}>查看答卷</Button> }
       ]} />}
     {props.hasMoreTasks || props.pageError ? <div className="grading-task-load-more">{props.pageError ? <span role="alert">{props.pageError}</span> : null}<Button loading={props.loadingMoreTasks} disabled={busy} onClick={() => void props.onLoadMoreTasks()}>{props.pageError ? "重试加载更多" : "加载更多任务"}</Button></div> : null}
-    <div className="grading-assignment-footer">
+    <div className={managementStyles.assignmentFooter}>
       <Space wrap><span>{assignmentTaskIds.length ? `已选 ${selectedGroups.length} 道题 · ${assignmentTaskIds.length} 份答卷` : `未分配 ${scope.unassignedCount ?? "—"} 份答卷`}</span>
         <Button type="link" disabled={selectionDisabled} loading={scope.selectingAll} onClick={() => void scope.selectAllMatchingAssignments()}>选择全部可分配题目</Button>
       </Space>
@@ -95,7 +96,7 @@ export function GradingAssignmentTable(props: Readonly<TaskRailProps>) {
     </div>
     <Drawer title={`${viewingGroup?.shortLabel ?? ""} · 答卷`} open={Boolean(viewingGroup)} width={480} onClose={() => setViewingGroupKey("")}>
       {viewingGroup ? <List dataSource={viewingGroup.tasks} pagination={{ pageSize: 20, hideOnSinglePage: true }} renderItem={task => <List.Item>
-        <div className="grading-assignment-answer"><strong>{/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(task.anonymous_code ?? "") ? "匿名答卷" : task.anonymous_code || "匿名答卷"}</strong><span>{task.assigned_to ? `${graderNames[task.assigned_to] ?? "已安排教师"} · ` : ""}{taskStatusLabels[task.status] ?? "待处理"}</span></div>
+        <div className={managementStyles.assignmentAnswer}><strong>{/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(task.anonymous_code ?? "") ? "匿名答卷" : task.anonymous_code || "匿名答卷"}</strong><span>{task.assigned_to ? `${graderNames[task.assigned_to] ?? "已安排教师"} · ` : ""}{taskStatusLabels[task.status] ?? "待处理"}</span></div>
         <Button type="link" disabled={Boolean(actioning)} onClick={() => { setViewingGroupKey(""); props.onSelectTask(task.id); }}>查看答卷</Button>
       </List.Item>} /> : null}
     </Drawer>

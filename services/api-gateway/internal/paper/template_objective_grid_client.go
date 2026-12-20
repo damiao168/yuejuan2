@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"github.com/google/uuid"
 )
 
@@ -31,7 +32,7 @@ func (s *DocumentImportService) analyzeObjectiveGrid(ctx context.Context, input 
 	// 仅执行一次有界 CPU 解析，不调用学校模型；浏览器取消会终止内部等待。
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/objective-grid", bytes.NewReader(body))
+	request, err := httpx.NewInternalRequest(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/objective-grid", bytes.NewReader(body))
 	if err != nil {
 		return ObjectiveGridAnalysis{}, err
 	}

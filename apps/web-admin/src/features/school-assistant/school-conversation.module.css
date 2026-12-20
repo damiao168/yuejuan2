@@ -1,0 +1,49 @@
+/* 图片预览挂在对话页外的门户。弹窗类只约束预览内容，其他样式留在当前对话内。 */
+:where(.conversation) :global(.school-conversation-context) { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 28px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
+:where(.conversation) :global(.school-conversation-context > span) { display: flex; min-width: 0; align-items: center; gap: 7px; }
+:where(.conversation) :global(.school-conversation-context strong) { overflow: hidden; color: var(--text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+:where(.conversation) :global(.school-conversation-context .ant-btn) { color: var(--text-muted); }
+:where(.conversation) :global(.school-conversation-suggestions) { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px; margin-top: 25px; }
+:where(.conversation) :global(.school-conversation-suggestions button) { border: 0; padding: 5px 0; background: transparent; color: var(--primary); font: inherit; font-size: 13px; cursor: pointer; }
+:where(.conversation) :global(.school-conversation-suggestions button:hover) { text-decoration: underline; }
+:where(.conversation) :global(.school-conversation-evidence) { margin: 0 0 12px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+:where(.conversation) :global(.school-conversation-tools) { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+:where(.conversation) :global(.school-conversation-tools li) { display: flex; align-items: center; gap: 7px; }
+:where(.conversation) :global(.school-conversation-tools small) { margin-left: auto; color: var(--text-muted); font-size: 11px; }
+:where(.conversation) :global(.school-conversation-tools .is-running svg) { animation: school-conversation-spin 1s linear infinite; }
+:where(.conversation) :global(.school-conversation-tools .is-failed) { color: #9d5f10; }
+:where(.conversation) :global(.school-conversation-sources .ant-collapse-header) { padding: 7px 0 !important; color: var(--text-muted) !important; font-size: 12px; }
+:where(.conversation) :global(.school-conversation-sources .ant-collapse-header-text > span) { display: flex; align-items: center; gap: 6px; }
+:where(.conversation) :global(.school-conversation-sources .ant-collapse-content-box) { padding: 0 0 8px !important; }
+:where(.conversation) :global(.school-conversation-sources section) { padding: 8px 0; border-top: 1px solid var(--border); }
+:where(.conversation) :global(.school-conversation-sources section > span) { margin-left: 10px; }
+:where(.conversation) :global(.school-conversation-sources p) { margin: 3px 0 0; }
+:where(.conversation) :global(.school-conversation-web-sources a) { display: inline-flex; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
+:where(.conversation) :global(.school-chat-web-search-control) { display: inline-flex; flex-shrink: 0; }
+:where(.conversation) :global(.school-chat-web-search.ant-btn) { white-space: nowrap; color: var(--text-muted); }
+:where(.conversation) :global(.school-chat-web-search.ant-btn.is-active) { color: var(--primary); background: #edf4ff; }
+:where(.conversation) :global(.school-conversation-actions) { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+:where(.conversation) :global(.school-conversation-failure) { margin-left: 43px; }
+:where(.conversation) :global(.school-conversation-failure .school-chat-send-error) { margin-left: 0; }
+.conversation :global(.school-chat-waiting) { align-items: flex-start; }
+:where(.conversation) :global(.school-chat-attachments > .is-image) { display: block; position: relative; width: 80px; height: 80px; padding: 4px; overflow: hidden; }
+:where(.conversation) :global(.school-chat-attachments .is-image > b),
+:where(.conversation) :global(.school-chat-attachments .is-image > small) { display: none; }
+:where(.conversation) :global(.school-chat-attachments .is-image > button:not(.school-conversation-image)) { position: absolute; top: 2px; right: 2px; background: rgba(255, 255, 255, .94); }
+:where(.conversation) :global(.school-chat-message-files > .school-conversation-image) { width: 160px; height: 160px; }
+/* 缩略图按钮和附件移除按钮分别定尺寸，避免输入区通用按钮样式把图片压成 22px。 */
+:where(.conversation) :global(.school-conversation-image), :where(.conversation) :global(.school-chat-attachments .school-conversation-image) { display: block; width: 100%; height: 100%; padding: 4px; overflow: hidden; border: 1px solid #dce3ec; border-radius: 8px; background: #fff; cursor: zoom-in; }
+:where(.conversation) :global(.school-conversation-image:hover), :where(.conversation) :global(.school-chat-attachments .school-conversation-image:hover) { border-color: #82a9df; background: #f7f9fc; }
+:where(.conversation) :global(.school-conversation-image:focus-visible) { outline: 2px solid #397acb; outline-offset: 2px; }
+:where(.conversation) :global(.school-conversation-image img) { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 5px; }
+.imagePreview :global(.ant-modal-body) { display: flex; justify-content: center; }
+.imagePreview :global(.ant-modal-body > img) { display: block; max-width: 100%; max-height: calc(100dvh - 160px); object-fit: contain; }
+.conversation:global(.is-compact) { grid-template-columns: minmax(0, 1fr); height: 100%; min-height: 0; }
+.conversation:global(.is-compact > .school-chat-history) { display: none; }
+.conversation:global(.is-compact .school-chat-mobile-menu) { display: inline-flex; }
+.conversation:global(.is-compact .school-chat-topbar) { padding: 0 18px; }
+.conversation:global(.is-compact .school-chat-model-status) { max-width: 190px; }
+.conversation:global(.is-compact .school-chat-messages), .conversation:global(.is-compact .school-chat-composer-wrap) { width: calc(100% - 32px); }
+@keyframes school-conversation-spin { to { transform: rotate(360deg); } }
+@media (max-width: 800px) { :where(.conversation) :global(.school-conversation-context) { padding-inline: 18px; } :where(.conversation) :global(.school-conversation-tools small) { max-width: 45%; text-align: right; } }
+@media (prefers-reduced-motion: reduce) { :where(.conversation) :global(.school-conversation-tools .is-running svg) { animation: none; } }

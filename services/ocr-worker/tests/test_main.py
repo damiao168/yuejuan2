@@ -12,6 +12,9 @@ def settings():
         username="ocr-worker",
         password="test-only",
         device="cpu",
+        ocr_runtime_enabled=True,
+        math_runtime_enabled=False,
+        paper_formula_runtime_enabled=False,
         engine="paddleocr",
         engine_version="pp-ocrv5",
         model_version="ppocr-v5-server",
@@ -26,10 +29,8 @@ def settings():
 
 
 class MainTests(unittest.TestCase):
-    def test_engine_is_ready_before_login_or_claim(self):
+    def test_worker_authenticates_and_claims_without_initializing_local_models(self):
         events = []
-        engine = Mock(model_version="ppocr-v5-server", device="cpu")
-        engine.initialize.side_effect = lambda: events.append("engine-ready")
         client = Mock(token=None)
         client.login.side_effect = lambda: events.append("login")
         runner = Mock()
@@ -42,29 +43,15 @@ class MainTests(unittest.TestCase):
 
         with (
             patch.object(worker_main, "load_settings", return_value=settings()),
-            patch.object(worker_main, "PaddleOCREngine", return_value=engine),
+            patch.object(worker_main, "VisionRecognition") as vision,
             patch.object(worker_main, "EduGradeClient", return_value=client),
             patch.object(worker_main, "OCRRunner", return_value=runner),
             self.assertRaises(KeyboardInterrupt),
         ):
             worker_main.main()
 
-        self.assertEqual(events, ["engine-ready", "login", "claim"])
-
-    def test_engine_initialization_failure_prevents_authentication(self):
-        engine = Mock(model_version="ppocr-v5-server", device="cpu")
-        engine.initialize.side_effect = RuntimeError("model unavailable")
-        client_class = Mock()
-
-        with (
-            patch.object(worker_main, "load_settings", return_value=settings()),
-            patch.object(worker_main, "PaddleOCREngine", return_value=engine),
-            patch.object(worker_main, "EduGradeClient", client_class),
-            self.assertRaisesRegex(RuntimeError, "model unavailable"),
-        ):
-            worker_main.main()
-
-        client_class.assert_not_called()
+        self.assertEqual(events, ["login", "claim"])
+        vision.assert_not_called()
 
 
 if __name__ == "__main__":

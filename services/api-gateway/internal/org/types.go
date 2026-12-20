@@ -47,12 +47,13 @@ type TenantProvision struct {
 }
 
 type School struct {
-	ID              string   `json:"id"`
-	TenantID        string   `json:"tenant_id"`
-	Name            string   `json:"name"`
-	Code            string   `json:"code"`
-	EducationStages []string `json:"education_stages"`
-	Status          string   `json:"status"`
+	ID                       string   `json:"id"`
+	TenantID                 string   `json:"tenant_id"`
+	Name                     string   `json:"name"`
+	Code                     string   `json:"code"`
+	EducationStages          []string `json:"education_stages"`
+	Status                   string   `json:"status"`
+	CurrentAcademicYearStart int      `json:"current_academic_year_start"`
 }
 
 type AcademicYear struct {

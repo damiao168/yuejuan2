@@ -42,7 +42,7 @@ export function ImageGradingModelForm({ tenantID, config, selection, busy, loadi
   }, [verifySaved, identity, selected, busy, loading, available, error]);
   return <section className="platform-document-model-form">
     <h3>自动阅卷模型</h3>
-    <p>生成评分建议，教师确认最终分数。本校自动阅卷独立配置 API 模型，不回退本地模型。</p>
+    <p>生成评分建议，教师确认最终分数。本校自动阅卷使用独立配置的 API 模型。</p>
     <p>当前设置：{selected ? config.model_name : selection?.mode === "model" ? "已选择其他 API 模型" : "尚未配置"}</p>
     {error ? <Alert type="error" message={error} action={<Button onClick={onRefresh}>刷新设置</Button>} /> : null}
     {probeResult ? <Alert type={probeResult.ok ? "success" : "error"} showIcon message={probeResult.text} /> : null}

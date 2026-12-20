@@ -27,13 +27,19 @@ func (h *Handler) CompleteOMR(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusConflict, "omr_task_mismatch", "worker task does not belong to this OMR run")
 		return
 	}
-	overlay, err := h.files.Get(r.Context(), user.TenantID, input.OverlayFileAssetID)
-	// 叠加图必须属于当前 OMR 运行且哈希一致，避免把其他考试的识别产物写入本题。
-	if err != nil || overlay.ExamID != run.ExamID || overlay.OwnerType != "omr_evidence" || overlay.OwnerID != run.ID || overlay.HashSHA256 != input.OverlaySHA256 {
-		httpx.Error(w, r, http.StatusBadRequest, "omr_overlay_invalid", "OMR overlay has an invalid owner, hash, or exam")
+	if capability, ok := workerruntime.TaskCapabilityFromContext(r.Context()); ok && (capability.ID != input.TaskID || capability.LeaseToken != input.LeaseToken) {
+		httpx.Error(w, r, http.StatusConflict, "omr_task_mismatch", "worker result does not match the authorized lease")
 		return
 	}
-	out, questionGrade, err := h.scoringStore().ApplyOMRResult(r.Context(), user.TenantID, run.ID, user.ID, input, h.engine)
+	if task.Status != workerruntime.StatusSucceeded {
+		// 新结果先核对证据的所属运行和文件摘要。成功回执核对首次请求，无需重新打开历史文件。
+		overlay, err := h.files.Get(r.Context(), user.TenantID, input.OverlayFileAssetID)
+		if err != nil || overlay.ExamID != run.ExamID || overlay.OwnerType != "omr_evidence" || overlay.OwnerID != run.ID || overlay.HashSHA256 != input.OverlaySHA256 {
+			httpx.Error(w, r, http.StatusBadRequest, "omr_overlay_invalid", "OMR overlay has an invalid owner, hash, or exam")
+			return
+		}
+	}
+	out, questionGrade, applied, err := h.scoringStore().SubmitOMRResultCommand(r.Context(), user.TenantID, run.ID, user.ID, input, h.engine)
 	if err != nil {
 		if isOMRRuntimeCompletionError(err) {
 			httpx.Error(w, r, http.StatusConflict, "omr_task_completion_failed", "OMR task lease or result is no longer valid")
@@ -42,7 +48,9 @@ func (h *Handler) CompleteOMR(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, r, err)
 		return
 	}
-	h.auditAction(r, "grading.omr_completed", "omr_run", out.ID, "complete OMR extraction")
+	if applied {
+		h.auditAction(r, "grading.omr_completed", "omr_run", out.ID, "complete OMR extraction")
+	}
 	response := map[string]any{"omr_run": out}
 	if questionGrade != nil {
 		response["question_grade"] = questionGrade

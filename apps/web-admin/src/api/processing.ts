@@ -1,9 +1,4 @@
-import {
-  EduGradeApi,
-  type ProcessingExceptionSeverity,
-  type ProcessingExceptionStatus,
-  type ProcessingStage
-} from "@edugrade/sdk";
+import { EduGradeApi, type operations } from "@edugrade/sdk";
 import { apiClient } from "./client";
 
 export type {
@@ -14,15 +9,8 @@ export type {
   ProcessingSummary
 } from "@edugrade/sdk";
 
-export interface ProcessingExceptionFilter {
-  examId: string;
-  severity?: ProcessingExceptionSeverity;
-  stage?: ProcessingStage;
-  status?: ProcessingExceptionStatus;
-  subject?: string;
-  limit?: number;
-  cursor?: string;
-}
+export type ProcessingExceptionFilter = Omit<NonNullable<operations["listProcessingExceptions"]["args"]["query"]>, "exam_id">
+  & { examId: string };
 
 const processingApi = new EduGradeApi(apiClient);
 

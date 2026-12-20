@@ -21,7 +21,7 @@
                │ Jobs / leases / signed file URLs
 ┌──────────────▼───────────────────────────────────────────────┐
 │ Data & Infra                                                  │
-│ PostgreSQL │ Redis │ MinIO/S3 │ Qdrant │ Logs │ Metrics      │
+│ PostgreSQL │ Redis │ MinIO/S3 │ Logs │ Metrics               │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -153,15 +153,7 @@ OCR 服务通过统一 Adapter 暴露能力。
 
 ### 7.2 Redis
 
-用途：
-
-- 登录会话和短期缓存。
-- 任务队列状态。
-- 分布式锁。
-- 限流计数。
-- 文件上传分片状态。
-
-Redis 不存放长期成绩、答卷正文或审计主记录。
+Redis 为登录尝试、微信入口和公开学校名称查询提供跨实例限流。登录会话、后台任务与租约、采集上传会话均保存在 PostgreSQL。
 
 ### 7.3 MinIO/S3
 
@@ -180,14 +172,14 @@ Redis 不存放长期成绩、答卷正文或审计主记录。
 
 ### 7.4 Qdrant
 
-用途：
+规划用途：
 
 - 样例答案向量。
 - 相似答案检索。
 - 同类答案分组。
 - 后续辅助一致性检查。
 
-第一版可只保留接口和集合设计，不要求真实向量检索上线。
+当前 Compose 通过 `vector-search` profile 提供可选容器。网关在配置 URL 后检查其健康，业务向量读写仍待接入。
 
 ## 8. 对象存储设计
 
@@ -309,18 +301,20 @@ pending -> running -> needs_manual_review
 
 ## 14. 私有化部署架构
 
-第一版私有化部署：
+默认 Compose 部署包含以下组件。启用向量服务的配置见[私有化部署说明](../deployment/private-deployment.md)。
 
 ```text
 nginx
-  -> web-admin static files
-  -> backend API
-backend
+  -> web-admin
+  -> api-gateway
+api-gateway
   -> postgres
   -> redis
   -> minio
-  -> qdrant
-  -> ai-services
+edugrade-worker
+  -> postgres
+  -> minio
+  -> grading-agent
 ```
 
 要求：
@@ -385,7 +379,7 @@ API -> Queue: preprocessing job
 - 文件类型白名单。
 - 文件大小限制。
 - 文件 hash 防重复。
-- 分片状态存 Redis。
+- PostgreSQL 保存采集上传会话及完成状态。启用 MinIO 原生分片时，分片数据由 MinIO 保存。
 - 上传完成后写审计。
 - 私有文件下载必须鉴权。
 

@@ -11,9 +11,7 @@ vi.mock("../../../api/configuration", () => ({ getExamReadiness }));
 
 vi.mock("../../school-assistant/SchoolAssistantProvider", () => ({ useSchoolAssistantContext: () => null }));
 vi.mock("@edugrade/ui", () => ({
-  WorkspaceLayout: ({ header, children }: { header: ReactNode; children: ReactNode }) => <>{header}{children}</>,
-  ExamStageIndicator: ({ stage }: { stage?: { label: string } }) => <span aria-label="当前考试阶段">{stage?.label}</span>, QualityIndicator: () => null,
-  StatusBadge: ({ children }: { children: ReactNode }) => <span>{children}</span>
+  WorkspaceLayout: ({ header, children }: { header: ReactNode; children: ReactNode }) => <>{header}{children}</>
 }));
 vi.mock("antd", () => ({
   Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => <button onClick={onClick}>{children}</button>,

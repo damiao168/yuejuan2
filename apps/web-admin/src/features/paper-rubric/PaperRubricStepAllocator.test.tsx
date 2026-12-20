@@ -3,6 +3,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaperRubricStepAllocator } from "./PaperRubricStepAllocator";
 
+// 分段操作仍保留原始公式文本，公式排版和按需加载由 MathMarkdown 的用例覆盖。
+vi.mock("../../components/common/MathMarkdown", () => ({
+  MathMarkdown: ({ children, className }: { children: string; className?: string }) => <span className={className}>{children}</span>,
+}));
+
 const lines = ["设 $x=1$", "代入得 $y=x+2$", "因此 $y=3$", "核对定义域成立"].map((content, index) => ({ id: `step-${index + 1}`, position: index + 1, content }));
 
 beforeEach(() => {
@@ -11,18 +16,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 function selectLine(position: number) {
-  fireEvent.click(screen.getByRole("checkbox", { name: `选择第 ${position} 行` }));
+  fireEvent.click(screen.getByLabelText(`选择第 ${position} 行`));
 }
 
 function score(value: string, label = "本段分值") {
-  fireEvent.change(screen.getByRole("spinbutton", { name: label }), { target: { value } });
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+function clickAction(text: string) {
+  const button = screen.getByText(text).closest("button");
+  if (!button) throw new Error(`Missing action button: ${text}`);
+  fireEvent.click(button);
 }
 
 function addGroup(start: number, end: number, value: string) {
   selectLine(start);
   if (start !== end) selectLine(end);
   score(value);
-  fireEvent.click(screen.getByRole("button", { name: "添加为采分点" }));
+  clickAction("添加为采分点");
 }
 
 describe("PaperRubricStepAllocator", () => {
@@ -134,7 +145,8 @@ describe("PaperRubricStepAllocator", () => {
     const view = render(<PaperRubricStepAllocator {...props} lines={lines} />);
     addGroup(1, 2, "4");
     addGroup(3, 4, "6");
-    fireEvent.click(screen.getByRole("button", { name: "采用分段结果" }));
+    clickAction("采用分段结果");
+    expect(onApply).toHaveBeenCalledTimes(1);
     const preservedID = onApply.mock.calls[0][0][1].id;
     const changed = [
       { id: "split-a", position: 1, content: "设" },
@@ -145,10 +157,11 @@ describe("PaperRubricStepAllocator", () => {
     expect(screen.getByText("已分配 6 / 10 分")).toBeTruthy();
     expect(screen.getByText("解答内容或分段边界已改变，已移除 1 个受影响采分段，请重新配分。其他采分段已保留。")).toBeTruthy();
     expect(screen.getByText("采分点 1 · 6 分")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "在第 3 行结束采分段" }));
+    fireEvent.click(screen.getByLabelText("在第 3 行结束采分段"));
     score("4");
-    fireEvent.click(screen.getByRole("button", { name: "添加为采分点" }));
-    fireEvent.click(screen.getByRole("button", { name: "采用分段结果" }));
+    clickAction("添加为采分点");
+    clickAction("采用分段结果");
+    expect(onApply).toHaveBeenCalledTimes(2);
     expect(onApply.mock.calls[1][0][1]).toEqual(expect.objectContaining({ id: preservedID, score: 6 }));
   });
 

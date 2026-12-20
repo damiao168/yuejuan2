@@ -57,11 +57,11 @@ func collectionSummaryTx(ctx context.Context, q collectionQueryer, tenantID, exa
 	if err != nil {
 		return out, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var x CollectionEntry
 		var facts collectionEntryFacts
 		if err = rows.Scan(&x.StudentID, &x.StudentNo, &x.StudentName, &x.ClassName, &facts.submissions, &x.SubmissionID, &facts.identity, &facts.quality, &x.BatchID, &x.ActualPages, &facts.ready, &facts.bad, &facts.numbers, &facts.minNo, &facts.maxNo, &facts.groupBad); err != nil {
-			rows.Close()
 			return out, err
 		}
 		x.ExpectedPages = out.PagesPerStudent
@@ -203,10 +203,10 @@ func (s *PostgresStore) CompleteCollection(ctx context.Context, tenantID, examID
 	if err != nil {
 		return CollectionSummary{}, ErrConflict
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
 			return CollectionSummary{}, err
 		}
 	}

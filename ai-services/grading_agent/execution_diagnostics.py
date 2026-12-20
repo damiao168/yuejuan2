@@ -3,7 +3,7 @@
 import copy
 from collections.abc import Mapping
 
-from .errors import AgentError
+from .errors import CIRCUIT_OPEN, AgentError, InvalidServiceResponse
 
 LEGACY_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens")
 CACHE_TOKEN_FIELDS = ("cached_input_tokens", "cache_write_input_tokens", "uncached_input_tokens")
@@ -219,11 +219,19 @@ def completed_content(response, facts, request_id, *, native=False, native_parts
 
 
 def terminal_execution_error(error):
+    if isinstance(error, InvalidServiceResponse):
+        # 只有取得模型输出后才会拼装响应。即使诊断本身已损坏，也必须重放失败，不能释放同键再发。
+        return True
     facts = error.execution_diagnostics
+    if error.code == CIRCUIT_OPEN:
+        # 只缓存已有实际派发的失败，避免恢复后同一身份重新消耗此前的供应商用量。
+        return bool(facts and facts["provider_request_count"])
     return bool(facts and facts.get("failure_kind") in FAILURE_KINDS and not error.retryable)
 
 
 def repairable_model_error(error):
+    if isinstance(error, InvalidServiceResponse):
+        return False
     facts = error.execution_diagnostics or {}
     if facts and facts.get("finish_outcome") != "completed" and error.code in {"model_output_invalid", "capability_not_supported"}:
         return False
@@ -241,6 +249,9 @@ def attach_failure(facts, error):
         result["failure_kind"] = kind
         result["recovery_blocked_reason"] = "not_enabled"
     error.execution_diagnostics = sanitize_execution_diagnostics(result)
+    if isinstance(error, InvalidServiceResponse) and error.execution_diagnostics is None:
+        # 用量状态与数字矛盾时标记无效，保留可核对的派发次数。不推测缺失的用量、次数或结束原因。
+        error.execution_diagnostics = sanitize_execution_diagnostics({**result, "usage_status": "invalid"})
     return result
 
 
@@ -258,8 +269,13 @@ def merge_attempt_diagnostics(accumulated, latest, *, attempts, fallback_usage=N
         if usage:
             latest["usage"] = usage
     prior_status = accumulated.get("usage_status") if accumulated else None
+    prior_count = (accumulated or {}).get("provider_request_count", 0)
+    latest_count = latest.get("provider_request_count", 1)
     status = latest["usage_status"]
-    if prior_status:
+    if prior_count and not latest_count:
+        # 观察已计费、后续判分被熔断时，未派发的环节不能把已知供应商用量降为不完整。
+        status = prior_status
+    elif prior_count and prior_status:
         if "invalid" in {prior_status, status}:
             status = "invalid"
         elif prior_status == status == "reported":
@@ -270,8 +286,6 @@ def merge_attempt_diagnostics(accumulated, latest, *, attempts, fallback_usage=N
             status = "partial"
     usage = dict((accumulated or {}).get("usage", {}))
     latest_usage = latest.get("usage", {})
-    prior_count = (accumulated or {}).get("provider_request_count", 0)
-    latest_count = latest.get("provider_request_count", 1)
     for key, value in latest_usage.items():
         if key not in TOKEN_FIELDS:
             continue

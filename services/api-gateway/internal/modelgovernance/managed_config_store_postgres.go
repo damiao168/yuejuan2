@@ -79,9 +79,9 @@ INSERT INTO managed_model_api_config(
   last_test_latency_ms,last_tested_at,last_successful_tested_at,last_probe_mode,last_capability_status,last_capability_message,
   last_capability_tested_at,last_capability_probe_version,last_capability_usage,last_capability_diagnostic,
   config_source,provider_registry_version,created_by,
-  last_text_status,last_text_message,last_text_tested_at,last_text_usage,last_text_diagnostic,data_policy
+  last_text_status,last_text_message,last_text_tested_at,last_text_usage,last_text_diagnostic,data_policy,encryption_key_id
 )
-VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::timestamptz,CASE WHEN $15='success' THEN $18::timestamptz ELSE NULL END,$19,$20,$21,$22,$23,$24::jsonb,$25::jsonb,$26,$27,NULLIF($28,'')::uuid,$29,$30,$31,$32::jsonb,$33::jsonb,$34::jsonb)
+VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::timestamptz,CASE WHEN $15='success' THEN $18::timestamptz ELSE NULL END,$19,$20,$21,$22,$23,$24::jsonb,$25::jsonb,$26,$27,NULLIF($28,'')::uuid,$29,$30,$31,$32::jsonb,$33::jsonb,$34::jsonb,$35)
 RETURNING `+managedAPIConfigColumns+`
 `, id, tenantID, normalized.ProviderKey, normalized.DisplayName, normalized.AdapterType,
 		normalized.BaseURL, normalized.ModelName, normalized.ModelVersion, normalized.Region,
@@ -89,7 +89,7 @@ RETURNING `+managedAPIConfigColumns+`
 		probe.Status, probe.Message, probe.Latency, probe.TestedAt, probe.Mode,
 		probe.CapabilityStatus, probe.CapabilityMessage, probe.CapabilityTestedAt, probe.CapabilityVersion, probe.CapabilityUsage, probe.CapabilityDiagnostic,
 		normalized.ConfigSource, normalized.ProviderRegistryVersion, actorID,
-		probe.TextStatus, probe.TextMessage, probe.TextTestedAt, probe.TextUsage, probe.TextDiagnostic, string(dataPolicy))
+		probe.TextStatus, probe.TextMessage, probe.TextTestedAt, probe.TextUsage, probe.TextDiagnostic, string(dataPolicy), s.credentialCipher.activeID)
 	item, err := scanManagedAPIConfig(row)
 	if err != nil {
 		return ManagedAPIConfig{}, mapStoreError(err)
@@ -147,6 +147,7 @@ func (s *PostgresStore) UpdateManagedAPIConfig(ctx context.Context, tenantID, id
 	// 更新原子核对检测时的版本；冲突时事务回滚，先前的默认项切换也不会生效。
 	// 更新时间至少前进一微秒，避免等待行锁或系统时钟回退造成版本重复。
 	// 不单独读取旧预算：在同一行更新中决定保留或重置，避免配置并发切换时串用另一模型的窗口。
+	// 只有提交新凭据时才一起更换密文、nonce 和密钥 ID，元数据修改不影响原来的解密方式。
 	row := tx.QueryRowContext(ctx, `
 UPDATE managed_model_api_config
 SET display_name=$3,adapter_type=$4,base_url=$5,model_name=$6,model_version=$7,region=$8,
@@ -156,6 +157,7 @@ SET display_name=$3,adapter_type=$4,base_url=$5,model_name=$6,model_version=$7,r
       ELSE data_policy END,
     credential_ciphertext=CASE WHEN $9::bytea IS NULL THEN credential_ciphertext ELSE $9::bytea END,
     credential_nonce=CASE WHEN $10::bytea IS NULL THEN credential_nonce ELSE $10::bytea END,
+    encryption_key_id=CASE WHEN $9::bytea IS NULL THEN encryption_key_id ELSE $36 END,
     credential_hint=CASE WHEN $9::bytea IS NULL THEN credential_hint ELSE $11 END,
     status=$12,is_default=$13,
     last_test_status=CASE WHEN $14 THEN $15 WHEN $9::bytea IS NULL AND adapter_type=$4 AND base_url=$5 AND model_name=$6 AND model_version=$7 AND region=$8 THEN last_test_status ELSE 'untested' END,
@@ -186,7 +188,7 @@ RETURNING `+managedAPIConfigColumns+`
 		probe.UpdateCapability, probe.CapabilityStatus, probe.CapabilityMessage, probe.CapabilityTestedAt,
 		probe.CapabilityVersion, probe.CapabilityUsage, probe.CapabilityDiagnostic, expectedUpdatedAt,
 		probe.UpdateText, probe.TextStatus, probe.TextMessage, probe.TextTestedAt, probe.TextUsage, probe.TextDiagnostic,
-		contextPolicyJSON, normalized.CredentialOnly)
+		contextPolicyJSON, normalized.CredentialOnly, s.credentialCipher.activeID)
 	item, err := scanManagedAPIConfig(row)
 	if err != nil {
 		if expectedUpdatedAt != nil && errors.Is(err, sql.ErrNoRows) {
@@ -256,13 +258,14 @@ func (s *PostgresStore) GetManagedAPIConnection(ctx context.Context, tenantID, i
 	}
 	// 配置和加密密钥由同一条查询读取，不能把两次查询期间不同版本的内容拼成连接。
 	var ciphertext, nonce []byte
-	row := s.db.QueryRowContext(ctx, `SELECT `+managedAPIConfigColumns+`,credential_ciphertext,credential_nonce
+	var keyID string
+	row := s.db.QueryRowContext(ctx, `SELECT `+managedAPIConfigColumns+`,credential_ciphertext,credential_nonce,encryption_key_id
 FROM managed_model_api_config WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, id)
-	item, err := scanManagedAPIConfig(row, &ciphertext, &nonce)
+	item, err := scanManagedAPIConfig(row, &ciphertext, &nonce, &keyID)
 	if err != nil {
 		return ManagedAPIConnection{}, mapStoreError(err)
 	}
-	apiKey, err := s.credentialCipher.Decrypt(ciphertext, nonce, tenantID, id)
+	apiKey, err := s.credentialCipher.Decrypt(keyID, ciphertext, nonce, tenantID, id)
 	if err != nil {
 		return ManagedAPIConnection{}, err
 	}

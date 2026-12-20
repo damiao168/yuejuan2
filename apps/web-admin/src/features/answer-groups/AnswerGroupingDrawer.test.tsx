@@ -1,16 +1,24 @@
 // @vitest-environment jsdom
 import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnswerGroup, AnswerGroupMemberContext, AnswerGroupMetrics, TeacherReferenceCase } from "@edugrade/sdk";
 import { AnswerGroupingDrawer } from "./AnswerGroupingDrawer";
 
-const mocks = vi.hoisted(() => ({ questions: vi.fn(), groups: vi.fn(), metrics: vi.fn(), build: vi.fn(), rollback: vi.fn(),
+const mocks = vi.hoisted(() => ({ questions: vi.fn(), groups: vi.fn(), detail: vi.fn(), metrics: vi.fn(), build: vi.fn(), rollback: vi.fn(),
   review: vi.fn(), save: vi.fn(), confirm: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn(),
-  reads: new Map<string, (value: AnswerGroupMemberContext) => void>() }));
+  detailsById: new Map<string, AnswerGroup>(), reads: new Map<string, (value: AnswerGroupMemberContext) => void>() }));
 vi.mock("../../api/papers", () => ({ listQuestions: mocks.questions }));
-vi.mock("../../components/TaskScoringReference", () => ({ TaskScoringReference: () => <span>本组冻结评分依据</span> }));
-vi.mock("../../api/answerGroups", () => ({ listAnswerGroups: mocks.groups, getAnswerGroupMetrics: mocks.metrics,
+vi.mock("../shared/TaskScoringReference", () => ({ TaskScoringReference: () => <span>本组冻结评分依据</span> }));
+vi.mock("../../api/answerGroups", () => ({ listAnswerGroupSummaries: async (examId: string, questionId: string, cursor: string) => {
+    const page = await (cursor ? mocks.groups(examId, questionId, cursor) : mocks.groups(examId, questionId));
+    for (const group of page.answer_groups) mocks.detailsById.set(group.id, group);
+    return {
+      answer_group_summaries: page.answer_groups.map(({ id, member_count, homogeneity, status, minimum_sample, reviewed_sample_count }: AnswerGroup) =>
+        ({ id, member_count, homogeneity, status, minimum_sample, reviewed_sample_count })),
+      teacher_reference_cases: page.teacher_reference_cases, has_more: Boolean(page.next_cursor), next_cursor: page.next_cursor ?? ""
+    };
+  }, getAnswerGroup: mocks.detail, getAnswerGroupMetrics: mocks.metrics,
   buildAnswerGroups: mocks.build, confirmAnswerGroup: mocks.confirm, reviewAnswerGroupSample: mocks.review, rollbackAnswerGroup: mocks.rollback, saveAnswerGroupDecision: mocks.save }));
 vi.mock("./AnswerGroupSampleEvidence", () => ({
   AnswerGroupSampleEvidence: ({ groupId, segmentId, onRead }: { groupId: string; segmentId: string; onRead: (value: AnswerGroupMemberContext) => void }) => {
@@ -50,7 +58,10 @@ function group(id: string, count: number, questionId = "question"): AnswerGroup 
     homogeneity: 0.9, status: "sampling", minimum_sample: 2, reviewed_sample_count: 0, can_confirm: false, members: [], created_at: "", updated_at: "" };
 }
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); mocks.reads.clear(); });
+beforeEach(() => {
+  mocks.detail.mockImplementation(async (id: string) => ({ answer_group: mocks.detailsById.get(id) }));
+});
+afterEach(() => { cleanup(); vi.resetAllMocks(); mocks.detailsById.clear(); mocks.reads.clear(); });
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -115,8 +126,57 @@ describe("答案分组可访问选择", () => {
     expect(document.body.textContent).not.toContain("short_answer");
     expect(first.getAttribute("type")).toBe("button"); expect(second.getAttribute("type")).toBe("button");
     expect(first.getAttribute("aria-pressed")).toBe("true"); expect(second.getAttribute("aria-pressed")).toBe("false");
+    expect(mocks.detail.mock.calls).toEqual([["A"]]);
     fireEvent.click(second);
     expect(first.getAttribute("aria-pressed")).toBe("false"); expect(second.getAttribute("aria-pressed")).toBe("true");
+    expect(mocks.detail.mock.calls).toEqual([["A"], ["B"]]);
+  });
+
+  it("按游标翻页只读所选组，迟到的旧详情不会替换当前页", async () => {
+    const oldDetail = deferred<{ answer_group: AnswerGroup }>();
+    mocks.detail.mockImplementationOnce(() => oldDetail.promise);
+    mocks.groups.mockImplementation((_examId: string, questionId: string, cursor?: string) => Promise.resolve(cursor
+      ? { answer_groups: [confirmedGroup("A")], teacher_reference_cases: [] }
+      : { answer_groups: [group("first", 12, questionId), group("unselected", 9, questionId)], teacher_reference_cases: [], next_cursor: "page-two" }));
+    mocks.metrics.mockResolvedValue({ metrics: undefined });
+    render(<AnswerGroupingDrawer open examId="exam" initialQuestionId="A" availableQuestions={questionChoices} canManage onClose={vi.fn()} />);
+
+    await screen.findByText("正在加载答案组详情");
+    expect(mocks.detail.mock.calls).toEqual([["first"]]);
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByRole("button", { name: "回滚候选" });
+    expect(mocks.groups.mock.calls).toEqual([["exam", "A"], ["exam", "A", "page-two"]]);
+    expect(mocks.detail.mock.calls).toEqual([["first"], ["A-group"]]);
+    expect(mocks.metrics).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      oldDetail.resolve({ answer_group: group("first", 12, "A") });
+      await oldDetail.promise;
+    });
+    expect(screen.getByRole("button", { name: "回滚候选" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    await screen.findByRole("button", { name: /12 份答案/ });
+    expect(mocks.groups).toHaveBeenLastCalledWith("exam", "A");
+    expect(mocks.detail).toHaveBeenLastCalledWith("first");
+  });
+
+  it("回滚后重新读取当前游标和当前组，并用最新详情更新操作入口", async () => {
+    let selected = confirmedGroup("A");
+    mocks.groups.mockImplementation((_examId: string, questionId: string, cursor?: string) => Promise.resolve(cursor
+      ? { answer_groups: [selected, group("neighbor", 1, questionId)], teacher_reference_cases: [] }
+      : { answer_groups: [group("first", 12, questionId)], teacher_reference_cases: [], next_cursor: "page-two" }));
+    mocks.metrics.mockResolvedValue({ metrics: undefined });
+    mocks.rollback.mockImplementation(async () => { selected = { ...selected, status: "rolled_back" }; return {}; });
+    render(<AnswerGroupingDrawer open examId="exam" initialQuestionId="A" availableQuestions={questionChoices} canManage onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    fireEvent.click(await screen.findByRole("button", { name: "回滚候选" }));
+    fireEvent.change(screen.getByLabelText("回滚原因"), { target: { value: "候选需人工处理" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认回滚" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "回滚候选" })).toBeNull());
+    expect(mocks.rollback).toHaveBeenCalledWith("A-group", "A-rollback", "候选需人工处理");
+    expect(mocks.groups.mock.calls).toEqual([["exam", "A"], ["exam", "A", "page-two"], ["exam", "A", "page-two"]]);
+    expect(mocks.detail.mock.calls).toEqual([["first"], ["A-group"], ["A-group"]]);
   });
 
   it("按代表、边界、异常排序展示独立角色颜色和抽检状态", async () => {

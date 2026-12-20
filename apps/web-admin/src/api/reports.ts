@@ -1,148 +1,39 @@
-import { executeBusinessCommand } from "./businessCommand";
+import { EduGradeApi } from "@edugrade/sdk";
+import { downloadAsyncExport, type AsyncExportAttempt } from "./asyncExport";
+import { assertBusinessCommandSession, executeBusinessCommand, getBusinessCommandSession, hasPersistedBusinessCommand, type BusinessCommandAttempt } from "./businessCommand";
 import { apiClient } from "./client";
 
-export interface ReportEmptyState {
-  empty: boolean;
-  reason?: string;
+const reportReadApi = new EduGradeApi(apiClient);
+
+// 异步导出需要禁用缓存并拒绝重定向，普通报表查询沿用管理端的请求选项。
+const reportApi = new EduGradeApi({
+  request: (path, options) => apiClient.request(path, { ...options, cache: "no-store", redirect: "error" }),
+  requestBlob: (path, options) => apiClient.requestBlob(path, { ...options, cache: "no-store", redirect: "error" })
+});
+
+export type {
+  ClassComparison, ClassReport, ErrorClue, GradingQualityReport, KnowledgeMastery, OptionCount,
+  OverviewReport, QuestionAnalysis, QuestionWeakness, ReportEmptyState, ReportMetric,
+  ScoreDistributionBucket, ScoreStats
+} from "@edugrade/sdk";
+
+export async function getReportOverview(examId: string, signal?: AbortSignal) {
+  return reportReadApi.getReportOverview({ path: { examId }, ...(signal ? { signal } : {}) });
 }
 
-export interface ReportMetric {
-  // 不可计算与实际为零分别表示；展示前先看 available，并按 reason 解释缺失原因。
-  available: boolean;
-  value: number;
-  numerator?: number;
-  denominator?: number;
-  reason?: string;
+export async function listClassReports(examId: string, signal?: AbortSignal) {
+  return reportReadApi.listClassReports({ path: { examId }, ...(signal ? { signal } : {}) });
 }
 
-export interface ScoreDistributionBucket {
-  label: string;
-  min: number;
-  max: number;
-  count: number;
+export async function listQuestionReports(examId: string, signal?: AbortSignal) {
+  return reportReadApi.listQuestionReports({ path: { examId }, ...(signal ? { signal } : {}) });
 }
 
-export interface ScoreStats {
-  count: number;
-  average: number;
-  highest: number;
-  lowest: number;
-  median: number;
-  stddev: number;
-  pass_rate: number;
-  excellent_rate: number;
-  distribution: ScoreDistributionBucket[];
+export async function getGradingQualityReport(examId: string, signal?: AbortSignal) {
+  return reportReadApi.getGradingQualityReport({ path: { examId }, ...(signal ? { signal } : {}) });
 }
 
-export interface ClassComparison {
-  class_id: string;
-  class_name: string;
-  student_count: number;
-  average: number;
-  median: number;
-  pass_rate: number;
-  excellent_rate: number;
-}
-
-export interface OptionCount {
-  option: string;
-  count: number;
-}
-
-export interface ErrorClue {
-  question_id?: string;
-  question_no?: string;
-  source: string;
-  text: string;
-  count?: number;
-}
-
-export interface KnowledgeMastery {
-  knowledge_point: string;
-  score: number;
-  max_score: number;
-  mastery_rate: number;
-  question_count: number;
-}
-
-export interface QuestionWeakness {
-  question_id: string;
-  question_no: string;
-  wrong_count: number;
-  score_rate: number;
-}
-
-export interface QuestionAnalysis {
-  question_id: string;
-  question_no: string;
-  question_type: string;
-  max_score: number;
-  average_score: number;
-  score_rate: number;
-  correct_rate: number;
-  difficulty: number;
-  discrimination: number;
-  knowledge_points: string[];
-  option_distribution?: OptionCount[];
-  option_empty?: ReportEmptyState;
-  frequent_errors?: ErrorClue[];
-}
-
-export interface OverviewReport {
-  exam_id: string;
-  empty?: ReportEmptyState;
-  student_count: number;
-  published_count: number;
-  stats: ScoreStats;
-  class_comparisons: ClassComparison[];
-  question_score_rates: QuestionAnalysis[];
-}
-
-export interface ClassReport {
-  class_id: string;
-  class_name: string;
-  student_count: number;
-  stats: ScoreStats;
-  frequent_wrong_questions: QuestionWeakness[];
-  weak_knowledge_points: KnowledgeMastery[];
-}
-
-export interface GradingQualityReport {
-  exam_id: string;
-  total_segments: number;
-  ai_grade_count: number;
-  ai_accepted_count: number;
-  ai_adoption_rate: ReportMetric;
-  human_comparable_count: number;
-  human_modified_count: number;
-  human_modification_rate: ReportMetric;
-  double_mark_session_count: number;
-  average_double_mark_diff: ReportMetric;
-  max_double_mark_diff: ReportMetric;
-  arbitration_count: number;
-  ocr_task_count: number;
-  ocr_failed_count: number;
-  ocr_failure_rate: ReportMetric;
-  low_confidence_review_count: number;
-}
-
-export async function getReportOverview(examId: string) {
-  return apiClient.request<{ overview: OverviewReport }>(`/api/v1/exams/${encodeURIComponent(examId)}/reports/overview`);
-}
-
-export async function listClassReports(examId: string) {
-  return apiClient.request<{ classes: ClassReport[] }>(`/api/v1/exams/${encodeURIComponent(examId)}/reports/classes`);
-}
-
-export async function listQuestionReports(examId: string) {
-  return apiClient.request<{ questions: QuestionAnalysis[] }>(`/api/v1/exams/${encodeURIComponent(examId)}/reports/questions`);
-}
-
-export async function getGradingQualityReport(examId: string) {
-  return apiClient.request<{ grading_quality: GradingQualityReport }>(`/api/v1/exams/${encodeURIComponent(examId)}/reports/grading-quality`);
-}
-
-export async function exportLearningReport(examId: string) {
+export async function exportLearningReport(examId: string, attempt?: BusinessCommandAttempt) {
   return executeBusinessCommand("report.export", examId, null,
     commandId => apiClient.requestBlob(`/api/v1/exams/${encodeURIComponent(examId)}/reports/export`, { method: "POST", headers: { "Idempotency-Key": commandId } }),
     value => {
@@ -151,5 +42,40 @@ export async function exportLearningReport(examId: string) {
       // atob 的每个字符都是一个字节，不涉及 UTF-16 代理对合并。
       const bytes = Uint8Array.from(atob(result.Content), character => character.codePointAt(0) ?? 0);
       return { blob: new Blob([bytes], { type: result.ContentType }), contentType: result.ContentType, filename: result.Filename, watermark: result.Watermark };
-    });
+    }, attempt);
+}
+
+type LearningReportExportAttempt = AsyncExportAttempt & { legacyCommand?: BusinessCommandAttempt };
+
+export async function exportLearningReportAsync(examId: string, attempt: LearningReportExportAttempt, signal: AbortSignal) {
+  const session = getBusinessCommandSession();
+  const ensureCurrent = () => {
+    signal.throwIfAborted();
+    assertBusinessCommandSession(session);
+  };
+  const legacy = () => {
+    ensureCurrent();
+    // 另一个页面可能已清理共享记录，同一次导出仍按最初的同步命令 ID 恢复。
+    attempt.legacyCommand ??= {};
+    return exportLearningReport(examId, attempt.legacyCommand);
+  };
+  ensureCurrent();
+  // 新尝试优先接续该考试的旧命令。异步尝试即使未拿到任务号，也继续使用原入口。
+  if (!attempt.exportId && attempt.route === undefined && hasPersistedBusinessCommand("report.export", examId, session)) {
+    attempt.route = "legacy";
+  }
+  const result = await downloadAsyncExport("学情报告", attempt, signal,
+    () => reportApi.createExamReportExport({ path: { examId }, headers: { "Idempotency-Key": attempt.idempotencyKey }, signal }),
+    exportId => {
+      ensureCurrent();
+      return reportApi.getExamReportExport({ path: { examId, exportId }, signal });
+    },
+    exportId => {
+      ensureCurrent();
+      return reportApi.downloadExamReportExport({ path: { examId, exportId }, signal });
+    },
+    legacy
+  );
+  ensureCurrent();
+  return result;
 }

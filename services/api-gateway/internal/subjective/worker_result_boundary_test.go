@@ -99,6 +99,74 @@ func TestWorkerResultHTTPReplaysOnlyOriginalSubmittedEvidence(t *testing.T) {
 	}
 }
 
+func TestWorkerResultHTTPConcurrentPlatformReplay(t *testing.T) {
+	fixture := newWorkerServiceFixture(t, CreateRunInput{}, "")
+	audit := auth.NewMemoryStore()
+	handler := func() http.Handler {
+		h := NewHandler(fixture.store, NewMockLLMAdapter(), audit).WithWorkerRuntimeStore(fixture.runtime)
+		return auth.RequireServiceUser(workerruntime.TaskCompletionScope(fixture.runtime)(
+			workerruntime.RequireTaskSource("subjective_grading_run", "runId")(http.HandlerFunc(h.CompleteWorker))))
+	}
+	worker := auth.User{ID: "platform-worker", TenantID: auth.PlatformTenantID, Roles: []string{auth.RoleSubjectiveGradingWorker}}
+	post := func(t *testing.T, h http.Handler, user auth.User, input WorkerResultInput, source, instance, idem string, want int) string {
+		t.Helper()
+		request := subjectiveTestRequest(t, http.MethodPost, user, input, map[string]string{"runId": source})
+		request.Header.Set(workerruntime.TaskIDHeader, fixture.task.ID)
+		request.Header.Set(workerruntime.TaskLeaseHeader, fixture.task.LeaseToken)
+		request.Header.Set(workerruntime.WorkerServiceHeader, fixture.task.WorkerService)
+		request.Header.Set(workerruntime.WorkerInstanceIDHeader, instance)
+		request.Header.Set("Idempotency-Key", idem)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, request)
+		if rec.Code != want {
+			t.Fatalf("status=%d want=%d: %s", rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	input := workerBoundaryResult(fixture)
+	var responses [2]string
+	h := handler()
+	t.Run("concurrent", func(t *testing.T) {
+		for i, name := range []string{"first", "second"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				responses[i] = post(t, h, worker, input, fixture.run.ID, fixture.task.WorkerInstanceID, name, http.StatusOK)
+			})
+		}
+	})
+	var accepted WorkerCompletionResult
+	if responses[0] != responses[1] || json.Unmarshal([]byte(responses[0]), &accepted) != nil ||
+		accepted.Grade.ID == "" || accepted.Task.Result[workerCompletionSnapshotKey] != nil {
+		t.Fatalf("concurrent callbacks changed or exposed the response receipt: %q / %q", responses[0], responses[1])
+	}
+	// 用新的 handler 重发，确保重放依赖持久任务回执。后来补录的运行诊断不能填进原响应。
+	drifted, err := fixture.store.UpdateRun(t.Context(), workerServiceTenant, fixture.run.ID, UpdateRunInput{
+		Status: RunSucceeded, GradeID: accepted.Grade.ID, ExecutionDiagnostics: truncatedDiagnostics(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := post(t, handler(), worker, input, fixture.run.ID, fixture.task.WorkerInstanceID, "", http.StatusOK); got != responses[0] {
+		t.Fatalf("replay changed the original response: %q", got)
+	}
+	current, err := fixture.store.GetRun(t.Context(), workerServiceTenant, fixture.run.ID)
+	if err != nil || !current.UpdatedAt.Equal(drifted.UpdatedAt) || current.ExecutionDiagnostics == nil {
+		t.Fatalf("replay changed the later run: %+v %v", current, err)
+	}
+	changed := input
+	changed.Output.StudentFeedback = "changed result with the same key"
+	post(t, h, worker, changed, fixture.run.ID, fixture.task.WorkerInstanceID, "first", http.StatusConflict)
+	post(t, h, worker, input, "another-run", fixture.task.WorkerInstanceID, "first", http.StatusForbidden)
+	post(t, h, worker, input, fixture.run.ID, "another-worker", "first", http.StatusForbidden)
+	worker.TenantID = "another-school"
+	post(t, h, worker, input, fixture.run.ID, fixture.task.WorkerInstanceID, "first", http.StatusForbidden)
+	events := audit.Audits()
+	if len(events) != 1 || events[0].TenantID != workerServiceTenant || events[0].ActorID != "" ||
+		events[0].Action != "subjective.worker_completed" || events[0].TargetID != fixture.run.ID {
+		t.Fatalf("worker result emitted incorrect audit facts: %+v", events)
+	}
+}
+
 func workerBoundaryResult(fixture workerServiceFixture) WorkerResultInput {
 	run := fixture.run
 	return WorkerResultInput{

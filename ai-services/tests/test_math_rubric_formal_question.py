@@ -126,7 +126,7 @@ def test_http_route_carries_formal_reference_and_keeps_service_auth(scenario, ex
         req = request.Request(fixture.base_url + "/paper/rubric-draft", data=json.dumps(body).encode(),
                               headers=headers, method="POST")
         model = Model()
-        with patch("grading_agent.server.paper_model", return_value=model):
+        with patch("grading_agent.document_ai_service.paper_model", return_value=model):
             if scenario == "unauthenticated":
                 # 先发无凭据的请求头；鉴权应先于读取 JSON，避免 Windows 关闭未读请求体时重置连接。
                 connection = http.client.HTTPConnection("127.0.0.1", fixture.server.server_port, timeout=2)

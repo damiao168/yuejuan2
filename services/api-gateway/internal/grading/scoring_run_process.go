@@ -10,16 +10,18 @@ import (
 func (s *PostgresStore) ProcessRuleCandidates(ctx context.Context, tenantID, runID, actorID string, engine *Engine) error {
 	// 重放创建命令不能重新启动已删除或已进入终态的评分运行。
 	var active bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scoring_run WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL AND status IN ('queued','processing','needs_review','failed'))`, tenantID, runID).Scan(&active); err != nil {
+	database := s.scoringRunDB()
+	if err := database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scoring_run WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL AND status IN ('queued','processing','needs_review','failed'))`, tenantID, runID).Scan(&active); err != nil {
 		return err
 	}
 	if !active {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT ac.answer_segment_id::text FROM answer_candidate ac WHERE ac.tenant_id=$1::uuid AND ac.scoring_run_id=$2::uuid AND ac.is_current AND ac.decision='confirmed' AND ac.source IN ('ocr','manual','imported') AND ac.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM question_grade g WHERE g.tenant_id=ac.tenant_id AND g.answer_segment_id=ac.answer_segment_id AND g.answer_candidate_id=ac.id AND g.is_current AND g.deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM scoring_run_item item WHERE item.tenant_id=ac.tenant_id AND item.scoring_run_id=ac.scoring_run_id AND item.answer_segment_id=ac.answer_segment_id AND item.decision_status IN ('review_needed','manual_only')) ORDER BY ac.created_at`, tenantID, runID)
+	rows, err := database.QueryContext(ctx, `SELECT ac.answer_segment_id::text FROM answer_candidate ac WHERE ac.tenant_id=$1::uuid AND ac.scoring_run_id=$2::uuid AND ac.is_current AND ac.decision='confirmed' AND ac.source IN ('ocr','manual','imported') AND ac.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM question_grade g WHERE g.tenant_id=ac.tenant_id AND g.answer_segment_id=ac.answer_segment_id AND g.answer_candidate_id=ac.id AND g.is_current AND g.deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM scoring_run_item item WHERE item.tenant_id=ac.tenant_id AND item.scoring_run_id=ac.scoring_run_id AND item.answer_segment_id=ac.answer_segment_id AND item.decision_status IN ('review_needed','manual_only')) ORDER BY ac.created_at`, tenantID, runID)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	segmentIDs := []string{}
 	for rows.Next() {
 		var id string
@@ -85,7 +87,7 @@ func (s *PostgresStore) processRuleCandidate(ctx context.Context, tenantID, runI
 		_, err := s.ConfirmRuleGrade(ctx, tenantID, segmentID, actorID, grade)
 		if errors.Is(err, ErrInvalidTransition) {
 			var inactive bool
-			if stateErr := s.db.QueryRowContext(ctx, `SELECT status IN ('cancelling','cancelled','completed') FROM scoring_run WHERE tenant_id=$1::uuid AND id=$2::uuid`, tenantID, runID).Scan(&inactive); stateErr != nil {
+			if stateErr := s.scoringRunDB().QueryRowContext(ctx, `SELECT status IN ('cancelling','cancelled','completed') FROM scoring_run WHERE tenant_id=$1::uuid AND id=$2::uuid`, tenantID, runID).Scan(&inactive); stateErr != nil {
 				return false, stateErr
 			}
 			if inactive {
@@ -110,7 +112,7 @@ func (s *PostgresStore) processRuleCandidate(ctx context.Context, tenantID, runI
 
 // 业务事务提交后取消可能已先完成；投影也按父运行→条目的顺序加锁，不能覆盖取消事实。
 func (s *PostgresStore) projectRuleCandidate(ctx context.Context, tenantID, runID, segmentID, decision, reason, nextAction string) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.scoringRunDB().BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -122,7 +124,15 @@ func (s *PostgresStore) projectRuleCandidate(ctx context.Context, tenantID, runI
 	if status == "cancelling" || status == "cancelled" {
 		return true, nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE scoring_run_item SET stage='done',processing_status='succeeded',decision_status=$4,reason_code=$5,next_action=$6,revision=revision+1,updated_at=now() WHERE tenant_id=$1::uuid AND scoring_run_id=$2::uuid AND answer_segment_id=$3::uuid AND processing_status NOT IN ('cancelled','superseded')`, tenantID, runID, segmentID, decision, reason, nextAction)
+	// 先提交成绩或待复核任务，再补投影。重放已写入的状态不产生修订版本，也不能覆盖人工已确认的结果。
+	_, err = tx.ExecContext(ctx, `
+UPDATE scoring_run_item SET stage='done',processing_status='succeeded',decision_status=$4,
+    reason_code=$5,next_action=$6,revision=revision+1,updated_at=now()
+WHERE tenant_id=$1::uuid AND scoring_run_id=$2::uuid AND answer_segment_id=$3::uuid
+  AND processing_status NOT IN ('cancelled','superseded') AND decision_status<>'human_confirmed'
+  AND (stage,processing_status,decision_status,reason_code,next_action)
+      IS DISTINCT FROM ('done','succeeded',$4,$5,$6)
+`, tenantID, runID, segmentID, decision, reason, nextAction)
 	if err != nil {
 		return false, err
 	}
@@ -131,7 +141,7 @@ func (s *PostgresStore) projectRuleCandidate(ctx context.Context, tenantID, runI
 
 // 规则比较读取本轮候选和冻结配置。新观察没有兼容正文时也可评分，清晰空白由 presence 表达。
 func (s *PostgresStore) loadFrozenCandidateContext(ctx context.Context, tenantID, runID, segmentID string) (Context, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.scoringRunDB().BeginTx(ctx, nil)
 	if err != nil {
 		return Context{}, err
 	}
@@ -166,7 +176,7 @@ func (s *PostgresStore) loadFrozenCandidateContext(ctx context.Context, tenantID
 }
 
 func (s *PostgresStore) createRuleReviewTask(ctx context.Context, tenantID, segmentID, runID, actorID, source, reason string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.scoringRunDB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

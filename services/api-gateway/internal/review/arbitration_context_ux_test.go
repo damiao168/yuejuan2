@@ -37,10 +37,11 @@ func TestArbitrationContextKeepsFrozenMaterialsAfterSourceChanges(t *testing.T) 
 }
 
 func TestPostgresLegacyArbitrationReadUsesSnapshotRubricAndSavedAnswer(t *testing.T) {
+	const legacyID = "30000000-0000-4000-8000-000000000001"
 	now := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	steps := []reviewBatch34Step{{name: "legacy arbitration", fragment: "FROM arbitration_task", columns: 26,
-		args: []any{"tenant", "legacy"}, rows: [][]driver.Value{{
-			"legacy", "tenant", "session", "exam", "question", "Q1", "segment", "submission", "anonymous",
+		args: []any{"tenant", legacyID}, rows: [][]driver.Value{{
+			legacyID, "tenant", "session", "exam", "question", "Q1", "segment", "submission", "anonymous",
 			"first", "second", float64(5), float64(2), float64(3), "difference", "assigned", "arbitrator",
 			nil, "", "", false, []byte(`{"raw_answer":"saved answer"}`), int64(1), "manager", now, now,
 		}},
@@ -50,7 +51,7 @@ func TestPostgresLegacyArbitrationReadUsesSnapshotRubricAndSavedAnswer(t *testin
 	contextSteps[0].rows[0][4] = []byte(`{"rubric_snapshot":{"id":"frozen","question_id":"question","version":"v1","status":"approved","max_score":10.5,"points":[{"id":"p1","description":"frozen rule","score":10.5,"required":true}],"deductions":[],"examples":[]}}`)
 	steps = append(steps, contextSteps...)
 	store, script := openReviewBatch34Store(t, steps)
-	task, err := store.GetArbitrationTask(context.Background(), "tenant", "legacy")
+	task, err := store.GetArbitrationTask(context.Background(), "tenant", legacyID)
 	if err != nil {
 		t.Fatal(err)
 	}

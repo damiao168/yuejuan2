@@ -9,8 +9,9 @@ import (
 )
 
 func TestSchoolAdministratorDiscardsForeignNavigationAndTaskWhitelists(t *testing.T) {
+	const ownSchool = "11111111-1111-4111-8111-1111111111ab"
 	user := User{ID: "mixed", TenantID: "tenant", Roles: []string{"school_admin", "grader", "arbitrator", "teacher"}, DataScope: map[string]any{
-		"school_admin": map[string]any{"scope": "school", "school_id": "own"},
+		"school_admin": map[string]any{"scope": "school", "school_id": ownSchool},
 		"grader":       map[string]any{"scope": "exam_task", "school_id": "foreign", "exam_id": "foreign-exam", "review_task_id": "foreign-review"},
 		"arbitrator":   map[string]any{"scope": "exam_task", "arbitration_task_id": "foreign-arbitration"},
 		"teacher":      map[string]any{"scope": "class", "class_id": "foreign-class", "grade_id": "foreign-grade"},
@@ -19,7 +20,7 @@ func TestSchoolAdministratorDiscardsForeignNavigationAndTaskWhitelists(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !scope.RestrictsToManagedSchools() || !reflect.DeepEqual(scope.OrganizationScope().SchoolIDs, []string{"own"}) || scope.AllowsSchool("foreign") || scope.AllowsExam("foreign-exam") || scope.AllowsReviewTask("foreign-review") || scope.AllowsArbitrationTask("foreign-arbitration") || scope.AllowsClass("foreign-class") || scope.AllowsGrade("foreign-grade") {
+	if !scope.RestrictsToManagedSchools() || !reflect.DeepEqual(scope.OrganizationScope().SchoolIDs, []string{ownSchool}) || scope.AllowsSchool("foreign") || scope.AllowsExam("foreign-exam") || scope.AllowsReviewTask("foreign-review") || scope.AllowsArbitrationTask("foreign-arbitration") || scope.AllowsClass("foreign-class") || scope.AllowsGrade("foreign-grade") {
 		t.Fatalf("foreign role projection survived: %#v", scope)
 	}
 	// 即使下游错误保留旧白名单，可信学校边界仍须先于个人分派和显式资源放行。
@@ -29,13 +30,13 @@ func TestSchoolAdministratorDiscardsForeignNavigationAndTaskWhitelists(t *testin
 		if AllowsResourceBoundary(scope, boundary) {
 			t.Fatalf("%s bypassed school boundary", resource)
 		}
-		boundary.SchoolID = "own"
+		boundary.SchoolID = ownSchool
 		if !AllowsResourceBoundary(scope, boundary) {
 			t.Fatalf("%s own school unexpectedly denied", resource)
 		}
 	}
 	args, err := (ExamCollectionAccess{Scope: &scope}).SQLArgs("tenant")
-	if err != nil || !reflect.DeepEqual(args, []any{false, []string{"own"}, []string{}, []string{}}) {
+	if err != nil || !reflect.DeepEqual(args, []any{false, []string{ownSchool}, []string{}, []string{}}) {
 		t.Fatalf("foreign collection projection survived: %v %v", args, err)
 	}
 	ordinary := user

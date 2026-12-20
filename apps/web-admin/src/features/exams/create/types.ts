@@ -14,7 +14,8 @@ export interface SubjectExamDraft {
   subject: string;
   totalScore: number;
   durationMinutes: number;
-  candidateRule: "all_selected_classes" | "subject_selected_classes";
+  // 旧模板可能带扩展值，提交前保留原值，由网关校验是否合法。
+  candidateRule: string;
   classIds: string[];
   sections: BlueprintSectionDraft[];
 }

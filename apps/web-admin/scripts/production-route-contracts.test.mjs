@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { movedProductionRouteFailures, personalGradingQueueFailures } from "./production-route-contracts.mjs";
+import { appealEndpointFailures, movedProductionRouteFailures, personalGradingQueueFailures } from "./production-route-contracts.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -14,10 +14,13 @@ function sourceFiles(directory) {
   });
 }
 const source = {
-  routes: read("src/router/routes.tsx"), appLayout: read("src/components/AppLayout.tsx"),
-  layoutPresentation: read("src/components/appLayoutPresentation.tsx"), appShell: read("src/AppShell.tsx"),
+  routes: read("src/router/routes.tsx"), appLayout: read("src/router/layout/AppLayout.tsx"),
+  layoutPresentation: read("src/router/layout/appLayoutPresentation.tsx"), appShell: read("src/AppShell.tsx"),
+  appRouter: read("src/router/appRouter.tsx"), dashboardRoute: read("src/router/dashboardRoute.tsx"),
+  examListRoute: read("src/router/examListRoute.tsx"),
+  authenticatedRouteContent: read("src/router/AuthenticatedRouteContent.tsx"),
   routeStaging: read("src/router/RouteContent.tsx"),
-  pageRendering: read("src/router/pageRendering.tsx"), examManagement: read("src/pages/ExamManagementPage.tsx"),
+  pageRendering: read("src/router/pageRendering.tsx"), examManagement: read("src/features/exams/management/ExamManagementPage.tsx"),
   managementOverview: read("src/features/exams/management/ManagementExamOverviewPage.tsx"),
   gradingFeature: sourceFiles("src/features/grading/workbench").join("\n")
 };
@@ -26,8 +29,35 @@ test("the split production modules retain their connected contracts", () => {
   assert.deepEqual(movedProductionRouteFailures(source), []);
 });
 
+const appealApi = read("src/api/appeals.ts");
+const sdkClient = read("../../packages/sdk/src/generated/client.ts");
+test("appeal assignment and teacher recommendation use the matching SDK endpoints", () => {
+  assert.deepEqual(appealEndpointFailures(appealApi, sdkClient), []);
+});
+
+// 只破坏一个方法，另一条路径仍留在源码里，防止门禁退回全文件查找。
+for (const [name, suffix] of [["assignAppeal", "assign"], ["submitAppealRecommendation", "recommendation"]]) {
+  const path = `/api/v1/appeals/{id}/${suffix}`;
+  const reject = (api, sdk) => assert.deepEqual(appealEndpointFailures(api, sdk), [`Appeal API client must connect ${name} to POST ${path}.`]);
+  test(`rejects a disconnected ${name} wrapper`, () => {
+    reject(appealApi.replace(`return generatedApi.${name}(`, "return generatedApi.reviewAppeal("), sdkClient);
+  });
+  test(`rejects missing SDK method for ${name}`, () => {
+    reject(appealApi, sdkClient.replace(`${name}(args:`, "missingOperation(args:"));
+  });
+  test(`rejects an incorrect SDK path for ${name}`, () => {
+    reject(appealApi, sdkClient.replace(path, "/api/v1/appeals/{id}/review"));
+  });
+  test(`rejects an incorrect SDK HTTP method for ${name}`, () => {
+    const start = sdkClient.indexOf(path);
+    reject(appealApi, sdkClient.slice(0, start) + sdkClient.slice(start).replace('method: "POST"', 'method: "GET"'));
+  });
+}
+
 // 每次破坏一处真实接线，验证修正文件归属后门禁仍会失败，而非仅因找到组件名就放行。
 const mutations = [
+  ["route-only application rendering", "pageRendering", "renderAppRouteContent(params: Readonly<AppRouteParams>)", "renderAppRouteContent(params: Readonly<AppRouteParams>, user: SessionUser)", "only route parameters"],
+  ["route-only workspace rendering", "pageRendering", ": Readonly<ExamWorkspaceRouteParams>): ReactNode", ": Readonly<ExamWorkspaceRouteParams>, readOnly: boolean): ReactNode", "only route parameters"],
   ["experience switching", "layoutPresentation", "onExperienceChange(value as ProductExperience)", "onNavigate('/dashboard')", "explicit mixed-role switching"],
   ["workspace deep-link permission", "pageRendering", "!hasExamWorkspaceSectionAccess(experience, examWorkspace.section)", "false", "navigation and deep links"],
   ["administrator grading branch", "pageRendering", 'if (experience === "admin") return <AdminGradingOperationsPage', 'if (false) return <AdminGradingOperationsPage', "exam-level operations"],
@@ -38,7 +68,12 @@ const mutations = [
   ["empty preview download guard", "gradingFeature", "if (!previewTaskId || !imagePath)", "if (!previewTaskId)", "original answer-sheet image"],
   ["original image selector permission", "gradingFeature", '...(canViewOriginalImage ? [{ label: "原图", value: "original" as const }] : [])', '...([{ label: "原图", value: "original" as const }])', "original answer-sheet image"],
   ["eager page import", "pageRendering", "import { lazy, type ReactNode }", 'import { GradingWorkbenchPage as EagerPage } from "../pages/GradingWorkbenchPage";\nimport { lazy, type ReactNode }', "loaded on demand"],
-  ["staged route content", "appShell", /\{content\}\s*<\/RouteContent>/, "{null}</RouteContent>", "loaded on demand"],
+  ["authenticated outlet", "appShell", "<Outlet />", "<UnconnectedRouteContent />", "loaded on demand"],
+  ["dashboard leaf component", "appRouter", "component: AuthenticatedRouteMatch,", "component: UnconnectedRouteContent,", "loaded on demand"],
+  ["exam list leaf renderer", "appRouter", '"/exams", context.routeSession.user, renderExamList', '"/exams", context.routeSession.user, disconnectedRenderer', "lazy canonical child route"],
+  ["lazy exam list module", "examListRoute", 'import { lazy } from "react";', 'import { ExamManagementPage as EagerPage } from "../pages/ExamManagementPage";\nimport { lazy } from "react";', "lazy canonical child route"],
+  ["matched page handoff", "authenticatedRouteContent", "select: match => match.context.pageRenderer", "select: () => undefined", "loaded on demand"],
+  ["staged route content", "authenticatedRouteContent", /\{content\}\s*<\/RouteContent>/, "{null}</RouteContent>", "loaded on demand"],
   ["staging scope identity", "routeStaging", "<StagedRouteContent key={scopeKey}", "<StagedRouteContent key=\"global\"", "loaded on demand"],
   ["page inside suspense boundary", "routeStaging", "{slot.children}", "{null}", "loaded on demand"]
 ];

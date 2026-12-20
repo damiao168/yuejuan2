@@ -1,28 +1,15 @@
 param(
-    [switch]$Build
+    [switch]$Build,
+    [string]$EnvFile,
+    [string]$ComposeFile,
+    [string[]]$ComposeOverlay = @()
 )
 
 $ErrorActionPreference = "Stop"
-$repositoryRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$composeDirectory = Join-Path $repositoryRoot "infra\docker-compose"
-$composeFile = Join-Path $composeDirectory "docker-compose.yml"
-$envFile = Join-Path $composeDirectory ".env"
-$ocrModelCache = Join-Path $repositoryRoot ".cache\ocr-models"
-
-New-Item -ItemType Directory -Force -Path $ocrModelCache | Out-Null
-
-$composeArguments = @(
-    "compose",
-    "--env-file", $envFile,
-    "-f", $composeFile,
-    "--profile", "ocr",
-    "up", "-d"
-)
-if ($Build) {
-    $composeArguments += "--build"
-}
-$composeArguments += @("postgres", "redis", "minio", "api-gateway", "ocr-worker")
-
-# 保持控制服务运行，但只运行一个 OCR 工作进程，省略占用较大的数学工作进程。
-& docker @composeArguments
+$options = @()
+if ($Build) { $options += '--build' }
+if ($EnvFile) { $options += @('--env-file', $EnvFile) }
+if ($ComposeFile) { $options += @('--compose-file', $ComposeFile) }
+foreach ($overlay in $ComposeOverlay) { $options += @('--compose-overlay', $overlay) }
+& python -B (Join-Path $PSScriptRoot '../infra/cli/start_local_ocr_fast.py') @options
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

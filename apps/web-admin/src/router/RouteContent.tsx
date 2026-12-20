@@ -1,7 +1,7 @@
-import { isValidElement, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ErrorBoundary } from "../components/ErrorBoundary";
-import { LoadingState } from "../components/PageState";
-import { createPageReadiness, PageReadinessContext, PageVisibilityContext } from "../components/pageReadiness";
+import { isValidElement, Suspense, useCallback, useLayoutEffect, useState, type ReactNode } from "react";
+import { ErrorBoundary } from "../components/common/ErrorBoundary";
+import { LoadingState } from "../components/common/PageState";
+import { PageInteractivityContext, PageReadinessContext, PageVisibilityContext } from "../components/common/pageReadiness";
 
 interface RouteContentProps {
   children: ReactNode;
@@ -21,23 +21,26 @@ function samePage(left: ReactNode, right: ReactNode) {
   return isValidElement(left) && isValidElement(right) && left.type === right.type && left.key === right.key;
 }
 
+// 与 Suspense 主内容一起提交，加载占位期间不会执行。等到下一轮计时器才登记会丢失用户刚输入的草稿。
+function RouteCommit({ id, onReady }: Readonly<{ id: number; onReady: (id: number) => void }>) {
+  useLayoutEffect(() => { onReady(id); }, [id, onReady]);
+  return null;
+}
+
 function RouteStage({ slot, hidden, disabled, onReady }: Readonly<{
   slot: RouteSlot; hidden: boolean; disabled: boolean; onReady: (id: number) => void;
 }>) {
-  const readiness = useMemo(createPageReadiness, []);
-  useEffect(() => {
-    readiness.start(() => onReady(slot.id));
-    return () => readiness.stop();
-  }, [readiness, onReady, slot.id]);
-
   return <div className={`route-content-stage${hidden ? " route-content-stage-pending" : ""}`} inert={disabled} aria-hidden={hidden || undefined}>
     <PageVisibilityContext.Provider value={!hidden}>
-      <ErrorBoundary resetKey={slot.locationKey}>
-        {/* 只等模块加载，数据由目标页自己的加载状态承接；慢接口不能继续把新栏目藏在旧画面后。 */}
-        <Suspense fallback={<PageReadinessContext.Provider value={readiness}><LoadingState label="正在加载页面" /></PageReadinessContext.Provider>}>
-          <PageReadinessContext.Provider value={null}>{slot.children}</PageReadinessContext.Provider>
-        </Suspense>
-      </ErrorBoundary>
+      <PageInteractivityContext.Provider value={!disabled}>
+        <PageReadinessContext.Provider value={null}>
+          {/* 模块报错也要切换到错误页。业务取数由目标页展示，不能继续等待旧页。 */}
+          <Suspense fallback={<LoadingState label="正在加载页面" />}>
+            <ErrorBoundary resetKey={slot.locationKey}>{slot.children}</ErrorBoundary>
+            <RouteCommit id={slot.id} onReady={onReady} />
+          </Suspense>
+        </PageReadinessContext.Provider>
+      </PageInteractivityContext.Provider>
     </PageVisibilityContext.Provider>
   </div>;
 }

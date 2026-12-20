@@ -2,11 +2,12 @@ package subjective
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"net/http"
 	"sort"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"github.com/google/uuid"
@@ -84,7 +85,8 @@ func (s *PostgresStore) ListGradingSources(ctx context.Context, tenant, exam str
  JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id AND sub.exam_id=q.exam_id AND sub.deleted_at IS NULL
  WHERE seg.tenant_id=$1::uuid AND q.exam_id=$2::uuid AND seg.deleted_at IS NULL AND seg.status<>'deleted'
  AND q.question_type IN ('short_answer','calculation','essay','discussion') AND ($3='' OR q.id=NULLIF($3,'')::uuid)
- AND ($4='' OR seg.id>NULLIF($4,'')::uuid) AND ($6 OR e.school_id::text=ANY($7::text[])) ORDER BY seg.id LIMIT $5`, tenant, exam, filter.QuestionID, filter.Cursor, filter.Limit, filter.TenantWide, filter.SchoolIDs)
+ AND ($4='' OR seg.id>NULLIF($4,'')::uuid) AND ($6 OR e.school_id=ANY($7::uuid[])) ORDER BY seg.id LIMIT $5`,
+		tenant, exam, filter.QuestionID, filter.Cursor, filter.Limit, filter.TenantWide, database.CanonicalUUIDFilters(filter.SchoolIDs))
 	if err != nil {
 		return nil, err
 	}

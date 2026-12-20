@@ -1,3 +1,6 @@
+CIRCUIT_OPEN = "model_provider_circuit_open"
+
+
 SAFE_UPSTREAM_ERROR_CODES = frozenset({
     "model_not_found", "unsupported_model", "invalid_api_key", "insufficient_quota",
     "invalid_parameter", "unsupported_parameter", "context_length_exceeded",
@@ -48,3 +51,10 @@ class AgentError(Exception):
         if self.execution_diagnostics:
             result["execution_diagnostics"] = self.execution_diagnostics.copy()
         return result
+
+
+class InvalidServiceResponse(AgentError):
+    """模型已有输出，但服务拼装的响应不符合契约。内部停止修复，对外仍返回原有错误码。"""
+
+    def __init__(self, request_id):
+        super().__init__("model_output_invalid", "suggestion fields are invalid", status=502, request_id=request_id)

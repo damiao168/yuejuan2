@@ -139,6 +139,19 @@ func TestBatch50RegistrationInvalidAssetsStopBeforeSQL(t *testing.T) {
 	}
 }
 
+func TestVerifyQueriesAuthenticatedTenantAndRunKey(t *testing.T) {
+	// 验收按已登录租户和运行标识查证据，找不到对应运行就停止，无需发起下载请求。
+	db := openFixtureBatch50DB(t, []fixtureBatch50Step{{
+		kind:     "query",
+		fragment: "WHERE r.tenant_id=$1::uuid AND t.code='platform' AND r.idempotency_key=$2",
+		args:     []any{"tenant", "run-key"},
+		err:      sql.ErrNoRows,
+	}})
+	if err := verify(t.Context(), settings{runKey: "run-key"}, nil, db, "tenant"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected missing scoped run, got %v", err)
+	}
+}
+
 func assertRegistrationCompletionAffectedRows(t *testing.T, changed int64) {
 	t.Helper()
 	steps := []fixtureBatch50Step{{kind: "exec", fragment: "AND processing_status='processing'", args: []any{"tenant", "registration", "registered"}, changed: changed}}

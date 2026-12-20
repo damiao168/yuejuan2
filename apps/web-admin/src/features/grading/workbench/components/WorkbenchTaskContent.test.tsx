@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps, ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listAiGrades, type AiGrade } from "../../../../api/review";
 import type { ScoreDraft, WorkbenchContext } from "../gradingWorkbench.types";
@@ -22,7 +22,7 @@ vi.mock("antd", () => {
   };
 });
 vi.mock("../../../../api/review", () => ({ listAiGrades: vi.fn() }));
-vi.mock("../../../../components/StatusTag", () => ({ StatusTag: ({ tone, children }: { tone: string; children: ReactNode }) => <span data-tone={tone}>{children}</span> }));
+vi.mock("../../../../components/common/StatusTag", () => ({ StatusTag: ({ tone, children }: { tone: string; children: ReactNode }) => <span data-tone={tone}>{children}</span> }));
 vi.mock("./AnswerEvidencePane", () => ({ AnswerEvidencePane: (props: unknown) => { answerPane(props); return <section>学生作答</section>; } }));
 vi.mock("./ScoreEditor", () => ({ ScoreEditor: ({ onShowAiRecord }: { onShowAiRecord?: () => void }) => <section>{onShowAiRecord ? <button onClick={onShowAiRecord}>评分依据</button> : null}</section> }));
 vi.mock("../ReviewContextInspector", () => ({ ReviewContextInspector: () => <div>复核上下文</div> }));
@@ -75,15 +75,15 @@ describe("顶部查看 AI 评分记录", () => {
     expect(value.editor.draft).toMatchObject({ score: 7, comments: "历史教师评语", privateNote: "历史内部备注", studentFeedback: "原学生反馈" });
   });
 
-  it("只读或建议不可采纳时仍能打开完整记录，保留公式且不请求评分或修改草稿", () => {
+  it("只读或建议不可采纳时仍能打开完整记录，保留公式且不请求评分或修改草稿", async () => {
     const value = props();
-    const { container } = render(<WorkbenchTaskContent {...value} />);
-    expect(container.querySelector(".grading-ai-record")).toBeNull();
+    render(<WorkbenchTaskContent {...value} />);
+    expect(screen.queryByRole("region", { name: "AI 评分记录" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "评分依据" }));
     const dialog = screen.getByRole("dialog", { name: "AI评分记录" });
     for (const text of ["建议分 0 / 10", "使用模型：已保存模型", "本次冻结的标准答案", "标准解答", "模型识别的作答", "逐项评分依据", "代入", "写出"]) expect(dialog.textContent).toContain(text);
-    expect(dialog.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(6);
+    await waitFor(() => expect(dialog.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(6), { timeout: 4_000 });
     expect(dialog.textContent).not.toContain("不应展示的供应商私有内容");
     expect(value.editor.onAdoptAiScore).not.toHaveBeenCalled();
     expect(value.editor.setDraft).not.toHaveBeenCalled();
@@ -91,7 +91,7 @@ describe("顶部查看 AI 评分记录", () => {
     expect(listAiGrades).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "关闭记录" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
+  }, 10_000);
 
   it("切题后关闭抽屉，返回原题也不恢复上一份记录的打开状态", () => {
     const first = props();

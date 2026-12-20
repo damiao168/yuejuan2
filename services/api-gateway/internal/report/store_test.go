@@ -2,8 +2,21 @@ package report
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
+
+func TestReportExamFilterPreservesTextEquality(t *testing.T) {
+	const exam = "d34a552a-d384-4b10-bcb1-cdb2d404d8d2"
+	if got := reportExamFilter(exam); got != exam {
+		t.Fatalf("canonical exam filter = %v", got)
+	}
+	for _, spelling := range []string{"", "bad-uuid", strings.ToUpper(exam), "{" + exam + "}", strings.ReplaceAll(exam, "-", "")} {
+		if got := reportExamFilter(spelling); got != nil {
+			t.Errorf("exam filter %q should match no rows, got %v", spelling, got)
+		}
+	}
+}
 
 func TestReportsUsePublishedGradesForStudentClassQuestionAndQuality(t *testing.T) {
 	store := seededReportStore()

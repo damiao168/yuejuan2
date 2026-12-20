@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const paperFormulaAPIEngine = "multimodal-api"
+
 func validPaperFormulaResult(documents []PaperImportParseDocument, regions []PaperImportFormulaRegion) bool {
 	documentKeys := map[string]bool{}
 	for _, document := range documents {
@@ -27,7 +29,7 @@ func validPaperFormulaResult(documents []PaperImportParseDocument, regions []Pap
 
 func validPaperFormulaRegion(region PaperImportFormulaRegion) bool {
 	validValidationVersion := region.ValidationVersion == "latex-structure-render-v1" || region.ValidationVersion == "latex-structure-render-v2"
-	if region.PageNo <= 0 || region.RegionID == "" || len(region.BBox) != 4 || region.DetectorModel != "PP-DocLayout_plus-L" || !finiteUnit(region.DetectorConfidence) || !finiteUnit(region.EdgeInkRatio) || len(region.CropSHA256) != 64 || (region.Status != "accepted" && region.Status != "review_required") || len(region.Candidates) > 2 || region.RecropCount < 0 || region.RecropCount > 8 || !validValidationVersion {
+	if region.PageNo <= 0 || region.RegionID == "" || len(region.BBox) != 4 || !validPaperFormulaEngine(region) || !finiteUnit(region.DetectorConfidence) || !finiteUnit(region.EdgeInkRatio) || len(region.CropSHA256) != 64 || (region.Status != "accepted" && region.Status != "review_required") || len(region.Candidates) > 2 || region.RecropCount < 0 || region.RecropCount > 8 || !validValidationVersion {
 		return false
 	}
 	if region.Status == "accepted" && (!region.CropComplete || len(region.Candidates) == 0) {
@@ -44,6 +46,15 @@ func validPaperFormulaRegion(region PaperImportFormulaRegion) bool {
 	return region.Status != "accepted" || (selectedMatches && strings.TrimSpace(region.SelectedLatex) != "")
 }
 
+func validPaperFormulaEngine(region PaperImportFormulaRegion) bool {
+	if region.DetectorEngine == paperFormulaAPIEngine {
+		// 同一任务的检测和识别锁定同一学校 API 版本。没有通过校验的候选留给教师确认。
+		return strings.TrimSpace(region.DetectorModel) != "" && len(region.DetectorModel) <= 256 && len(region.Candidates) <= 1
+	}
+	// 升级前已创建的结果仍能按原协议重放；真实 API 版本不冒充这些历史标识。
+	return region.DetectorEngine == "" && region.DetectorModel == "PP-DocLayout_plus-L"
+}
+
 func validPaperFormulaBBox(box []float64) bool {
 	for index, value := range box {
 		if !math.IsNaN(value) && !math.IsInf(value, 0) && ((index < 2 && value >= 0) || (index >= 2 && value > 0)) {
@@ -58,7 +69,7 @@ func validPaperFormulaCandidates(region PaperImportFormulaRegion) (bool, bool) {
 	models := map[string]bool{}
 	selectedMatches := false
 	for _, candidate := range region.Candidates {
-		if models[candidate.ModelVersion] || !validPaperFormulaCandidate(candidate) {
+		if models[candidate.ModelVersion] || !validPaperFormulaCandidate(region, candidate) {
 			return false, false
 		}
 		models[candidate.ModelVersion] = true
@@ -69,8 +80,12 @@ func validPaperFormulaCandidates(region PaperImportFormulaRegion) (bool, bool) {
 	return selectedMatches, true
 }
 
-func validPaperFormulaCandidate(candidate PaperImportFormulaCandidate) bool {
-	if (candidate.ModelVersion != "PP-FormulaNet_plus-M" && candidate.ModelVersion != "PP-FormulaNet_plus-L") || !finiteUnit(candidate.Confidence) || (candidate.RenderSimilarity != nil && !finiteUnit(*candidate.RenderSimilarity)) {
+func validPaperFormulaCandidate(region PaperImportFormulaRegion, candidate PaperImportFormulaCandidate) bool {
+	modelMatches := candidate.ModelVersion == "PP-FormulaNet_plus-M" || candidate.ModelVersion == "PP-FormulaNet_plus-L"
+	if region.DetectorEngine == paperFormulaAPIEngine {
+		modelMatches = candidate.ModelVersion == region.DetectorModel
+	}
+	if !modelMatches || !finiteUnit(candidate.Confidence) || (candidate.RenderSimilarity != nil && !finiteUnit(*candidate.RenderSimilarity)) {
 		return false
 	}
 	if candidate.ValidationAction != "accept" && candidate.ValidationAction != "retry_l" && candidate.ValidationAction != "review" && candidate.ValidationAction != "recrop" {
@@ -86,9 +101,7 @@ func finiteUnit(value float64) bool {
 func selectedFormulaConfidence(region PaperImportFormulaRegion) float64 {
 	for _, candidate := range region.Candidates {
 		if candidate.ModelVersion == region.SelectedModel {
-			// 当前 Paddle FormulaRecognition 构建不一定提供识别分数。
-			// 将此时的零视为不可用，而非确定失败，但也绝不能仅用检测器分数替代：
-			// 这种情况下，重新渲染后的相似度是唯一的识别级证据。
+			// 历史记录可能缺少识别置信度。使用重渲染相似度作为识别证据，不能拿检测置信度替代。
 			if candidate.Confidence > 0 {
 				return min(region.DetectorConfidence, candidate.Confidence)
 			}

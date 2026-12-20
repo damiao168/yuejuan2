@@ -88,7 +88,7 @@ func (s *PostgresStore) getTaskTx(ctx context.Context, tx *sql.Tx, tenantID stri
 	return scanTask(tx.QueryRowContext(ctx, `
 	SELECT `+reviewTaskColumns+`
 FROM review_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id))
 }
 
@@ -123,7 +123,7 @@ func (s *PostgresStore) effectivePolicyTx(ctx context.Context, tx *sql.Tx, tenan
 SELECT id::text, tenant_id::text, exam_id::text, COALESCE(question_id::text, ''),
   enabled, threshold::float8, resolution_strategy, allow_same_arbitrator, created_by::text, created_at, updated_at
 FROM double_mark_policy
-WHERE tenant_id = $1 AND exam_id::text = $2 AND question_id::text = $3 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND question_id = $3::uuid AND deleted_at IS NULL
 `, tenantID, examID, questionID))
 		if err == nil {
 			return policy, nil
@@ -136,7 +136,7 @@ WHERE tenant_id = $1 AND exam_id::text = $2 AND question_id::text = $3 AND delet
 SELECT id::text, tenant_id::text, exam_id::text, COALESCE(question_id::text, ''),
   enabled, threshold::float8, resolution_strategy, allow_same_arbitrator, created_by::text, created_at, updated_at
 FROM double_mark_policy
-WHERE tenant_id = $1 AND exam_id::text = $2 AND question_id IS NULL AND deleted_at IS NULL
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND question_id IS NULL AND deleted_at IS NULL
 `, tenantID, examID))
 	if err == nil {
 		return policy, nil
@@ -148,7 +148,7 @@ WHERE tenant_id = $1 AND exam_id::text = $2 AND question_id IS NULL AND deleted_
 	if getErr := tx.QueryRowContext(ctx, `
 SELECT grading_mode
 FROM exam
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, examID).Scan(&gradingMode); getErr != nil {
 		if errors.Is(getErr, sql.ErrNoRows) {
 			return DoubleMarkPolicy{}, ErrNotFound

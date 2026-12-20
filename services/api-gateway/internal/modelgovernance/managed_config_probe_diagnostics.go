@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 type managedOpenAIProbeUsage struct {
@@ -200,6 +202,10 @@ func failedManagedProbe(result ManagedAPIProbeResult, code, message, stage strin
 }
 
 func networkManagedProbeFailure(result ManagedAPIProbeResult, err error, stage string) ManagedAPIProbeResult {
+	if errors.Is(err, modelprovider.ErrCircuitOpen) {
+		result.StatusCode = 0
+		return failedManagedProbe(result, modelprovider.CircuitOpenCode, modelprovider.CircuitOpenMessage, stage)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return failedManagedProbe(result, "provider_timeout", "模型服务连接超时，请稍后重试", stage)
 	}

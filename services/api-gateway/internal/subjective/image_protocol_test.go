@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"edugrade-enterprise/services/api-gateway/internal/observability"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
@@ -54,7 +56,8 @@ func TestImageGradeWithoutOCRSendsActualPNGAndUsesFrozenStudentEvidence(t *testi
 		_ = json.NewEncoder(w).Encode(imageAgentResponse{SchemaVersion: ImageProtocolVersion, RequestID: request.RequestID, Observation: observation, Judgments: []ImageCriterionJudgment{{CriterionID: "p1", Status: "supported", EvidenceIDs: []string{"student-step"}, Reason: "学生保留了负号和单位"}}, StudentFeedback: "请核对结果", TeacherNote: "仅作建议", ModelVersion: "vision-v1", PromptVersion: ImageComparisonPromptVersion, RubricVersion: "rubric-v1", NeedsHumanReview: true, Telemetry: gradingAgentTelemetry{Adapter: "openai_compatible", Provider: "fixture", Deployment: "config-revision-1", Region: "managed", Attempts: 1}})
 	}))
 	defer server.Close()
-	adapter := NewHTTPAdapter(HTTPAdapterConfig{BaseURL: server.URL, Token: strings.Repeat("t", 32), ModelVersion: "vision-v1", PromptVersion: ImageComparisonPromptVersion, AdapterType: "openai_compatible", ProviderKey: "fixture", DeploymentKey: "config-revision-1", DeploymentRegion: "managed"})
+	metrics := observability.NewRegistry()
+	adapter := NewHTTPAdapter(HTTPAdapterConfig{BaseURL: server.URL, Token: strings.Repeat("t", 32), ModelVersion: "vision-v1", PromptVersion: ImageComparisonPromptVersion, AdapterType: "openai_compatible", ProviderKey: "fixture", DeploymentKey: "config-revision-1", DeploymentRegion: "managed", RequestObserver: metrics})
 	input := AdapterInput{RequestID: "image-request-1", SegmentID: "segment1", InputVersionID: "input-frozen", CropSHA256: crop.SHA256, Question: paper.Question{ID: "q1", QuestionType: "calculation", Score: 3}, Rubric: paper.Rubric{ID: "rubric1", Version: "rubric-v1", MaxScore: 3, Points: []paper.RubricPoint{{ID: "p1", Score: 3}}}, ActiveCrop: &crop, Observation: &observation, ImageModel: model, ModelPolicy: adapter.Policy(), ReferenceContext: &GradingReferenceContext{StandardAnswer: "teacher-reference"}}
 	output, err := adapter.Grade(context.Background(), input)
 	if err != nil {
@@ -66,6 +69,24 @@ func TestImageGradeWithoutOCRSendsActualPNGAndUsesFrozenStudentEvidence(t *testi
 	}
 	if output.SuggestedScore != 3 || !output.NeedsHumanReview || output.Evidence[0].Type != "observation" {
 		t.Fatalf("unexpected suggestion %+v", output)
+	}
+	wrongRubric := input
+	wrongRubric.Rubric.Version = "rubric-newer"
+	if _, err := adapter.Grade(context.Background(), wrongRubric); err == nil {
+		t.Fatal("agent response used a different rubric but was accepted")
+	}
+	unconfigured := *adapter
+	unconfigured.baseURL = ""
+	if _, err := unconfigured.Grade(context.Background(), input); err == nil {
+		t.Fatal("grading without an agent URL unexpectedly succeeded")
+	}
+	scrape := httptest.NewRecorder()
+	metrics.ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, outcome := range []string{"success", "error"} {
+		want := `edugrade_ai_grading_requests_total{ai_contract_version="v3",outcome="` + outcome + `"} 1`
+		if !strings.Contains(scrape.Body.String(), want+"\n") {
+			t.Fatalf("expected one v3 %s after a remote call, got %s", outcome, scrape.Body.String())
+		}
 	}
 	// 外部 worker 即使伪造高分和采分点，也只能按冻结观察与分类重新结算。
 	output.SuggestedScore = 999
@@ -80,6 +101,39 @@ func TestImageGradeWithoutOCRSendsActualPNGAndUsesFrozenStudentEvidence(t *testi
 	output.ImageJudgments[0].EvidenceIDs = []string{"teacher-reference"}
 	if err := pipeline.Settle(context.Background(), GradeSettlementInput{Context: value, Policy: adapter.Policy()}, &output); err == nil {
 		t.Fatal("teacher evidence accepted as student work")
+	}
+}
+
+func TestImageProjectionChecksAllFrozenRubricWeightsInCents(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		maximum, first, second float64
+		valid                  bool
+	}{
+		{"exact weight total", 0.3, 0.1, 0.2, true},
+		{"partial weight total", 0.4, 0.1, 0.2, true},
+		{"weights exceed question maximum", 0.3, 0.1, 0.21, false},
+		{"sub-cent in an unawarded weight", 0.3, 0.1, 0.199999999, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observation := imageTestObservation("q1", "crop-hash")
+			input := AdapterInput{Question: paper.Question{ID: "q1", Score: tc.maximum},
+				Rubric: paper.Rubric{Points: []paper.RubricPoint{{ID: "p1", Score: tc.first}, {ID: "p2", Score: tc.second}}}}
+			output := AdapterOutput{Observation: &observation, ImageJudgments: []ImageCriterionJudgment{
+				{CriterionID: "p1", Status: "supported", Reason: "计算列式正确", EvidenceIDs: []string{"student-step"}},
+				{CriterionID: "p2", Status: "uncertain", Reason: "单位不清楚"},
+			}}
+			err := projectImageJudgments(&output, input)
+			if !tc.valid {
+				if !errors.Is(err, ErrInvalidModelOutput) {
+					t.Fatalf("invalid frozen weights reached projection: %v", err)
+				}
+				return
+			}
+			if err != nil || output.SuggestedScore != tc.first || len(output.MissingPoints) != 1 || output.MissingPoints[0].Score != tc.second {
+				t.Fatalf("partial award or unawarded weight changed: %#v, err=%v", output, err)
+			}
+		})
 	}
 }
 

@@ -93,4 +93,18 @@ describe("学校助手 Context 所用状态与命令", () => {
     await act(async () => { finish(); await pending; });
     expect(view.result.current.query.status).toBe("idle");
   });
+
+  it.each([
+    ["query_timeout", "查询超时，请稍后重试。"],
+    ["query_failed", "查询未完成，请重新查询。"],
+    ["unknown_error", "查询失败，请重试"],
+  ])("按错误码 %s 显示受控的流错误文案", async (code, expected) => {
+    api.stream.mockImplementation(async (request: SchoolAssistantQuery, _signal: AbortSignal, onEvent: (event: SchoolAssistantEvent) => void) => {
+      onEvent({ type: "error", request_id: request.request_id, seq: 1, code, message: "流中包含内部错误详情" });
+    });
+    const view = renderHook(() => useSchoolAssistant("owner"));
+    await act(async () => undefined);
+    await act(async () => view.result.current.run("exam_progress", "查看进度"));
+    expect(view.result.current.query).toMatchObject({ status: "error", error: expected });
+  });
 });

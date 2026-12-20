@@ -42,7 +42,7 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Usage(w http.ResponseWriter, r *http.Request) {
-	rangeValue, err := parseUsageRange(r)
+	rangeValue, err := parseUsageRange(r, time.Now())
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -98,7 +98,7 @@ func parseWindowDays(value string) int {
 	}
 }
 
-func parseUsageRange(r *http.Request) (UsageRange, error) {
+func parseUsageRange(r *http.Request, now time.Time) (UsageRange, error) {
 	startRaw, endRaw := r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date")
 	if startRaw != "" || endRaw != "" {
 		start, err := time.Parse("2006-01-02", startRaw)
@@ -115,7 +115,8 @@ func parseUsageRange(r *http.Request) (UsageRange, error) {
 	if days < 1 {
 		return UsageRange{}, ErrInvalidFilter
 	}
-	now := time.Now().UTC()
+	// 平台账本按 UTC 自然日汇总。预设和自定义日期都与该汇总口径对齐。
+	now = now.UTC()
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	return UsageRange{Start: end.AddDate(0, 0, -days+1), End: end, Days: days}, nil
 }

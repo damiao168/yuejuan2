@@ -2,6 +2,7 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionUser } from "../../auth/session";
 import { QuestionBankPage } from "./QuestionBankPage";
@@ -49,8 +50,11 @@ describe("历史组合权限保留与按名称组合检索", { timeout: 20_000 }
   async function click(text: string) { const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.replace(/\s/g, "") === text.replace(/\s/g, "")); expect(button).toBeDefined(); await act(async () => button!.click()); await flush(); }
   async function open() { await act(async () => root.render(<QueryClientProvider client={client}><QuestionBankPage user={user} /></QueryClientProvider>)); for (let i = 0; i < 20 && !mocks.props?.members?.data; i++) await flush(); }
   async function choose(selector: string, label: string) {
-    const input = document.querySelector(selector)!; expect(input).not.toBeNull();
-    await act(async () => input.closest(".ant-select")!.querySelector(".ant-select-selector")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    const input = document.querySelector<HTMLInputElement>(selector)!;
+    expect(input).not.toBeNull();
+    // Select 通过键码识别方向键，测试从实际输入框打开列表。
+    fireEvent.keyDown(input, { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40 });
+    expect(input.getAttribute("aria-expanded")).toBe("true");
     const option = [...document.querySelectorAll<HTMLElement>(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")].find(option => option.textContent === label); expect(option).toBeDefined();
     await act(async () => option!.click()); await flush();
   }
@@ -112,9 +116,16 @@ describe("历史组合权限保留与按名称组合检索", { timeout: 20_000 }
   it("submits the stable identifier after selecting a stopped knowledge point by name and a Chinese difficulty", async () => {
     mocks.search.mockResolvedValue({ items: [{ item: { id: "search-item", item_code: "Q1" }, version: { id: "search-version", stem: "检索结果题干", version_no: 1, workflow_status: "published", metadata: { difficulty_band: "hard" } }, statistics_available: false }], total: 1 });
     await open(); await click("组合检索"); await choose('[aria-label="检索知识点"]', "旧知识点（已停用，可查历史）"); await choose('[aria-label="检索难度"]', "较难");
-    expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ knowledge_point: "stable-old", difficulty_band: "hard" }) }));
+    expect(mocks.search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: { bank_id: "bank", q: "", mode: "default", sort: "item_code_asc", limit: 20, cursor: "start", knowledge_point: "stable-old", difficulty_band: "hard" },
+    }));
     expect(document.body.textContent).not.toContain("知识点 ID");
-    expect([...document.querySelectorAll("button")].some(button => button.textContent === "查看筛选结果")).toBe(true); expect(document.body.textContent).toContain("较难"); expect(document.body.textContent).not.toContain("hard");
+    expect(document.body.textContent).toContain("较难");
+    expect(document.body.textContent).not.toContain("hard");
+    const requestCount = mocks.search.mock.calls.length;
+    await click("查看筛选结果");
+    expect(document.querySelector('[aria-label="筛选题目"]')).toBeNull();
+    expect(mocks.search).toHaveBeenCalledTimes(requestCount);
   });
 
   it("does not reveal a stored identifier when the selected knowledge point is absent from the current directory", async () => {

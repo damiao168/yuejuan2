@@ -32,6 +32,14 @@ function Invoke-RecoveryCompose($Context, [string[]]$Arguments) {
   return $output
 }
 
+function Invoke-RecoveryMinio($Context, [string]$Command, [string]$Volume) {
+  # 运维工具只连接已运行的存储，避免 Compose run 启动依赖项。
+  $arguments = @('--profile', 'tools', 'run', '--rm', '--no-deps')
+  if ($Volume) { $arguments += @('-v', $Volume) }
+  $alias = 'scheme=http; if [ "$EDUGRADE_MINIO_USE_SSL" = "true" ]; then scheme=https; fi; mc alias set edugrade "$scheme://minio:9000" "$EDUGRADE_MINIO_ROOT_USER" "$EDUGRADE_MINIO_ROOT_PASSWORD" >/dev/null; '
+  Invoke-RecoveryCompose $Context ($arguments + @('--entrypoint', '/bin/sh', 'minio-init', '-ec', ($alias + $Command)))
+}
+
 function Get-RecoveryContainerEnvironment([string]$ContainerId) {
   $envJSON = (& docker inspect --format '{{json .Config.Env}}' $ContainerId) -join "`n"
   if ($LASTEXITCODE -ne 0 -or -not $envJSON) { throw 'Could not verify the deployed container environment.' }
@@ -132,9 +140,57 @@ function Test-RecoveryPostgresTarget([string]$DSN, [string]$Database) {
   return $true
 }
 
+function Get-RecoveryStudentGateways($Context, [switch]$IncludeStopped) {
+  # profile 已关闭或服务从覆盖文件移除时，现有学生网关仍可能运行或持有旧目标。
+  $arguments = @('ps', '--no-trunc', '--filter', "label=com.docker.compose.project=$($Context.Project)",
+    '--filter', 'label=com.docker.compose.service=student-api-gateway',
+    '--format', '{{.ID}}|{{.Label "com.docker.compose.oneoff"}}')
+  if ($IncludeStopped) { $arguments += '--all' }
+  $rows = @(& docker @arguments)
+  if ($LASTEXITCODE -ne 0) { throw 'Could not identify deployed student-api-gateway containers.' }
+  foreach ($row in $rows) {
+    $id, $oneOff = $row.Split('|')
+    if ($id -cnotmatch '\A[a-f0-9]{64}\z' -or $row -notmatch '\A[^|]+\|(?:true|false)?\z') {
+      throw 'Could not identify deployed student-api-gateway containers.'
+    }
+    # 目标校验只看常驻副本；停写仍须处理正在运行的一次性容器。
+    if (-not $IncludeStopped -or $oneOff -ine 'true') { $id }
+  }
+}
+
+function Confirm-RecoveryGatewaySettings($Settings, $Gateway, $Tools, [string[]]$GatewayIds) {
+  if ($Gateway.EDUGRADE_FILE_BUCKET -cne $Settings.Bucket -or $Gateway.EDUGRADE_ENV -cne $Settings.Environment) {
+    throw 'Restore configuration does not match the configured gateway bucket or environment.'
+  }
+  $dsnPath = ([string]$Gateway.EDUGRADE_POSTGRES_DSN_FILE).Trim()
+  $validConfiguredDSN = if ($dsnPath) {
+    $GatewayIds.Count -gt 0 -and [string]::IsNullOrWhiteSpace($Gateway.EDUGRADE_POSTGRES_DSN)
+  } else { Test-RecoveryPostgresTarget $Gateway.EDUGRADE_POSTGRES_DSN $Settings.Database }
+  if (-not $validConfiguredDSN) { throw 'Restore configuration does not match the configured gateway PostgreSQL target.' }
+
+  if (-not (Test-RecoveryMinioEndpoint $Gateway $Tools)) { $Settings.ApplicationEndpointMatches = $false }
+  if ($GatewayIds.Count -eq 0 -and -not (Test-RecoveryMinioApplicationIdentity $Gateway $Tools)) {
+    $Settings.ApplicationIdentityMatches = $false
+  }
+  foreach ($id in $GatewayIds) {
+    $active = Get-RecoveryContainerEnvironment $id
+    if ($active.EDUGRADE_FILE_BUCKET -cne $Settings.Bucket -or $active.EDUGRADE_ENV -cne $Settings.Environment) { throw 'Restore configuration does not match the deployed gateway bucket or environment.' }
+    $activeDsnPath = ([string]$active.EDUGRADE_POSTGRES_DSN_FILE).Trim()
+    $validActiveDSN = if ($dsnPath) {
+      [string]::IsNullOrWhiteSpace($active.EDUGRADE_POSTGRES_DSN) -and
+        (Test-RecoveryContainerFile $id $activeDsnPath { param($value) Test-RecoveryPostgresTarget $value $Settings.Database })
+    } else { Test-RecoveryPostgresTarget $active.EDUGRADE_POSTGRES_DSN $Settings.Database }
+    if ($activeDsnPath -cne $dsnPath -or -not $validActiveDSN) {
+      throw 'Restore configuration does not match the deployed gateway PostgreSQL target.'
+    }
+    if (-not (Test-RecoveryMinioEndpoint $active $Tools)) { $Settings.ApplicationEndpointMatches = $false }
+    if (-not (Test-RecoveryMinioApplicationIdentity $Gateway $Tools $active $id)) { $Settings.ApplicationIdentityMatches = $false }
+  }
+}
+
 function Get-RecoveryDeploymentSettings($Context) {
-  # 读取 Compose 解析后的目标，避免 .env 的值与宿主机覆盖或插值后的目标不一致。
-  $dockerOutput = (Invoke-RecoveryCompose $Context @('--profile', 'tools', 'config', '--format', 'json')) -join "`n"
+  # 展开学生 profile 的配置，以便核对现有副本。恢复不会因此启动该 profile。
+  $dockerOutput = (Invoke-RecoveryCompose $Context @('--profile', '*', 'config', '--format', 'json')) -join "`n"
   $services = (ConvertFrom-Json -InputObject $dockerOutput).services
   $api = $services.'api-gateway'.environment
   $tools = $services.'minio-init'.environment
@@ -142,47 +198,35 @@ function Get-RecoveryDeploymentSettings($Context) {
   if (-not $settings.Database -or -not $settings.User -or -not $settings.Environment -or -not $settings.Bucket -or $settings.Bucket -cne $tools.EDUGRADE_FILE_BUCKET) { throw 'Could not determine matching PostgreSQL and MinIO targets from the Compose configuration.' }
   $postgresIds = @(Invoke-RecoveryCompose $Context @('ps', '-q', 'postgres') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
   if ($postgresIds.Count -ne 1) { throw 'Expected exactly one running PostgreSQL container for this Compose deployment.' }
+  $minioIds = @(Invoke-RecoveryCompose $Context @('ps', '-q', 'minio') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  if ($minioIds.Count -ne 1) { throw 'Expected exactly one running MinIO container for this Compose deployment.' }
+  $settings.MinioContainer = $minioIds[0].Trim()
   $settings.PostgresContainer = $postgresIds[0].Trim()
   $postgres = Get-RecoveryContainerEnvironment $settings.PostgresContainer
   if ($postgres.POSTGRES_DB -cne $settings.Database -or $postgres.POSTGRES_USER -cne $settings.User) {
     throw 'Restore configuration does not match the deployed PostgreSQL database or administrator.'
   }
-  # docker start 沿用现有容器配置。校验当前配置和旧容器，避免覆盖实际主桶或核对了尚未生效的账号。
-  $gatewayIds = @(Invoke-RecoveryCompose $Context @('ps', '--all', '-q', 'api-gateway') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-  $dsnPath = ([string]$api.EDUGRADE_POSTGRES_DSN_FILE).Trim()
-  $validConfiguredDSN = if ($dsnPath) {
-    $gatewayIds.Count -gt 0 -and [string]::IsNullOrWhiteSpace($api.EDUGRADE_POSTGRES_DSN)
-  } else { Test-RecoveryPostgresTarget $api.EDUGRADE_POSTGRES_DSN $settings.Database }
-  if (-not $validConfiguredDSN) { throw 'Restore configuration does not match the configured gateway PostgreSQL target.' }
-
+  $project = & docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' $settings.PostgresContainer
+  if ($LASTEXITCODE -ne 0 -or $project -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z') { throw 'Cannot determine the deployed Compose project.' }
+  $Context.Project = $project
   $settings.ApplicationIdentityMatches = $true
+  $settings.ApplicationEndpointMatches = $true
   $settings.ApplicationAccessKey = [string]$tools.EDUGRADE_MINIO_APP_ACCESS_KEY
   $settings.UseMinioTLS = $tools.EDUGRADE_MINIO_USE_SSL -ceq 'true'
-  $settings.ApplicationEndpointMatches = Test-RecoveryMinioEndpoint $api $tools
-  if ($gatewayIds.Count -eq 0) {
-    $settings.ApplicationIdentityMatches = Test-RecoveryMinioApplicationIdentity $api $tools
-  }
-  foreach ($id in $gatewayIds) {
-    $active = Get-RecoveryContainerEnvironment $id.Trim()
-    if ($active.EDUGRADE_FILE_BUCKET -cne $settings.Bucket -or $active.EDUGRADE_ENV -cne $settings.Environment) { throw 'Restore configuration does not match the deployed gateway bucket or environment.' }
-    $activeDsnPath = ([string]$active.EDUGRADE_POSTGRES_DSN_FILE).Trim()
-    $validActiveDSN = if ($dsnPath) {
-      [string]::IsNullOrWhiteSpace($active.EDUGRADE_POSTGRES_DSN) -and
-        (Test-RecoveryContainerFile $id.Trim() $activeDsnPath { param($value) Test-RecoveryPostgresTarget $value $settings.Database })
-    } else { Test-RecoveryPostgresTarget $active.EDUGRADE_POSTGRES_DSN $settings.Database }
-    if ($activeDsnPath -cne $dsnPath -or -not $validActiveDSN) {
-      throw 'Restore configuration does not match the deployed gateway PostgreSQL target.'
-    }
-    if (-not (Test-RecoveryMinioEndpoint $active $tools)) { $settings.ApplicationEndpointMatches = $false }
-    if (-not (Test-RecoveryMinioApplicationIdentity $api $tools $active $id.Trim())) { $settings.ApplicationIdentityMatches = $false }
+  $gatewayIds = @(Invoke-RecoveryCompose $Context @('ps', '--all', '-q', 'api-gateway') |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+  # docker start 沿用旧容器配置，两个门户均需核对实际主库、主桶和应用凭据。
+  Confirm-RecoveryGatewaySettings $settings $api $tools $gatewayIds
+  $studentGatewayIds = @(Get-RecoveryStudentGateways $Context -IncludeStopped)
+  if ($studentGatewayIds.Count -gt 0) {
+    $student = $services.'student-api-gateway'.environment
+    if (-not $student) { throw 'Restore configuration is missing deployed service student-api-gateway.' }
+    Confirm-RecoveryGatewaySettings $settings $student $tools $studentGatewayIds
   }
   return $settings
 }
 
-function Assert-RecoveryMinioApplicationScope($Context, [string]$AccessKey, [bool]$UseTLS) {
-  $minioIds = @(Invoke-RecoveryCompose $Context @('ps', '-q', 'minio') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-  if ($minioIds.Count -ne 1) { throw 'Expected exactly one running MinIO container for this Compose deployment.' }
-  $minioId = $minioIds[0].Trim()
+function Assert-RecoveryMinioApplicationScope([string]$MinioId, [string]$AccessKey, [bool]$UseTLS) {
   $active = Get-RecoveryContainerEnvironment $minioId
   # 镜像默认声明了文件名，文件存在时还要核对文件账号，避免把运维凭据误当应用凭据。
   $rootFile = [string]$active.MINIO_ROOT_USER_FILE
@@ -202,7 +246,8 @@ function Get-RecoveryWriters($Context) {
     # 未知或新增服务默认视为写入方；下列基础设施服务存储数据，但不主动发起应用写入。
     if ($service -notin @('postgres', 'redis', 'minio', 'qdrant')) { $writers += $id.Trim() }
   }
-  return $writers
+  # Compose 当前配置可能没有启用学生 profile，补查同项目的运行副本并去重。
+  return ($writers + @(Get-RecoveryStudentGateways $Context) | Select-Object -Unique)
 }
 
 function Enter-RecoveryMaintenance($Context, $State) {
@@ -230,6 +275,17 @@ function Exit-RecoveryMaintenance($State) {
 
 function Invoke-RecoverySQL($Context, [string]$User, [string]$Database, [string]$Query) {
   return ((Invoke-RecoveryCompose $Context @('exec', '-T', 'postgres', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', $User, '-d', $Database, '-Atc', $Query)) -join "`n").Trim()
+}
+
+function Reset-RecoveryAuthGrantCache($Context, [string]$User, [string]$Database) {
+  $query = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'restore-auth-grant-cache.sql') -Raw -Encoding utf8
+  try {
+    if ((Invoke-RecoverySQL $Context $User $Database $query) -cne 'DO') {
+      throw 'Expected confirmation of the authorization cache reset transaction.'
+    }
+  } catch {
+    throw "Restored authorization cache journal reset failed. $($_.Exception.Message)"
+  }
 }
 
 function Get-RecoveryReferences($Context, [string]$User, [string]$Database) {
@@ -343,7 +399,7 @@ function Assert-RestoredRecoveryObjects($Context, [string]$Bucket, [object[]]$Re
     }
     $script = 'scheme=http; if [ "$EDUGRADE_MINIO_USE_SSL" = "true" ]; then scheme=https; fi; mc alias set edugrade "$scheme://minio:9000" {0} >/dev/null; mc ls "edugrade/{1}" >/dev/null; mc mirror "edugrade/{1}" /verification' -f $credentials,$Bucket
     try {
-      Invoke-RecoveryCompose $Context @('--profile', 'tools', 'run', '--rm', '-v', "${temp}:/verification", '--entrypoint', '/bin/sh', 'minio-init', '-ec', $script) | Out-Null
+      Invoke-RecoveryCompose $Context @('--profile', 'tools', 'run', '--rm', '--no-deps', '-v', "${temp}:/verification", '--entrypoint', '/bin/sh', 'minio-init', '-ec', $script) | Out-Null
     } catch {
       if ($UseApplicationIdentity) { throw 'The MinIO application identity could not verify the restored bucket. Check the existing application credentials and bucket policy before restarting.' }
       throw

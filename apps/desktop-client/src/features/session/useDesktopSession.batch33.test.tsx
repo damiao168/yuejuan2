@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDesktopSession } from "./useDesktopSession";
 
 const auth = vi.hoisted(() => ({ login: vi.fn(), logout: vi.fn(), getCurrentUser: vi.fn() }));
-const durable = vi.hoisted(() => ({ bindDurableSession: vi.fn(), clearDurableSession: vi.fn(), readOfflineAccess: vi.fn(), authorizeOfflineAccess: vi.fn(), revokeOfflineAccess: vi.fn(), unlockOfflineAccess: vi.fn() }));
+const durable = vi.hoisted(() => ({ bindDurableSession: vi.fn(), clearDurableSession: vi.fn(), authorizeOfflineAccess: vi.fn(), revokeOfflineAccess: vi.fn(), unlockOfflineAccess: vi.fn() }));
 const runtime = vi.hoisted(() => ({
-  isTauriRuntime: vi.fn(), loadStoredCredentials: vi.fn(),
+  isTauriRuntime: vi.fn(), listRememberedDesktopAccounts: vi.fn(), loadStoredCredentials: vi.fn(),
   saveStoredCredentials: vi.fn(), deleteStoredCredentials: vi.fn()
 }));
 vi.mock("../../api/auth", () => auth);
@@ -31,9 +31,9 @@ describe("desktop session choices", () => {
     auth.logout.mockResolvedValue({ status: "logged_out" });
     durable.bindDurableSession.mockResolvedValue("scope-1");
     durable.clearDurableSession.mockResolvedValue(undefined);
-    durable.readOfflineAccess.mockResolvedValue(null);
     durable.revokeOfflineAccess.mockResolvedValue(undefined);
     runtime.isTauriRuntime.mockReturnValue(false);
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([]);
     runtime.loadStoredCredentials.mockResolvedValue(null);
     runtime.saveStoredCredentials.mockResolvedValue(undefined);
     runtime.deleteStoredCredentials.mockResolvedValue(undefined);
@@ -90,9 +90,17 @@ describe("desktop session choices", () => {
       authorizedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() };
   }
 
+  function rememberOfflineGrant(access = offlineGrant()) {
+    const { server, tenantId, actorId, username, tenantCode } = access;
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([{
+      id: "offline-grant", serverUrl: server, tenantCode, username,
+      scope: { server, tenantId, actorId }, savedLogin: false, offlineAccess: access
+    }]);
+  }
+
   it("recovers the saved local identity after restart without network login or bearer permissions", async () => {
     const access = offlineGrant();
-    durable.readOfflineAccess.mockResolvedValue(access);
+    rememberOfflineGrant(access);
     durable.unlockOfflineAccess.mockResolvedValue({ sessionId: "new-offline-lease", access });
     await mount(true);
     expect(current.token).toBeNull(); expect(current.durableScopeKey).toBe("");
@@ -121,7 +129,7 @@ describe("desktop session choices", () => {
   });
 
   it("does not bind a local identity when the native grant expired or belongs to another account", async () => {
-    durable.readOfflineAccess.mockResolvedValue(offlineGrant());
+    rememberOfflineGrant();
     durable.unlockOfflineAccess.mockRejectedValue(new Error("本机离线授权已过期或账号不一致"));
     await mount(true);
     await act(async () => { expect(await current.handleUnlockOffline()).toBe(false); });
@@ -129,14 +137,18 @@ describe("desktop session choices", () => {
     expect(auth.login).not.toHaveBeenCalled();
   });
 
-  it("revokes the grant on logout even when clearing the in-memory native session fails", async () => {
-    const access = offlineGrant(); durable.readOfflineAccess.mockResolvedValue(access);
+  it("clears the local identity when native logout reports a credential cleanup failure", async () => {
+    const access = offlineGrant(); rememberOfflineGrant(access);
     durable.unlockOfflineAccess.mockResolvedValue({ sessionId: "offline-lease", access });
     await mount(true); await act(async () => { await current.handleUnlockOffline(); });
     durable.clearDurableSession.mockRejectedValueOnce(new Error("native clear failed"));
     await act(async () => { await current.handleLogout(); });
-    expect(durable.revokeOfflineAccess).toHaveBeenCalled();
+    expect(durable.clearDurableSession).toHaveBeenCalledExactlyOnceWith({
+      server: access.server, tenantId: access.tenantId, actorId: access.actorId
+    });
+    expect(durable.revokeOfflineAccess).not.toHaveBeenCalled();
     expect(current.offlineAccess).toBeNull(); expect(current.durableScopeKey).toBe("");
+    expect(current.authError).toContain("本地保存的会话清理失败");
     expect(auth.logout).not.toHaveBeenCalled();
   });
 
@@ -153,7 +165,7 @@ describe("desktop session choices", () => {
 
   async function unlockForRenewal() {
     const access = offlineGrant();
-    durable.readOfflineAccess.mockResolvedValue(access);
+    rememberOfflineGrant(access);
     durable.unlockOfflineAccess.mockResolvedValue({ sessionId: "expired-offline-lease", access });
     durable.authorizeOfflineAccess.mockResolvedValue({ ...access, expiresAt: new Date(Date.now() + 7200000).toISOString() });
     await mount(true); await act(async () => { await current.handleUnlockOffline(); });

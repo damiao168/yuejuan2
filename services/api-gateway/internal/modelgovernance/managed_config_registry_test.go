@@ -151,7 +151,7 @@ func TestManagedAPIHandlersExplainDisabledCredentialSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			seenKey := ""
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 				WithManagedAPIProber(listingManagedProber{keySeen: &seenKey})
 			user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 			handle := handler.ListAvailableManagedAPIModels

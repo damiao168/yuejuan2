@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"github.com/google/uuid"
 )
 
 func gradeLevelFromName(name string) int {
@@ -138,22 +138,27 @@ func validateCurrentGradeConflict(input Grade, rows []Grade, schoolYear int, cre
 
 // lockGradeSchool 将同校年级的检查和写入串行化，跨学校、租户仍独立。
 // 创建、调级和删除统一按 school→cohort→grade 加锁；学校键不变，用NO KEY UPDATE允许子对象正常取得外键KEY SHARE。
-func lockGradeSchool(ctx context.Context, tx *sql.Tx, tenantID, schoolID string) (int, error) {
+func lockGradeSchool(ctx context.Context, tx *sql.Tx, tenantID, schoolID string) error {
+	if !canonicalOrganizationID(schoolID) {
+		return ErrInvalidParent
+	}
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id::text FROM school WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL FOR NO KEY UPDATE`, tenantID, schoolID).Scan(&id)
+	err := tx.QueryRowContext(ctx, `SELECT id::text FROM school WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR NO KEY UPDATE`, tenantID, schoolID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrInvalidParent
+		return ErrInvalidParent
 	}
-	if err != nil {
-		return 0, err
-	}
-	var start int
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(max(start_year) FILTER (WHERE is_current AND deleted_at IS NULL),$3::int) FROM academic_year WHERE tenant_id=$1 AND school_id::text=$2`, tenantID, schoolID, currentSchoolYearStart(time.Now())).Scan(&start)
-	return start, err
+	return err
+}
+
+// canonicalOrganizationID 保留原文本匹配语义，防止原本不匹配的替代 UUID 写法被当作有效 ID。
+func canonicalOrganizationID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
 }
 
 func schoolGradesTx(ctx context.Context, tx *sql.Tx, tenantID, schoolID string) ([]Grade, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT g.id::text,g.school_id::text,g.name,COALESCE(g.level_no,0),COALESCE(g.academic_year,''),c.education_stage,g.grade_cohort_id::text,c.entry_year FROM grade g JOIN grade_cohort c ON c.tenant_id=g.tenant_id AND c.id=g.grade_cohort_id WHERE g.tenant_id=$1 AND g.school_id::text=$2 AND g.deleted_at IS NULL`, tenantID, schoolID)
+	// 创建和调整年级在调用前已锁定并校验同一学校。
+	rows, err := tx.QueryContext(ctx, `SELECT g.id::text,g.school_id::text,g.name,COALESCE(g.level_no,0),COALESCE(g.academic_year,''),c.education_stage,g.grade_cohort_id::text,c.entry_year FROM grade g JOIN grade_cohort c ON c.tenant_id=g.tenant_id AND c.id=g.grade_cohort_id WHERE g.tenant_id=$1 AND g.school_id=$2::uuid AND g.deleted_at IS NULL`, tenantID, schoolID)
 	if err != nil {
 		return nil, err
 	}

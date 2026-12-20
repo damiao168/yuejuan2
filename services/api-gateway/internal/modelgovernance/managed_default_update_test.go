@@ -38,7 +38,7 @@ func TestManagedDefaultConnectionMetadataIsValidatedBeforeSave(t *testing.T) {
 				t.Fatal(err)
 			}
 			probe := &defaultMetadataUpdateProber{fail: test.fail}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(probe)
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(probe)
 			input := ManagedAPIConfigUpdateInput{ClientExpectedUpdatedAt: current.UpdatedAt.Format(time.RFC3339Nano), DisplayName: current.DisplayName, AdapterType: current.AdapterType,
 				BaseURL: current.BaseURL, ModelName: current.ModelName, ModelVersion: current.ModelVersion,
 				Region: current.Region, Status: current.Status, IsDefault: true}

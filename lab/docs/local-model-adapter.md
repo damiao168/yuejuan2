@@ -1,6 +1,6 @@
 # Local Model Adapter
 
-Status: Story I accepted after real-server smoke and full regression review.
+Historical record of Story I after server smoke testing and regression review. The lab local adapter has since been retired.
 
 ## Contract
 
@@ -13,14 +13,6 @@ Model self-confidence is discarded until Story N supplies empirical calibration.
 ## Failure Policy
 
 Timeout, HTTP failure, malformed JSON, invalid schema, or exhausted retries throws a typed `LocalModelError`. Error messages do not include the answer or raw model response. No failed result can be treated as a valid suggestion.
-
-## Runtime Commands
-
-```powershell
-npm.cmd run server:local:start
-npm.cmd run smoke:local
-npm.cmd run server:local:stop
-```
 
 ## Acceptance
 

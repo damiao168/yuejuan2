@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Pagination } from "antd";
 import type { PaperImportDraftQuestion, PaperImportJob, PaperImportSourceRef } from "../../api/papers";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { questionTypeOptions } from "../../constants/examCatalog";
 import { answerNeedsRawDetails, recognizedAnswerText } from "./recognizedAnswerPresentation";
 

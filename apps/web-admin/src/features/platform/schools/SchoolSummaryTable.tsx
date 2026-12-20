@@ -2,7 +2,7 @@ import { App, Button, Dropdown, Tooltip, type TableColumnsType } from "antd";
 import { AlertTriangle, MoreHorizontal } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import type { PlatformSchoolSummary, UsageWindow } from "../../../api/platformSchools";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
 import { fullDate, numberText, relativeTime, shortDate, tokenText } from "./schoolPresentation";
 
 export type SchoolDetailTab = "overview" | "members" | "usage" | "models" | "activity";

@@ -29,17 +29,16 @@ def review_forbidden_regions(image, page, rows, payload, *, ocr=None, clock=None
     """原地标记已核实的禁区，返回固定失败码；不删除候选、不推断缺失题号。
 
     ``ocr`` 可注入运行时对象或接受 PNG 与 timeout 的函数。所有裁图共享六秒预算，
-    运行时预热不能等待；默认关闭属于正常未执行，不报识别失败。
+    缺少注入的文字证据读取器时，保留候选供人工核对。
     """
+    if ocr is None:
+        return []
     now = clock or time.monotonic
     deadline = now() + _PAGE_SECONDS
     eligible = sorted((row for row in rows if _eligible(row, image.shape)),
                       key=lambda row: row["proposed_bbox"]["width"] * row["proposed_bbox"]["height"])
     if not eligible:
         return []
-    if ocr is None:
-        from .template_analysis_ocr_runtime import get_template_static_ocr_runtime
-        ocr = get_template_static_ocr_runtime()
     reasons = []
     for index, row in enumerate(eligible):
         if index >= _MAX_REGIONS or deadline - now() <= .05:
@@ -66,7 +65,7 @@ def review_forbidden_regions(image, page, rows, payload, *, ocr=None, clock=None
             reason = _runtime_failure(result)
             if reason:
                 reasons.append(reason)
-            # 预热、关闭或超时后的进程对同页其他框也不可用，不能反复触发启动或等待。
+            # 读取器不可用或超时后，不在同页其他候选上重复消耗预算。
             if result.get("status") == "unavailable" or reason == "LOCAL_FORBIDDEN_OCR_TIMEOUT":
                 break
             continue

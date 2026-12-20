@@ -21,8 +21,8 @@ func (s *PostgresStore) HasManagedTenant(ctx context.Context) (bool, error) {
 	var ready bool
 	err := s.db.QueryRowContext(ctx, `
 SELECT EXISTS (
-  SELECT 1 FROM tenant
-  WHERE id <> $1::uuid AND code <> 'platform' AND status = 'active' AND deleted_at IS NULL
+  SELECT 1 FROM public.platform_tenant_directory()
+  WHERE id <> $1::uuid AND code <> 'platform' AND status = 'active'
 )`, onboardingPlatformTenantID).Scan(&ready)
 	return ready, err
 }

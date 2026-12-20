@@ -49,7 +49,11 @@ func TestFinalPublishCheckKeepsRegradeEvidenceInPublicationTransaction(t *testin
 				Blocking: []scorerelease.GateIssue{{Code: "regrade_release_pending", Message: "a regrade job has not been materialised into a successor release", Blocking: true, Count: 2, ActionRoute: "regrade"}}},
 		},
 	}
-	want.Hash = evidenceHash(want)
+	var err error
+	want.Hash, err = evidenceHash(want)
+	if err != nil {
+		t.Fatal(err)
+	}
 	payload, err := json.Marshal(want.Evaluation)
 	if err != nil {
 		t.Fatal(err)

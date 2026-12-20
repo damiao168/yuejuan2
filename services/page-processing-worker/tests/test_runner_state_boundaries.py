@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import page_processing.runner as runner_module
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from page_processing.api import APIError, Client
 from page_processing.config import Config
 from page_processing.decoder import DecodeError
@@ -20,6 +22,8 @@ from page_processing.registration import (
     TemplateRoutingError,
 )
 from page_processing.runner import Runner
+
+LEASE = TaskLeaseContext("task-1", "lease-1", "page-processing", "worker-1")
 
 
 class RecordingHeartbeat:
@@ -40,18 +44,20 @@ class RecordingHeartbeat:
 
 def _runner(events: list[tuple]) -> tuple[Runner, Mock]:
     client = Mock(spec=Client)
+    client.direct_output_configured = False
 
-    def download(url: str) -> bytes:
+    def download(url: str, *, lease: TaskLeaseContext) -> bytes:
         events.append(("download", url))
         return url.encode()
 
-    def upload(task: dict, owner_type: str, owner_id: str, filename: str, data: bytes) -> dict:
+    def upload(task: dict, owner_type: str, owner_id: str, filename: str, data: bytes, *, lease: TaskLeaseContext) -> dict:
         events.append(("upload", owner_type, owner_id, filename, data))
         return {"id": filename, "hash_sha256": "hash-" + filename}
 
     client.download.side_effect = download
+    client.download_to_tempfile.side_effect = lambda url, *, lease: nullcontext(download(url, lease=lease))
     client.upload_asset.side_effect = upload
-    client.complete_registration.side_effect = lambda run_id, payload: events.append(("complete", run_id))
+    client.complete_registration.side_effect = lambda run_id, payload, *, lease: events.append(("complete", run_id))
     return Runner(client, Config("http://api", "demo", "worker", "secret", "worker-1")), client
 
 
@@ -99,7 +105,7 @@ def test_guard_fallback_reuses_locked_registration_and_stops_before_completion(m
     monkeypatch.setattr(runner_module, "register_page", register)
     monkeypatch.setattr(runner_module, "crop_regions", lambda *args: [{"question_id": "q-1", "png": b"segment"}])
 
-    runner._process_registration(task, RecordingHeartbeat(events))
+    runner._process_registration(task, LEASE, RecordingHeartbeat(events))
 
     candidates = match.call_args.args[2]
     assert [item.template_id for item in candidates] == ["locked", "alternative"]
@@ -145,7 +151,7 @@ def test_guard_rejects_unproven_or_conflicting_match_before_any_upload(
 
     heartbeat = RecordingHeartbeat(events)
     with pytest.raises(TemplateRoutingError, match=code) as caught:
-        runner._process_registration(task, heartbeat)
+        runner._process_registration(task, LEASE, heartbeat)
 
     client.upload_asset.assert_not_called()
     client.complete_registration.assert_not_called()
@@ -170,9 +176,9 @@ def test_passed_guard_registers_bound_template_without_downloading_fallback(monk
     monkeypatch.setattr(runner_module, "match_template_candidates", match)
     monkeypatch.setattr(runner_module, "crop_regions", lambda *args: [])
 
-    runner._process_registration(task, RecordingHeartbeat(events))
+    runner._process_registration(task, LEASE, RecordingHeartbeat(events))
 
-    assert client.download.call_args_list == [call("/source"), call("/locked")]
+    assert client.download.call_args_list == [call("/source", lease=LEASE), call("/locked", lease=LEASE)]
     assert register.call_args.args == (b"/source", "image/png", b"/locked", "")
     match.assert_not_called()
     result = client.complete_registration.call_args.args[1]
@@ -193,7 +199,7 @@ def test_registration_lost_lease_before_crop_upload_keeps_result_uncompleted(mon
     task = _registration_task()
     heartbeat = RecordingHeartbeat(events, fail_at=2)
     with pytest.raises(APIError, match='409'):
-        runner._process_registration(task, heartbeat)
+        runner._process_registration(task, LEASE, heartbeat)
 
     assert client.upload_asset.call_count == 1
     assert client.upload_asset.call_args.args[3] == "registered.png"
@@ -208,38 +214,54 @@ def test_capture_page_upload_failure_stops_completion_and_retry_keeps_page_order
         SimpleNamespace(index=1, png=b"first", width=320, height=200),
         SimpleNamespace(index=2, png=b"second", width=320, height=200),
     ]
-    monkeypatch.setattr(runner_module, "decode_document", lambda *args, **kwargs: (pages, "image/png"))
-    monkeypatch.setattr(runner_module, "detect_barcodes", lambda data: [])
+    @contextmanager
+    def open_pages(*_args, **_kwargs):
+        def iterate():
+            for page in pages:
+                events.append(("decode_page", page.index))
+                yield page
+        try:
+            yield SimpleNamespace(pages=iterate(), page_count=len(pages), content_type="image/png")
+        finally:
+            events.append(("close_decoder",))
+
+    monkeypatch.setattr(runner_module, "open_decoded_document", open_pages)
+    monkeypatch.setattr(runner_module, "detect_barcodes", lambda data, *, max_pixels: [])
     fail_second = True
 
-    def upload_page(task: dict, index: int, data: bytes) -> dict:
+    def upload_page(task: dict, index: int, data: bytes, *, lease: TaskLeaseContext) -> dict:
         events.append(("upload_page", index, data))
         if index == 2 and fail_second:
             raise APIError("decoded_page_upload_failed:503")
         return {"id": f"page-{index}", "hash_sha256": f"hash-{index}"}
 
     client.upload_page.side_effect = upload_page
-    client.complete.side_effect = lambda file_id, payload: events.append(("complete_capture", file_id))
+    client.complete.side_effect = lambda file_id, payload, *, lease: events.append(("complete_capture", file_id))
     task = {"id": "task-1", "lease_token": "lease-1", "task_type": "capture_file_decode", "payload": {
         "download_url": "/source", "capture_file_id": "capture-1",
     }}
     # 第二页上传失败时，已上传第一页不能被当成整份资料的完成结果。
     heartbeat = RecordingHeartbeat(events)
     with pytest.raises(APIError, match='503') as caught:
-        runner._process_capture(task, heartbeat)
+        runner._process_capture(task, LEASE, heartbeat)
+    assert [step for step in events if step[0] in {"decode_page", "upload_page", "close_decoder"}] == [
+        ("decode_page", 1), ("upload_page", 1, b"first"),
+        ("decode_page", 2), ("upload_page", 2, b"second"), ("close_decoder",),
+    ]
     client.complete.assert_not_called()
     assert ("stop", False) not in events
-    runner._fail(task, caught.value)
+    runner._fail(task, LEASE, caught.value)
     assert client.fail.call_args.args[1]["retryable"] is True
 
     events.clear()
     fail_second = False
-    runner._process_capture(task, RecordingHeartbeat(events))
+    runner._process_capture(task, LEASE, RecordingHeartbeat(events))
 
     assert events == [
         ("download", "/source"), ("lease_check",), ("lease_check",),
-        ("lease_check",), ("upload_page", 1, b"first"),
-        ("lease_check",), ("upload_page", 2, b"second"),
+        ("decode_page", 1), ("lease_check",), ("upload_page", 1, b"first"),
+        ("decode_page", 2), ("lease_check",), ("upload_page", 2, b"second"),
+        ("close_decoder",),
         ("stop", False), ("complete_capture", "capture-1"),
     ]
     result = client.complete.call_args.args[1]
@@ -270,7 +292,7 @@ def test_template_candidate_validation_stops_downloads_and_matching(monkeypatch:
 
     heartbeat = RecordingHeartbeat(events)
     with pytest.raises(RegistrationError, match='template_match_candidate_invalid'):
-        runner._process_template_match(task, heartbeat)
+        runner._process_template_match(task, LEASE, heartbeat)
 
     assert events == [("download", "/source"), ("lease_check",), ("download", "/first"), ("lease_check",)]
     match.assert_not_called()
@@ -297,7 +319,7 @@ def test_difference_reference_is_verified_before_extracting_or_uploading(
 
     heartbeat = RecordingHeartbeat(events)
     with pytest.raises(OMRExtractionError, match=code):
-        runner._process_omr(task, heartbeat)
+        runner._process_omr(task, LEASE, heartbeat)
 
     extract.assert_not_called()
     client.upload_asset.assert_not_called()
@@ -320,7 +342,7 @@ def test_failure_classification_preserves_existing_retry_policy(exc: Exception, 
     runner, client = _runner([])
     task = {"id": "task-1", "lease_token": "lease-1", "task_type": "omr_extract", "payload": {"omr_run_id": "run-1"}}
 
-    runner._fail(task, exc)
+    runner._fail(task, LEASE, exc)
 
     assert client.fail_omr.call_args.args == ("run-1", {
         "task_id": "task-1", "lease_token": "lease-1", "retryable": retryable,
@@ -341,10 +363,12 @@ def test_failure_routing_keeps_bound_resource_and_diagnostics(task_type: str, id
     task = {"id": "task-1", "lease_token": "lease-1", "task_type": task_type, "payload": {id_key: "bound-1"}}
     exc = TemplateRoutingError("template_conflict_with_exam_lock", {"locked_template_id": "locked"})
 
-    runner._fail(task, exc)
+    runner._fail(task, LEASE, exc)
 
-    assert getattr(client, method).call_args.args[0] == "bound-1"
-    assert getattr(client, method).call_args.args[1]["error_detail"]["locked_template_id"] == "locked"
+    report = getattr(client, method).call_args
+    assert report.args[0] == "bound-1"
+    assert report.args[1]["error_detail"]["locked_template_id"] == "locked"
+    assert report.kwargs == {"lease": LEASE}
     client.fail_task.assert_not_called()
 
 
@@ -353,11 +377,11 @@ def test_layout_failure_and_missing_run_id_keep_distinct_gateway_routes() -> Non
     exc = DecodeError("decode-invalid")
     task = {"id": "task-1", "lease_token": "lease-1", "task_type": "layout", "payload": {"paper_import_id": "import-1"}}
 
-    runner._fail(task, exc)
+    runner._fail(task, LEASE, exc)
 
     assert client.fail_paper_import.call_args.args == (
-        "import-1", task, "decode-invalid", {"error_type": "DecodeError", "message": "decode-invalid"}, False,
+        "import-1", LEASE, "decode-invalid", {"error_type": "DecodeError", "message": "decode-invalid"}, False,
     )
     task["task_type"] = "omr_extract"
-    runner._fail(task, exc)
-    assert client.fail_task.call_args.args == (task, "decode-invalid", {"error_type": "DecodeError", "message": "decode-invalid"})
+    runner._fail(task, LEASE, exc)
+    assert client.fail_task.call_args.args == (LEASE, "decode-invalid", {"error_type": "DecodeError", "message": "decode-invalid"})

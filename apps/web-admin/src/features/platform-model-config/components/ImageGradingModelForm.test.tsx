@@ -54,7 +54,7 @@ describe("自动阅卷模型用途与图片检测", () => {
     await render();
     expect(host.textContent).toContain("会产生少量模型用量");
     expect(host.textContent).toContain("教师确认最终分数");
-    expect(host.textContent).toContain("不回退本地模型");
+    expect(host.textContent).toContain("本校自动阅卷使用独立配置的 API 模型");
     await act(async () => button("取消用途").click());
     expect(save).toHaveBeenLastCalledWith("unconfigured");
   });

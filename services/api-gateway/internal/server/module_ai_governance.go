@@ -52,7 +52,6 @@ func NewAIGovernanceModule(cfg config.Config, stores AIGovernanceStores, depende
 			stores.ModelGovernance,
 			dependencies.Auth,
 			modelgovernance.NewEnvironmentSecretResolver(""),
-			localModelBaseline(cfg),
 		).WithRuntimePromptSource(modelgovernance.NewHTTPRuntimePromptSource(
 			cfg.AIService.URL,
 			cfg.AIService.Token,

@@ -5,7 +5,7 @@
 
 
 import json
-import socket
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib import error as urlerror
@@ -18,6 +18,7 @@ from grading_agent.template_analysis import TemplateAnalyzer
 from grading_agent.template_analysis_coarse import coarse_model_output_schema
 from grading_agent.template_analysis_model import prepare_template_model
 from helpers import settings
+from provider_stream import provider_stream, request_body
 from test_template_analysis import StructuredModel, output_for, payload
 from test_template_analysis import http_server as shared_http_server
 
@@ -162,22 +163,14 @@ def test_native_template_model_uses_real_multimodal_protocol_and_keeps_failed_us
 
 
 def test_native_visual_transport_uses_image_budget_while_text_keeps_its_budget():
-    response = Mock(status=200)
-    connection = Mock()
-    connection.getresponse.return_value = response
-    resolved = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
     image = "data:image/png;base64," + "A" * 2_100_000
     native = {"input": {"messages": [{"role": "user", "content": [{"image": image}]}]}}
-    with (
-        patch("socket.getaddrinfo", return_value=resolved),
-        patch("http.client.HTTPSConnection", return_value=connection),
-        patch("grading_agent.managed_model.read_json_response", return_value=b"{}"),
-    ):
+    with provider_stream() as stream:
         assert public_json_transport("https://dashscope.aliyuncs.com/api/v1", native, {}, 1) == {}
         with pytest.raises(AgentError) as caught:
             public_json_transport("https://dashscope.aliyuncs.com/api/v1", {"messages": [{"role": "user", "content": image}]}, {}, 1)
     assert caught.value.status == 413
-    connection.request.assert_called_once()
+    assert json.loads(request_body(stream)) == native
 
 
 
@@ -202,6 +195,7 @@ def test_internal_analysis_http_uses_request_scoped_managed_vision_model(http_se
     base_url, app = http_server
     body = payload()
     model = StructuredModel(output_for(body))
+    model.settings = replace(model.settings, adapter_type="fixture")
     body["managed_model"] = {"injected_by_gateway": True}
 
     def select_model(_app, request_payload):
@@ -212,7 +206,7 @@ def test_internal_analysis_http_uses_request_scoped_managed_vision_model(http_se
         "Content-Type": "application/json", "Authorization": f"Bearer {app.settings.service_token}",
     }, method="POST")
     with (
-        patch("grading_agent.server.paper_model", side_effect=select_model),
+        patch("grading_agent.document_ai_service.paper_model", side_effect=select_model),
         urlrequest.urlopen(request, timeout=3) as response,
     ):
         result = json.loads(response.read())

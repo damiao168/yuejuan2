@@ -91,6 +91,10 @@ func (h *Handler) CancelQuestionRubricDraftJob(w http.ResponseWriter, r *http.Re
 }
 
 func writeRubricDraftJobError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrRubricDraftModelRequired) {
+		httpx.Error(w, r, http.StatusServiceUnavailable, "rubric_draft_model_required", "请配置试卷解析模型后再生成分值建议")
+		return
+	}
 	if errors.Is(err, ErrRubricDraftQueueFull) {
 		httpx.Error(w, r, 429, "rubric_draft_queue_full", "已有 20 个建议等待生成，请稍后再试")
 		return
@@ -127,9 +131,10 @@ func (h *Handler) waitQuestionRubricDraftJob(w http.ResponseWriter, r *http.Requ
 			writeRubricDraftJobError(w, r, ErrConflict)
 			return
 		}
-		if current.Status == "queued" {
-			// 兼容内存装配及旧同步入口；只领取本次已授权的任务，计数仍跨副本、跨租户共享。
-			claimCtx, cancel := context.WithTimeout(db.WithTenantMaintenance(context.Background()), 5*time.Second)
+		if _, memory := s.store.(*MemoryStore); memory && current.Status == "queued" {
+			// 内存路由夹具没有进程后台执行器；在请求内执行并沿用领取上限，不另启脱管协程。
+			// 持久化装配只轮询结果，任务统一由进程拥有的 Run 工作池执行。
+			claimCtx, cancel := context.WithTimeout(db.WithTenantMaintenance(r.Context()), 5*time.Second)
 			record, claimErr := s.store.claimRubricDraftJob(claimCtx, s.timeout+time.Minute, job.ID)
 			cancel()
 			if claimErr != nil {
@@ -137,7 +142,7 @@ func (h *Handler) waitQuestionRubricDraftJob(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			if record != nil {
-				go s.execute(context.Background(), *record, nil)
+				s.execute(r.Context(), *record, nil)
 			}
 		}
 		select {

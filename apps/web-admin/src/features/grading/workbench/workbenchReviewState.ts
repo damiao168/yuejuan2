@@ -1,4 +1,4 @@
-import type { AiGrade } from "../../../api/review";
+import type { AiGrade, ReviewTask, SubmitHumanGradeResult } from "../../../api/review";
 import { latestGrade } from "./gradingWorkbench.model";
 import type { DraftFallbackSnapshot, DraftSaveStatus, WorkbenchContext } from "./gradingWorkbench.types";
 import type { useMathWorkbenchEvidence } from "./hooks/useMathWorkbenchEvidence";
@@ -6,6 +6,16 @@ import { mathEvidenceBinding, mathSuggestionState, type MathStepSelection } from
 import { requiresExplicitSecondOpinion } from "./reviewContext";
 
 type MathEvidenceState = ReturnType<typeof useMathWorkbenchEvidence>["state"];
+
+export function submittedReviewTask(current: ReviewTask, result: SubmitHumanGradeResult): ReviewTask {
+  // 盲评回执仅确认当前任务的状态和版本。题目、答卷及分派信息沿用已加载的任务。
+  const receipt = result.task;
+  if (receipt.id !== current.id || ("tenant_id" in receipt && receipt.tenant_id !== current.tenant_id)
+    || (result.human_grade && result.human_grade.tenant_id !== current.tenant_id)) {
+    throw new Error("交分回执与当前任务不匹配，请刷新后核对。");
+  }
+  return { ...current, status: receipt.status, revision: receipt.revision };
+}
 
 export function mathRequestDisabledReason(canGrade: boolean, canEditDraft: boolean) {
   // 无评分权限时先解释身份限制，不能被当前任务只读的原因覆盖。

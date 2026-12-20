@@ -65,9 +65,33 @@ test("rejects imported assets outside the measured build", (t) => {
 });
 
 test("budget rejects both oversized entry and a deferred feature made static", () => {
-  const report = { initialJavaScriptTotal: { gzipBytes: 200 }, initialJavaScript: [{ file: "assets/conversationPdf.js" }] };
-  assert.equal(checkBuildBudget(report, { maxInitialJavaScriptGzipBytes: 100, blockedInitialChunkPatterns: ["conversationPdf"] }).length, 2);
-  assert.deepEqual(checkBuildBudget({ initialJavaScriptTotal: { gzipBytes: 90 }, initialJavaScript: [{ file: "assets/index.js" }] }, { maxInitialJavaScriptGzipBytes: 100, blockedInitialChunkPatterns: ["conversationPdf"] }), []);
+  const budget = { maxInitialJavaScriptGzipBytes: 100, maxInitialChunkGzipBytes: 95, maxJavaScriptChunkGzipBytes: 150, blockedInitialChunkPatterns: ["conversationPdf"] };
+  const deferred = { file: "assets/conversationPdf.js", gzipBytes: 90 };
+  const index = { file: "assets/index.js", gzipBytes: 90 };
+  const report = { initialJavaScriptTotal: { gzipBytes: 180 }, initialJavaScript: [index, deferred], javascriptAssets: [index, deferred] };
+  assert.equal(checkBuildBudget(report, budget).length, 2);
+  assert.deepEqual(checkBuildBudget({ ...report, initialJavaScriptTotal: { gzipBytes: 90 }, initialJavaScript: [index] }, budget), []);
+});
+
+test("caps individual chunks and only grants the allowed asset its deferred budget", () => {
+  const budget = {
+    maxInitialJavaScriptGzipBytes: 400,
+    maxInitialChunkGzipBytes: 100,
+    maxJavaScriptChunkGzipBytes: 150,
+    deferredChunkLimits: [{ pattern: "^assets/extra-worker\\.wasm-xyz\\.js$", maxGzipBytes: 300 }]
+  };
+  const index = { file: "assets/index.js", gzipBytes: 101 };
+  const route = { file: "assets/route.js", gzipBytes: 151 };
+  const worker = { file: "assets/extra-worker.wasm-xyz.js", gzipBytes: 300 };
+  const report = { initialJavaScriptTotal: { gzipBytes: 101 }, initialJavaScript: [index], javascriptAssets: [index, route, worker] };
+  assert.deepEqual(checkBuildBudget(report, budget), [
+    "JavaScript chunk exceeds gzip budget: assets/index.js (101 > 100).",
+    "JavaScript chunk exceeds gzip budget: assets/route.js (151 > 150)."
+  ]);
+  const [first] = checkBuildBudget({ ...report, initialJavaScript: [worker], javascriptAssets: [worker] }, budget);
+  assert.match(first, /extra-worker\.wasm-xyz\.js \(300 > 100\)/);
+  assert.match(checkBuildBudget({ ...report, javascriptAssets: [{ ...worker, gzipBytes: 301 }] }, budget)[0], /301 > 300/);
+  assert.throws(() => checkBuildBudget(report, { ...budget, deferredChunkLimits: [{ pattern: "xyz", maxGzipBytes: 999 }] }), /Invalid deferred chunk budget/);
 });
 
 test("rejects a missing budget limit instead of silently disabling the gate", () => {

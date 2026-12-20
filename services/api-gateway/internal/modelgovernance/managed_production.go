@@ -22,7 +22,7 @@ SELECT config.tenant_id::text, config.id::text, config.base_url,
             AND required_binding.managed_model_api_config_id=config.id
             AND required_binding.status='active'
        ), config.last_capability_status, config.last_capability_probe_version,
-       config.credential_ciphertext, config.credential_nonce
+       config.credential_ciphertext, config.credential_nonce, config.encryption_key_id
 FROM managed_model_api_config config
 WHERE config.is_default OR EXISTS (
     SELECT 1 FROM model_role_binding binding
@@ -35,14 +35,14 @@ WHERE config.is_default OR EXISTS (
 	// 候选校验提前失败时也要归还连接，避免启动重试耗尽连接池。
 	defer rows.Close()
 	for rows.Next() {
-		var tenantID, id, endpoint, version, region, status, textStatus, capability, probeVersion string
+		var tenantID, id, endpoint, version, region, status, textStatus, capability, probeVersion, keyID string
 		var present, isDefault, structuredRequired bool
 		var ciphertext, nonce []byte
 		if err := rows.Scan(&tenantID, &id, &endpoint, &version, &region, &status, &present,
-			&isDefault, &textStatus, &structuredRequired, &capability, &probeVersion, &ciphertext, &nonce); err != nil {
+			&isDefault, &textStatus, &structuredRequired, &capability, &probeVersion, &ciphertext, &nonce, &keyID); err != nil {
 			return err
 		}
-		key, decryptErr := s.credentialCipher.Decrypt(ciphertext, nonce, tenantID, id)
+		key, decryptErr := s.credentialCipher.Decrypt(keyID, ciphertext, nonce, tenantID, id)
 		if err := validateManagedProductionCandidate(managedProductionCandidate{
 			ID: id, Endpoint: endpoint, ModelVersion: version, Region: region,
 			Status: status, Present: present, TextStatus: textStatus,
@@ -110,17 +110,16 @@ WHERE policy.status='approved'`)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	scopes := []approvedPanelScope{}
 	for rows.Next() {
 		var item approvedPanelScope
 		if err := rows.Scan(&item.tenant, &item.stage, &item.subject, &item.archetype, &item.ready); err != nil {
-			rows.Close()
 			return err
 		}
 		scopes = append(scopes, item)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return err
 	}
 	if err := rows.Close(); err != nil {

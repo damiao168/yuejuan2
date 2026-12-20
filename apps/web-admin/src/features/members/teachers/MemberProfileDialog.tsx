@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Alert, App, Button, Form, Input, Modal, Select, Space } from "antd";
 import { ApiClientError, getUserErrorMessage } from "../../../api/client";
 import { updateManagedUserProfile, type ManagedUser } from "../../../api/users";
+import { displayNameOrUsername } from "../../../auth/session";
 import { isSubjectManagedTeacher, normalizeTeachingSubjects, teachingSubjectOptions } from "../../../constants/teachingSubjects";
 
 interface MemberProfileValues {
@@ -62,7 +63,7 @@ export function MemberProfileDialog({ user, onCancel, onSaved }: Readonly<{
     }
   }
 
-  return <Modal title={`编辑资料 · ${user.display_name}`} open footer={null} destroyOnHidden maskClosable={!saving} closable={!saving} keyboard={!saving} onCancel={() => { if (!savingRef.current) onCancel(); }}>
+  return <Modal title={`编辑资料 · ${displayNameOrUsername(user.display_name, user.username)}`} open footer={null} destroyOnHidden maskClosable={!saving} closable={!saving} keyboard={!saving} onCancel={() => { if (!savingRef.current) onCancel(); }}>
     <Form<MemberProfileValues> layout="vertical" disabled={saving} initialValues={{ display_name: user.display_name, employee_no: user.employee_no ?? "", phone: "", teaching_subjects: normalizeTeachingSubjects(user.teaching_subjects) }} onFinish={(values) => void save(values)}>
       {error ? <Alert type="error" showIcon message={error} /> : null}
       <Form.Item label="用户名"><Input value={user.username} readOnly /></Form.Item>

@@ -90,10 +90,14 @@ RETURNING `+incidentColumns, tenantID, candidate.ExamID, candidate.QuestionID, c
 }
 
 func (s *PostgresStore) ListWindows(ctx context.Context, tenantID string, filter WindowFilter) ([]QualityWindow, error) {
+	exam, question, grader, valid := qualityUUIDFilters(filter.ExamID, filter.QuestionID, filter.GraderID)
+	if !valid {
+		return []QualityWindow{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+windowColumns+`
 FROM grader_quality_window WHERE tenant_id=$1::uuid
- AND ($2='' OR exam_id::text=$2) AND ($3='' OR question_id::text=$3) AND ($4='' OR grader_id::text=$4)
-ORDER BY window_end DESC,computed_at DESC LIMIT $5`, tenantID, filter.ExamID, filter.QuestionID, filter.GraderID, filter.Limit)
+ AND ($2::uuid IS NULL OR exam_id=$2::uuid) AND ($3::uuid IS NULL OR question_id=$3::uuid) AND ($4::uuid IS NULL OR grader_id=$4::uuid)
+ORDER BY window_end DESC,computed_at DESC LIMIT $5`, tenantID, exam, question, grader, filter.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +118,11 @@ func (s *PostgresStore) ListIncidents(ctx context.Context, tenantID string, filt
 	if err != nil {
 		return nil, err
 	}
-	args := append([]any{tenantID, filter.ExamID, filter.QuestionID, filter.GraderID, filter.Status, filter.Limit}, scopeArgs...)
+	exam, question, grader, valid := qualityUUIDFilters(filter.ExamID, filter.QuestionID, filter.GraderID)
+	if !valid {
+		return []Incident{}, nil
+	}
+	args := append([]any{tenantID, exam, question, grader, filter.Status, filter.Limit}, scopeArgs...)
 	var before any
 	if !filter.BeforeCreatedAt.IsZero() {
 		before = filter.BeforeCreatedAt
@@ -122,7 +130,7 @@ func (s *PostgresStore) ListIncidents(ctx context.Context, tenantID string, filt
 	args = append(args, before, filter.BeforeID)
 	rows, err := db.ReadQueryer(ctx, s.db).QueryContext(ctx, `SELECT `+incidentColumns+`
 FROM grading_quality_incident WHERE tenant_id=$1::uuid
- AND ($2='' OR exam_id::text=$2) AND ($3='' OR question_id::text=$3) AND ($4='' OR grader_id::text=$4)
+ AND ($2::uuid IS NULL OR exam_id=$2::uuid) AND ($3::uuid IS NULL OR question_id=$3::uuid) AND ($4::uuid IS NULL OR grader_id=$4::uuid)
  AND ($5='' OR status=$5)
  AND `+auth.ExamCollectionPredicate("grading_quality_incident.exam_id", 7)+`
  AND ($11::timestamptz IS NULL OR (created_at,id) < ($11::timestamptz,NULLIF($12,'')::uuid))
@@ -140,6 +148,13 @@ ORDER BY created_at DESC,id DESC LIMIT $6`, args...)
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+func qualityUUIDFilters(examID, questionID, graderID string) (exam, question, grader any, valid bool) {
+	exam, validExam := db.OptionalCanonicalUUIDFilter(examID)
+	question, validQuestion := db.OptionalCanonicalUUIDFilter(questionID)
+	grader, validGrader := db.OptionalCanonicalUUIDFilter(graderID)
+	return exam, question, grader, validExam && validQuestion && validGrader
 }
 
 func (s *PostgresStore) CountOpenIncidents(ctx context.Context, tenantID, examID, questionID string) (IncidentCounts, error) {

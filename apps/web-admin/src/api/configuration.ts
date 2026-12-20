@@ -1,103 +1,26 @@
-import { EduGradeApi } from "@edugrade/sdk";
+import {
+  EduGradeApi, type EditableAnswerSheetTemplate as AnswerSheetTemplate,
+  type CreateAnswerSheetTemplateRequest as TemplatePayload,
+  type ExamConfigurationReadiness as GeneratedReadiness,
+  type ExamConfigurationReadinessAdvisory as ReadinessAdvisory,
+  type ExamConfigurationReadinessCheck as ReadinessCheck,
+} from "@edugrade/sdk";
 import { apiClient } from "./client";
-import type { AssessmentScoringPolicy } from "./assessment";
 
 const generatedApi = new EduGradeApi(apiClient);
 
-export interface LayoutRegion {
-  id: string;
-  question_id?: string;
-  label?: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  option_regions?: OptionRegion[];
-  option_coordinate_space?: "question_relative";
-  // 共框阅卷复用同页大区；本题坐标与分数仍分别保存，不能用大区替换单题 ROI。
-  grading_group_id?: string;
-  grading_bbox?: { x: number; y: number; width: number; height: number };
-  suggestion_confidence?: number;
-  suggestion_source?: "pdf_text_anchor" | "ocr_layout" | "multimodal_layout";
-  origin?: "model" | "local_detector" | "library" | "human";
-  review_state?: "suggested" | "edited" | "confirmed" | "discarded";
-  semantic_check?: "supported" | "needs_review" | "not_evaluated";
-  reason_codes?: string[];
-  analysis_run_id?: string;
-}
-
-export interface OptionRegion {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface TemplatePage {
-  page_no: number;
-  width: number;
-  height: number;
-  registration_marks: LayoutRegion[];
-  identity_regions: LayoutRegion[];
-  question_regions: LayoutRegion[];
-  // 教师可先确认完整填空大区；成员没有单题 ROI 时也不按题数切分或补造位置。
-  grading_groups?: TemplateGradingGroup[];
-}
-
-export interface TemplateGradingGroup {
-  group_id: string;
-  question_ids: string[];
-  bbox: { x: number; y: number; width: number; height: number };
-}
-
-export interface TemplateOMRReference {
-  source: "exam_paper";
-  file_asset_id: string;
-  hash_sha256: string;
-  content_type: string;
-}
-
-export interface TemplateOMRProfile {
-  mode: "manual_only" | "template_difference";
-  version: "opencv-fill-v1" | "opencv-template-difference-bubble-v1";
-  reference?: TemplateOMRReference;
-}
-
-export interface TemplateLayout {
-  pages: TemplatePage[];
-  omr_profile?: TemplateOMRProfile;
-  // 候选与丢弃记录随草稿保存；只有正式区域参与后续切题，待处理候选阻止锁定。
-  editor_state?: { version: 1; source_sha256: string; candidates: TemplateEditorCandidate[] };
-}
-
-export interface TemplateEditorCandidate {
-  id: string;
-  page_no: number;
-  role: "answer" | "objective_group" | "identity" | "uncertain" | "instruction" | "other";
-  region: LayoutRegion;
-  question_no?: string;
-}
-
-export interface AnswerSheetTemplate {
-  id: string;
-  tenant_id: string;
-  exam_id: string;
-  exam_paper_id: string;
-  version_no: number;
-  revision: number;
-  name: string;
-  status: "draft" | "locked" | "retired";
-  page_count: number;
-  layout: TemplateLayout;
-  content_hash: string;
-  created_by: string;
-  locked_by?: string;
-  locked_at?: string;
-  created_at: string;
-  updated_at: string;
-}
+// 区域、共框分组和候选编辑状态都使用网关的模板结构。草稿候选不替代已确认的切题区域。
+export type { AnswerSheetTemplate, TemplatePayload, ReadinessCheck, ReadinessAdvisory };
+export type {
+  ExamConfigurationReadinessAdvisoryQuestion as ReadinessAdvisoryQuestion,
+  ReadinessScoringPreview,
+  AnswerSheetLayoutRegion as LayoutRegion,
+  AnswerSheetOptionRegion as OptionRegion,
+  AnswerSheetTemplatePage as TemplatePage,
+  AnswerSheetTemplateEditorCandidate as TemplateEditorCandidate,
+  EditableAnswerSheetLayout as TemplateLayout,
+  TemplateGradingGroup, TemplateOMRProfile, TemplateOMRReference,
+} from "@edugrade/sdk";
 
 export type ExamTemplateBinding = import("@edugrade/sdk").ExamTemplateBinding;
 export type ExamTemplateBindingState = import("@edugrade/sdk").ExamTemplateBindingState;
@@ -108,97 +31,39 @@ export type OMRCalibrationSession = import("@edugrade/sdk").OMRCalibrationSessio
 export type OMRCalibrationCase = import("@edugrade/sdk").OMRCalibrationCase;
 export type OMRCalibrationDetail = import("@edugrade/sdk").OMRCalibrationDetail;
 
-export interface TemplatePayload {
-  exam_paper_id: string;
-  name: string;
-  page_count: number;
-  layout: TemplateLayout;
-}
-
-export interface ReadinessCheck {
-  code: string;
-  label: string;
-  passed: boolean;
-  severity: "blocker" | "warning";
-  message: string;
-  section: string;
-}
-
-export interface ReadinessAdvisoryQuestion {
-  question_id: string;
-  question_no: string;
-  question_type: string;
-  score: number;
-}
-
-export interface ReadinessAdvisory {
-  code: string;
-  label: string;
-  severity: "warning" | "info";
-  message: string;
-  section: string;
-  score: number;
-  questions: ReadinessAdvisoryQuestion[];
-}
-
-export interface ExamReadiness {
-  ready: boolean;
-  confirmed: boolean;
-  configuration_hash: string;
-  snapshot_id?: string;
-  import_snapshot_available: boolean;
+// 页面将空检查列表归一为空数组，旧记录可能没有提醒。历史确认时间只用于展示，
+// 不能替代当前配置的 confirmed。评分预览和 configuration_hash 必须使用同次读取的结果。
+export type ExamReadiness = Omit<GeneratedReadiness, "checks" | "advisories"> & {
   checks: ReadinessCheck[];
   advisories?: ReadinessAdvisory[];
-  // 预览与 configuration_hash 来自同次有效策略读取；页面不能再用逐题保存记录重新推导默认值。
-  scoring_preview?: ReadinessScoringPreview[];
-  confirmed_at?: string;
-  confirmed_by?: string;
-  // 后续考试阶段的历史确认只用于展示准备已完成，不能代替当前配置的 confirmed。
-  preparation_confirmed_at?: string;
-  preparation_snapshot_id?: string;
-}
-
-export interface ReadinessScoringPreview {
-  question_id: string;
-  question_no: string;
-  scoring_policy: AssessmentScoringPolicy;
-  processing_mode?: string;
-  source: "saved" | "default" | "snapshot";
-  profile: { id: string; code: string; education_stage: string; subject_code: string; version: number };
-  archetype_code: string;
-  risk_tier: string;
-  allowed_evidence_types: string[];
-  reason: string;
-  blocking_reason?: string;
-  blocking_section?: "exam" | "questions";
-}
+};
 
 export async function listAnswerSheetTemplates(examId: string) {
-  return apiClient.request<{ templates: AnswerSheetTemplate[] }>(`/api/v1/exams/${encodeURIComponent(examId)}/answer-sheet-templates`);
+  return generatedApi.listAnswerSheetTemplates({ path: { examId } });
 }
 
 export async function createAnswerSheetTemplate(examId: string, payload: TemplatePayload) {
-  return apiClient.request<{ template: AnswerSheetTemplate }>(`/api/v1/exams/${encodeURIComponent(examId)}/answer-sheet-templates`, {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+  return generatedApi.createAnswerSheetTemplate({ path: { examId }, body: payload });
 }
 
 export async function updateAnswerSheetTemplate(templateId: string, payload: TemplatePayload, expectedRevision: number) {
-  return apiClient.request<{ template: AnswerSheetTemplate }>(`/api/v1/answer-sheet-templates/${encodeURIComponent(templateId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ name: payload.name, page_count: payload.page_count, layout: payload.layout, expected_revision: expectedRevision })
+  // 编辑器复用创建表单。更新只接受布局和版本，不能把原试卷 ID 当成可修改字段。
+  return generatedApi.updateAnswerSheetTemplate({
+    path: { id: templateId },
+    body: { name: payload.name, page_count: payload.page_count, layout: payload.layout, expected_revision: expectedRevision }
   });
 }
 
 export async function lockAnswerSheetTemplate(templateId: string, expectedRevision?: number) {
-  return apiClient.request<{ template: AnswerSheetTemplate }>(`/api/v1/answer-sheet-templates/${encodeURIComponent(templateId)}/lock`, {
-    method: "POST", ...(expectedRevision === undefined ? {} : { body: JSON.stringify({ expected_revision: expectedRevision }) })
-  });
+  // 历史调用允许省略正文，传入修订号时才启用这次锁定的版本校验。
+  return generatedApi.lockAnswerSheetTemplate({
+    path: { id: templateId },
+    body: expectedRevision === undefined ? undefined : { expected_revision: expectedRevision }
+  }) as Promise<{ template: AnswerSheetTemplate }>;
 }
 
 export async function cloneAnswerSheetTemplate(templateId: string) {
-  return apiClient.request<{ template: AnswerSheetTemplate }>(`/api/v1/answer-sheet-templates/${encodeURIComponent(templateId)}/clone`, { method: "POST" });
+  return generatedApi.cloneAnswerSheetTemplate({ path: { id: templateId } });
 }
 
 export async function getExamTemplateBinding(examId: string) {
@@ -214,7 +79,7 @@ export async function unbindExamTemplate(examId: string, expectedRevision: numbe
 }
 
 export async function listOMRCalibrations(templateId: string) {
-  return apiClient.request<{ calibrations: OMRCalibrationSession[] }>(`/api/v1/answer-sheet-templates/${encodeURIComponent(templateId)}/omr-calibrations`);
+  return generatedApi.listOMRCalibrations({ path: { id: templateId } });
 }
 
 export async function createOMRCalibration(templateId: string) {
@@ -226,31 +91,22 @@ export async function getOMRCalibration(calibrationId: string) {
 }
 
 export async function labelOMRCalibrationCase(calibrationId: string, caseId: string, expectedOptions: string[]) {
-  return apiClient.request<{ calibration: OMRCalibrationDetail }>(`/api/v1/omr-calibrations/${encodeURIComponent(calibrationId)}/cases/${encodeURIComponent(caseId)}/label`, {
-    method: "POST",
-    body: JSON.stringify({ expected_options: expectedOptions })
+  // 空数组是已人工核对的空白样本，不能当作未填写而省略。
+  return generatedApi.labelOMRCalibrationCase({
+    path: { id: calibrationId, caseId }, body: { expected_options: expectedOptions }
   });
 }
 
 export async function approveOMRCalibration(calibrationId: string, approvalNote: string) {
-  return apiClient.request<{ calibration: OMRCalibrationDetail }>(`/api/v1/omr-calibrations/${encodeURIComponent(calibrationId)}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ approval_note: approvalNote })
-  });
+  return generatedApi.approveOMRCalibration({ path: { id: calibrationId }, body: { approval_note: approvalNote } });
 }
 
 export async function revokeOMRCalibration(calibrationId: string, reason: string) {
-  return apiClient.request<{ calibration: OMRCalibrationDetail }>(`/api/v1/omr-calibrations/${encodeURIComponent(calibrationId)}/revoke`, {
-    method: "POST",
-    body: JSON.stringify({ reason })
-  });
+  return generatedApi.revokeOMRCalibration({ path: { id: calibrationId }, body: { reason } });
 }
 
 export async function discardOMRCalibration(calibrationId: string, reason: string) {
-  return apiClient.request<{ calibration: OMRCalibrationDetail }>(`/api/v1/omr-calibrations/${encodeURIComponent(calibrationId)}/discard`, {
-    method: "POST",
-    body: JSON.stringify({ reason })
-  });
+  return generatedApi.discardOMRCalibration({ path: { id: calibrationId }, body: { reason } });
 }
 
 export async function downloadOMRCalibrationCaseImage(answerSegmentId: string) {
@@ -258,7 +114,7 @@ export async function downloadOMRCalibrationCaseImage(answerSegmentId: string) {
 }
 
 export async function getExamReadiness(examId: string) {
-  return apiClient.request<{ readiness: ExamReadiness }>(`/api/v1/exams/${encodeURIComponent(examId)}/readiness`);
+  return generatedApi.getExamConfigurationReadiness({ path: { examId } });
 }
 
 export async function confirmExamReadiness(examId: string, expectedConfigurationHash?: string): Promise<{ readiness: ExamReadiness }> {
@@ -271,5 +127,5 @@ export async function confirmExamReadiness(examId: string, expectedConfiguration
 }
 
 export async function startExamCollection(examId: string) {
-  return apiClient.request<{ readiness: ExamReadiness; status: string }>(`/api/v1/exams/${encodeURIComponent(examId)}/start-collection`, { method: "POST" });
+  return generatedApi.startExamCollection({ path: { examId } });
 }

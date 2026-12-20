@@ -79,7 +79,7 @@ func TestManagedAPIConfigCannotPromoteDisabledUnverifiedModelToDefault(t *testin
 		t.Fatal(err)
 	}
 	prober := &managedConfigSafetyCountingProber{}
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(prober)
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(prober)
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	body := `{"expected_updated_at":"` + item.UpdatedAt.Format(time.RFC3339Nano) + `","display_name":"School model","adapter_type":"openai_compatible","base_url":"https://models.example.test/v1",` +
 		`"model_name":"school-model","model_version":"school-model-v1","region":"global","status":"active","is_default":true}`

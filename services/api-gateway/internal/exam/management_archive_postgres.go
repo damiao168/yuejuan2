@@ -18,24 +18,24 @@ import (
 // lockManagementArchiveSubjects 与正式成绩发布共用锁；事务持有到提交，阻止新任务和旧结果写回越过归档。
 // 普通配置入口仍可能先锁业务行；遇到数据库死锁时整次回滚，由调用方刷新后重试。
 func lockManagementArchiveSubjects(ctx context.Context, tx *sql.Tx, scope auth.AccessScope, kind, id string) error {
-	if kind != "session" && kind != "standalone" {
-		return ErrInvalidInput
+	if err := validateManagementTarget(kind, id); err != nil {
+		return err
 	}
 	query := `SELECT id::text FROM exam WHERE tenant_id=$1 AND deleted_at IS NULL AND `
 	if kind == "session" {
-		query += `exam_session_id::text=$2`
+		query += `exam_session_id=$2::uuid`
 	} else {
-		query += `id::text=$2 AND exam_session_id IS NULL`
+		query += `id=$2::uuid AND exam_session_id IS NULL`
 	}
 	rows, err := tx.QueryContext(ctx, query+` ORDER BY id`, scope.TenantID, id)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
 		var childID string
 		if err := rows.Scan(&childID); err != nil {
-			rows.Close()
 			return err
 		}
 		ids = append(ids, childID)
@@ -152,22 +152,20 @@ func managementArchiveWindowOpenTx(ctx context.Context, tx *sql.Tx, tenantID, ex
 	if err != nil {
 		return false, err
 	}
+	defer rows.Close()
 	windowOpen := false
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			rows.Close()
 			return false, err
 		}
 		closed, err := managementArchiveAppealWindowClosed(raw, time.Now().UTC())
 		if err != nil {
-			rows.Close()
 			return false, err
 		}
 		windowOpen = windowOpen || !closed
 	}
 	rowErr := rows.Err()
-	rows.Close()
 	if rowErr != nil {
 		return false, rowErr
 	}
@@ -407,5 +405,5 @@ func managementArchiveUpdateQuery(tenantID, actor, kind, id, action, reason stri
 		change = `archived_at=NULL,archived_by=NULL,archive_reason=''`
 		args = args[:2]
 	}
-	return `UPDATE ` + table + ` SET ` + change + `,revision=revision+1,updated_at=now() WHERE tenant_id=$1 AND id::text=$2`, args
+	return `UPDATE ` + table + ` SET ` + change + `,revision=revision+1,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, args
 }

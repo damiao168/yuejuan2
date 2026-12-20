@@ -15,12 +15,21 @@ func TestOrganizationUserManagementRequiresPermission(t *testing.T) {
 	store := newTestStore(t)
 	router := newTestRouter(store)
 	token := login(t, router, "demo", "teacher", "ChangeMe123!")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user list without org:manage expected 403, got %d: %s", rec.Code, rec.Body.String())
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/users", ""},
+		{http.MethodGet, "/api/v1/roles", ""},
+		{http.MethodPost, "/api/v1/users", `{"username":"account","display_name":"Synthetic teacher","role_code":"teacher","school_id":"school-1","teaching_subjects":["mathematics"],"password":"Initial123!","password_confirm":"Initial123!"}`},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"forbidden"`) {
+				t.Fatalf("route without org:manage expected forbidden, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 

@@ -19,10 +19,16 @@ func (s *MemoryStore) completeLocked(tenantID string, taskID string, input Compl
 	if input.LeaseToken == "" || input.ResultSchemaVersion == "" || input.DurationMS < 0 {
 		return Task{}, ErrInvalidInput
 	}
-	hash := payloadHash(input.ResultSchemaVersion, input.Result)
 	task, ok := s.tasks[taskID]
 	if !ok || task.TenantID != tenantID {
 		return Task{}, ErrNotFound
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
+	result, hash, err := prepareMemoryResult(input)
+	if err != nil {
+		return Task{}, err
 	}
 	if task.Status == StatusSucceeded {
 		// 完成回调可能重发；只允许同一租约和同一结果返回原成功记录，不能覆盖已接受结果。
@@ -34,7 +40,6 @@ func (s *MemoryStore) completeLocked(tenantID string, taskID string, input Compl
 		}
 		return Task{}, ErrConflict
 	}
-	var err error
 	task, err = s.validateLease(task, input.LeaseToken)
 	if err != nil {
 		return Task{}, err
@@ -44,7 +49,7 @@ func (s *MemoryStore) completeLocked(tenantID string, taskID string, input Compl
 	}
 	now := time.Now().UTC()
 	task.Status = StatusSucceeded
-	task.Result = cloneMap(input.Result)
+	task.Result = result
 	task.ResultSchemaVersion = input.ResultSchemaVersion
 	task.ResultPayloadHash = hash
 	task.DurationMS = input.DurationMS
@@ -56,6 +61,18 @@ func (s *MemoryStore) completeLocked(tenantID string, taskID string, input Compl
 	s.finishAttempt(&task, StatusSucceeded, input.DurationMS, "", map[string]any{})
 	s.tasks[taskID] = task
 	return cloneTask(task), nil
+}
+
+func prepareMemoryResult(input CompleteInput) (map[string]any, string, error) {
+	raw, hash, err := encodeTaskResult(input.ResultSchemaVersion, input.Result)
+	if err != nil {
+		return nil, "", ErrInvalidInput
+	}
+	result, err := decodeTaskObject(raw)
+	if err != nil {
+		return nil, "", ErrInvalidInput
+	}
+	return result, hash, nil
 }
 
 func (s *MemoryStore) Fail(_ context.Context, tenantID string, taskID string, input FailInput) (Task, error) {
@@ -76,6 +93,9 @@ func (s *MemoryStore) failLocked(tenantID string, taskID string, input FailInput
 	if !ok || task.TenantID != tenantID {
 		return Task{}, ErrNotFound
 	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
+	}
 	var err error
 	task, err = s.validateLease(task, input.LeaseToken)
 	if err != nil {
@@ -84,11 +104,15 @@ func (s *MemoryStore) failLocked(tenantID string, taskID string, input FailInput
 	if task.Status != StatusLeased && task.Status != StatusRunning {
 		return Task{}, ErrInvalidTransition
 	}
+	detail, err := prepareMemoryObject(input.ErrorDetail)
+	if err != nil {
+		return Task{}, err
+	}
 	now := time.Now().UTC()
 	task.ErrorCode = input.ErrorCode
-	task.ErrorDetail = cloneMap(input.ErrorDetail)
+	task.ErrorDetail = detail
 	task.DurationMS = input.DurationMS
-	s.finishAttempt(&task, StatusFailed, input.DurationMS, input.ErrorCode, input.ErrorDetail)
+	s.finishAttempt(&task, StatusFailed, input.DurationMS, input.ErrorCode, detail)
 	if input.Retryable && task.AttemptCount < task.MaxAttempts {
 		delay := retryDelay(task.RetryBackoffSeconds, task.AttemptCount)
 		notBefore := now.Add(delay)
@@ -116,6 +140,9 @@ func (s *MemoryStore) Cancel(_ context.Context, tenantID string, taskID string) 
 	task, ok := s.tasks[taskID]
 	if !ok || task.TenantID != tenantID {
 		return Task{}, ErrNotFound
+	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return Task{}, ErrSourceActivation
 	}
 	if task.Status != StatusQueued && task.Status != StatusLeased && task.Status != StatusRunning {
 		return Task{}, ErrInvalidTransition

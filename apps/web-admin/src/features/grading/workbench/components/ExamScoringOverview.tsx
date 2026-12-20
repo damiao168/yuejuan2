@@ -2,10 +2,11 @@ import { useState } from "react";
 import { Alert, Button, Popconfirm, Space } from "antd";
 import { CircleStop, Eye, Play, RefreshCw, RotateCcw } from "lucide-react";
 import { getSafeUserText } from "../../../../api/client";
-import { ResponsiveTable } from "../../../../components/ResponsiveTable";
+import { ResponsiveTable } from "../../../../components/common/ResponsiveTable";
 import { questionTypeLabels } from "../gradingWorkbench.model";
 import type { ExamScoringController } from "../hooks/useExamScoring";
 import { scoringReviewCounts, type ScoringReviewFilter } from "../scoringReviewCategories";
+import managementStyles from "../grading-management.module.css";
 
 interface ScoringActionsProps {
   scoring: ExamScoringController;
@@ -44,28 +45,28 @@ export function ExamScoringOverview({ scoring, canManageTasks, onOpenTrial, onOp
   const statusText = !run ? "" : run.status === "cancelled" ? "本次评分已取消" : run.status === "cancelling" ? "正在取消本次评分" : [run.failed_count ? `${run.failed_count} 道题处理失败` : "", run.queued_count ? `${run.queued_count} 道题正在处理` : ""].filter(Boolean).join(" · ");
   const openResults = (filter: ScoringReviewFilter = "all") => { if (onOpenResults) onOpenResults(filter); else void scoring.showDetail(); };
   return <section className="grading-overview grading-focus-overview">
-    <header className="grading-focus-heading"><div><h1>阅卷概览</h1><p>{run ? `共 ${run.total_count} 道题 · 已确认 ${confirmed} · 待处理 ${pending}` : "系统按题目配置识别作答并生成评分结果。"}</p></div>
+    <header className={managementStyles.focusHeading}><div><h1>阅卷概览</h1><p>{run ? `共 ${run.total_count} 道题 · 已确认 ${confirmed} · 待处理 ${pending}` : "系统按题目配置识别作答并生成评分结果。"}</p></div>
       <Button type="text" icon={<RefreshCw size={15} />} loading={scoring.loading} onClick={() => void scoring.loadSummary()}>刷新</Button>
     </header>
     {run ? <>
       {statusText ? <p role="status">{statusText}</p> : null}
-      {run.review_count > 0 ? <div className="grading-next-actions" aria-label="待确认事项">
+      {run.review_count > 0 ? <div className={managementStyles.nextActions} aria-label="待确认事项">
         {hasCompleteDetail ? reviewActions.filter(item => reviewCounts[item.filter] > 0).map(item => <div key={item.filter}>
-          <strong>{item.label}</strong><div className="grading-next-action-end"><span>{reviewCounts[item.filter]} 道题</span><Button loading={scoring.actioning === "scoring-detail"} onClick={() => openResults(item.filter)}>{item.action}</Button></div>
-        </div>) : <div><strong>待确认</strong><div className="grading-next-action-end"><span>{run.review_count} 道题</span><Button icon={<Eye size={15} />} loading={scoring.actioning === "scoring-detail"} onClick={() => openResults()}>查看答卷结果</Button></div></div>}
+          <strong>{item.label}</strong><div className={managementStyles.nextActionEnd}><span>{reviewCounts[item.filter]} 道题</span><Button loading={scoring.actioning === "scoring-detail"} onClick={() => openResults(item.filter)}>{item.action}</Button></div>
+        </div>) : <div><strong>待确认</strong><div className={managementStyles.nextActionEnd}><span>{run.review_count} 道题</span><Button icon={<Eye size={15} />} loading={scoring.actioning === "scoring-detail"} onClick={() => openResults()}>查看答卷结果</Button></div></div>}
       </div> : null}
-      <div className="grading-focus-actions">
+      <div className={managementStyles.focusActions}>
         {onOpenAssignments && run.review_count > 0 ? <Button type="primary" onClick={onOpenAssignments}>安排阅卷教师</Button> : null}
         {run.review_count === 0 ? <Button icon={<Eye size={15} />} loading={scoring.actioning === "scoring-detail"} onClick={() => openResults()}>查看答卷结果</Button> : null}
         {run.failed_count > 0 ? <Button icon={<RotateCcw size={15} />} loading={scoring.actioning === "retry-scoring"} onClick={() => void scoring.retry()}>重新处理失败项</Button> : null}
         <StartAction scoring={scoring} />
       </div>
-    </> : <div className="grading-focus-actions"><StartAction scoring={scoring} /></div>}
+    </> : <div className={managementStyles.focusActions}><StartAction scoring={scoring} /></div>}
     {!run && checks.length ? <Alert type={scoring.blockingChecks.length ? "warning" : "info"} showIcon message="开始前请完成以下事项" description={<ul>{checks.map(check => <li key={check.code}>{getSafeUserText(check.message, "请完成相关准备")}</li>)}</ul>} /> : null}
-    <div className="grading-overview-secondary">
+    <div className={managementStyles.overviewSecondary}>
       {onOpenTrial ? <Button type="text" onClick={onOpenTrial}>AI 小样本试改</Button> : null}
       <Button type="text" aria-expanded={showQuestions} onClick={() => setShowQuestions(value => !value)}>各题进度</Button>
-      {canCancel ? <details className="grading-options"><summary>更多操作</summary><Space wrap>
+      {canCancel ? <details className={managementStyles.options}><summary>更多操作</summary><Space wrap>
         <Popconfirm title={run.status === "cancelling" ? "继续完成取消？" : "取消本次评分？"} description="未完成任务将停止，已有历史结果保留。" okText="取消评分" cancelText="保留" onConfirm={() => void scoring.cancel()}><Button danger icon={<CircleStop size={15} />} loading={scoring.actioning === "cancel-scoring"}>{run.status === "cancelling" ? "继续取消" : "取消评分"}</Button></Popconfirm>
       </Space></details> : null}
     </div>

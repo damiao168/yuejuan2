@@ -33,7 +33,7 @@ vi.mock("antd", async () => {
     Drawer: ({ open, children }: Readonly<{ open: boolean; children: ReactNode }>) => open ? <div>{children}</div> : null,
   };
 });
-vi.mock("../../components/MathMarkdown", async () => {
+vi.mock("../../components/common/MathMarkdown", async () => {
   const { useState } = await import("react");
   function MathMarkdown({ children }: Readonly<{ children: string }>) {
     const [identity] = useState(() => ++mocks.markdownId);

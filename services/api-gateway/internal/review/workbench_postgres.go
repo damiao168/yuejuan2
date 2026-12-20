@@ -4,11 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 var _ WorkbenchStore = (*PostgresStore)(nil)
 
 func (s *PostgresStore) ClaimNextTask(ctx context.Context, tenantID, reviewerID string, input NextTaskInput, options ClaimTaskOptions) (ReviewTask, error) {
+	examID, validExam := db.OptionalCanonicalUUIDFilter(input.ExamID)
+	questionID, validQuestion := db.OptionalCanonicalUUIDFilter(input.QuestionID)
+	// 空筛选允许在各自的候选范围内领取。旧文本比较对非规范的非空标识零匹配，两个候选范围都必须保留这一行为。
+	if !validExam || !validQuestion {
+		return ReviewTask{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ReviewTask{}, err
@@ -17,10 +25,16 @@ func (s *PostgresStore) ClaimNextTask(ctx context.Context, tenantID, reviewerID 
 	var id string
 	newAssignment := false
 	// 先续接本人已分配的任务，优先最近打开的；选中行一直锁到领取完成，并跳过其他事务已锁的行。
-	err = tx.QueryRowContext(ctx, `SELECT id::text FROM review_task WHERE tenant_id=$1::uuid AND assigned_to=$2::uuid AND status IN ('assigned','in_progress','returned') AND deleted_at IS NULL AND ($3='' OR exam_id::text=$3) AND ($4='' OR question_id::text=$4) ORDER BY last_opened_at DESC NULLS LAST,priority DESC,created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, tenantID, reviewerID, input.ExamID, input.QuestionID).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT id::text FROM review_task
+WHERE tenant_id=$1::uuid AND assigned_to=$2::uuid AND status IN ('assigned','in_progress','returned') AND deleted_at IS NULL
+  AND ($3::uuid IS NULL OR exam_id=$3::uuid) AND ($4::uuid IS NULL OR question_id=$4::uuid)
+ORDER BY last_opened_at DESC NULLS LAST,priority DESC,created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, tenantID, reviewerID, examID, questionID).Scan(&id)
 	// 仅内部调用显式允许时，才接手未分配或租约过期的任务；普通 HTTP 领取接口关闭此选项。
 	if errors.Is(err, sql.ErrNoRows) && options.AllowUnassigned {
-		err = tx.QueryRowContext(ctx, `SELECT id::text FROM review_task WHERE tenant_id=$1::uuid AND ((assigned_to IS NULL AND status='pending') OR (status IN ('assigned','in_progress') AND claim_expires_at<now())) AND deleted_at IS NULL AND ($2='' OR exam_id::text=$2) AND ($3='' OR question_id::text=$3) ORDER BY priority DESC,created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, tenantID, input.ExamID, input.QuestionID).Scan(&id)
+		err = tx.QueryRowContext(ctx, `SELECT id::text FROM review_task
+WHERE tenant_id=$1::uuid AND ((assigned_to IS NULL AND status='pending') OR (status IN ('assigned','in_progress') AND claim_expires_at<now())) AND deleted_at IS NULL
+  AND ($2::uuid IS NULL OR exam_id=$2::uuid) AND ($3::uuid IS NULL OR question_id=$3::uuid)
+ORDER BY priority DESC,created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, tenantID, examID, questionID).Scan(&id)
 		newAssignment = err == nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {

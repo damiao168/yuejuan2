@@ -1,0 +1,13 @@
+.page :global(.member-management-heading) { flex-wrap: wrap; }
+.page :global(.member-management-heading) > :global(.ant-space) { flex-wrap: wrap; }
+.toolbar { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: flex-end; gap: 12px 20px; }
+.toolbar > label { display: grid; gap: 6px; min-width: 220px; max-width: 100%; color: var(--text-muted); font-size: var(--eg-font-caption); }
+.toolbar > label > :global(.ant-select) { width: 100%; }
+.toolbar > :global(.muted-cell) { padding-bottom: 8px; }
+.table :global(.section-head) { flex-wrap: wrap; gap: 12px; }
+.page :global(.ant-input-number) { width: 100%; }
+@media (max-width: 620px) {
+  .toolbar > label { flex: 1 1 190px; min-width: 0; }
+  .page :global(.member-management-heading) > :global(.ant-space) { width: 100%; }
+  .table :global(.section-head) > :global(.ant-space) { flex-wrap: wrap; }
+}

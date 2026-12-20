@@ -102,12 +102,8 @@ VALUES ($1::uuid, NULL, 'auth.bootstrap_admin_created', 'user', $2::uuid, $3::js
 	}, nil
 }
 
-func (s *PostgresStore) ProvisionStory060User(ctx context.Context, username, displayName, roleCode, passwordHash string) error {
-	expectedScope := map[string]string{"school_admin": "school", "subjective_grading_worker": "service"}
-	scope, ok := expectedScope[roleCode]
-	if !ok {
-		return ErrStory060ProvisioningInput
-	}
+// ProvisionStory060SchoolAdmin 只给隔离浏览器夹具写入学校管理员，不为评分执行器创建账号。
+func (s *PostgresStore) ProvisionStory060SchoolAdmin(ctx context.Context, username, displayName, passwordHash string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -117,10 +113,10 @@ func (s *PostgresStore) ProvisionStory060User(ctx context.Context, username, dis
 	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM tenant WHERE code='platform' AND deleted_at IS NULL`).Scan(&tenantID); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT id::text,scope_type FROM role WHERE tenant_id=$1::uuid AND code=$2 AND deleted_at IS NULL`, tenantID, roleCode).Scan(&roleID, &actualScope); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id::text,scope_type FROM role WHERE tenant_id=$1::uuid AND code='school_admin' AND deleted_at IS NULL`, tenantID).Scan(&roleID, &actualScope); err != nil {
 		return err
 	}
-	if actualScope != scope {
+	if actualScope != "school" {
 		return ErrStory060ProvisioningInput
 	}
 	var userID string
@@ -134,9 +130,9 @@ RETURNING id::text
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO user_role (tenant_id,user_id,role_id,data_scope,deleted_at)
-VALUES ($1::uuid,$2::uuid,$3::uuid,jsonb_build_object('scope',$4::text),NULL)
+VALUES ($1::uuid,$2::uuid,$3::uuid,'{"scope":"school"}'::jsonb,NULL)
 ON CONFLICT (tenant_id,user_id,role_id) DO UPDATE SET data_scope=EXCLUDED.data_scope,deleted_at=NULL,updated_at=now()
-`, tenantID, userID, roleID, scope); err != nil {
+`, tenantID, userID, roleID); err != nil {
 		return err
 	}
 	return tx.Commit()

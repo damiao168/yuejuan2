@@ -1,12 +1,15 @@
 package review
 
 import (
+	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresource"
 	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/seedquality"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
-	"net/http"
 )
 
 func (h *Handler) ClaimNextTask(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +126,8 @@ func (h *Handler) GetWorkspaceSegmentImage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	readImage := h.segmentImage.ReadCropImage
-	if r.URL.Query().Get("scope") == "grading_group" {
+	gradingGroup := r.URL.Query().Get("scope") == "grading_group"
+	if gradingGroup {
 		reader, ok := h.segmentImage.(segment.GradingGroupReader)
 		if !ok {
 			segment.WriteImageError(w, r, segment.ErrEvidenceUnavailable)
@@ -136,7 +140,16 @@ func (h *Handler) GetWorkspaceSegmentImage(w http.ResponseWriter, r *http.Reques
 		segment.WriteImageError(w, r, err)
 		return
 	}
+	if !gradingGroup && canLogRoutineTaskImage(user, workspace.Task) {
+		resource.AuditMode = binaryresource.AuditModeAccessLog
+	}
 	binaryresourcehttp.Serve(w, r, resource, h.audit)
+}
+
+// 仅本人获派的普通阅卷账号可使用访问日志。带管理阅卷或原卷调阅权限的账号即使兼任阅卷也使用强审计。
+func canLogRoutineTaskImage(user auth.User, task ReviewTask) bool {
+	return task.AssignedTo == user.ID && hasAnyRole(user, "grader") &&
+		!auth.HasPermission(user, "review:manage") && !canViewOriginalReviewImage(user)
 }
 
 func (h *Handler) GetWorkspaceOriginalImage(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,36 @@ x-gateway-test-secrets: &gateway-test-secrets
   EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY: synthetic-e2e-only-model-master-key-32-characters
   EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY: synthetic-e2e-only-independent-review-key-32-characters
 
+x-story-go-environment: &story-go-environment
+  <<: *gateway-test-secrets
+  EDUGRADE_ENV: test
+  EDUGRADE_LOG_LEVEL: error
+  EDUGRADE_SHUTDOWN_TIMEOUT: 5s
+  EDUGRADE_POSTGRES_DSN: postgres://edugrade:${EDUGRADE_STORY060_POSTGRES_PASSWORD:?set by the STORY-060 runner}@postgres:5432/edugrade?sslmode=disable
+  EDUGRADE_MINIO_ENDPOINT: minio:9000
+  EDUGRADE_MINIO_APP_ACCESS_KEY: story060e2e
+  EDUGRADE_MINIO_APP_SECRET_KEY: ${EDUGRADE_STORY060_MINIO_SECRET:?set by the STORY-060 runner}
+  EDUGRADE_MINIO_USE_SSL: "false"
+  EDUGRADE_FILE_BUCKET: story060-e2e-files
+  EDUGRADE_FILE_MAX_UPLOAD_BYTES: "10485760"
+  EDUGRADE_FILE_ALLOWED_EXTENSIONS: .png,.pdf
+  EDUGRADE_BARCODE_ACTIVE_KEY_ID: e2e-v1
+  EDUGRADE_BARCODE_HMAC_KEYS: e2e-v1:story060-e2e-barcode-key-at-least-32-chars
+  EDUGRADE_AI_GRADING_ENABLED: "true"
+  EDUGRADE_AI_SERVICE_URL: https://grading-agent:8100
+  SSL_CERT_FILE: /run/secrets/internal-ca/ca.crt
+  EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_E2E_GRADING_TOKEN:?set by the STORY-060 runner}
+  EDUGRADE_AI_SERVICE_TIMEOUT: 250s
+  EDUGRADE_AI_SERVICE_MAX_RETRIES: "1"
+  EDUGRADE_AI_MODEL_VERSION: e2e-api-model-v1
+  EDUGRADE_AI_PROMPT_VERSION: subjective-governed-cn-subject-routing-v6
+  EDUGRADE_AI_MIN_CONFIDENCE: "0.8"
+  EDUGRADE_AI_PROVIDER_KEY: openai_compatible
+  EDUGRADE_AI_DEPLOYMENT_KEY: e2e-api-deployment
+  EDUGRADE_AI_ADAPTER_TYPE: openai_compatible
+  EDUGRADE_AI_DEPLOYMENT_REGION: external
+  EDUGRADE_AI_CAPABILITY_PROFILE: local-pilot-v1
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -16,7 +46,8 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U edugrade -d edugrade"]
+      # 初始化临时实例只监听 Unix 套接字，TCP 就绪后迁移容器才能连接。
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "edugrade", "-d", "edugrade"]
       interval: 2s
       timeout: 2s
       retries: 60
@@ -118,14 +149,14 @@ services:
     build:
       context: ../..
       dockerfile: services/api-gateway/Dockerfile
-    entrypoint: ["api-gateway", "provision-story060-users"]
+      target: story060-provision
+    entrypoint: ["story060-provision"]
     environment:
       <<: *gateway-test-secrets
       EDUGRADE_ENV: test
       EDUGRADE_LOG_LEVEL: error
       EDUGRADE_POSTGRES_DSN: postgres://edugrade:${EDUGRADE_STORY060_POSTGRES_PASSWORD:?set by the STORY-060 runner}@postgres:5432/edugrade?sslmode=disable
       EDUGRADE_E2E_SCHOOL_ADMIN_PASSWORD: ${EDUGRADE_E2E_SCHOOL_ADMIN_PASSWORD:?set by the STORY-060 runner}
-      EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD: ${EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD:?set by the STORY-060 runner}
     depends_on:
       bootstrap-admin:
         condition: service_completed_successfully
@@ -170,12 +201,12 @@ services:
       EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_E2E_GRADING_TOKEN:?set by the STORY-060 runner}
       EDUGRADE_GRADING_MODEL_BASE_URL: ${EDUGRADE_E2E_MODEL_BASE_URL:-http://model-stub:8087/v1}
       EDUGRADE_GRADING_MODEL_API_KEY: ${EDUGRADE_E2E_MODEL_API_KEY:?set by the STORY-060 runner}
-      EDUGRADE_GRADING_MODEL_NAME: qwen3-4b-q4-k-m
-      EDUGRADE_GRADING_MODEL_VERSION: Qwen/Qwen3-4B-GGUF:Q4_K_M
-      EDUGRADE_GRADING_PROVIDER_KEY: local
-      EDUGRADE_GRADING_DEPLOYMENT_KEY: local-qwen3-4b-q4-k-m
-      EDUGRADE_GRADING_ADAPTER_TYPE: local_llama_cpp
-      EDUGRADE_GRADING_DEPLOYMENT_REGION: on_premise
+      EDUGRADE_GRADING_MODEL_NAME: e2e-api-model
+      EDUGRADE_GRADING_MODEL_VERSION: e2e-api-model-v1
+      EDUGRADE_GRADING_PROVIDER_KEY: openai_compatible
+      EDUGRADE_GRADING_DEPLOYMENT_KEY: e2e-api-deployment
+      EDUGRADE_GRADING_ADAPTER_TYPE: openai_compatible
+      EDUGRADE_GRADING_DEPLOYMENT_REGION: external
       EDUGRADE_GRADING_CAPABILITY_PROFILE: local-pilot-v1
       EDUGRADE_GRADING_PROMPT_VERSION: subjective-governed-cn-subject-routing-v6
       EDUGRADE_GRADING_MODEL_TIMEOUT_SECONDS: "230"
@@ -190,59 +221,38 @@ services:
       model-stub:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('https://grading-agent:8100/health', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('https://grading-agent:8100/ready', timeout=2).read()"]
       interval: 2s
       timeout: 2s
       retries: 60
 
   api-gateway:
-    build:
+    build: &story-go-build
       context: ../..
       dockerfile: services/api-gateway/Dockerfile
     environment:
-      <<: *gateway-test-secrets
-      EDUGRADE_ENV: test
+      <<: *story-go-environment
       EDUGRADE_SERVICE_NAME: story060-e2e-api
       EDUGRADE_HTTP_HOST: 0.0.0.0
       EDUGRADE_HTTP_PORT: 8080
-      EDUGRADE_LOG_LEVEL: error
+      # 并发测量从模型桩容器抓取指标；业务端口不再提供 /metrics。
+      EDUGRADE_METRICS_HOST: 0.0.0.0
+      EDUGRADE_METRICS_PORT: 9091
       EDUGRADE_READINESS_TIMEOUT: 3s
-      EDUGRADE_SHUTDOWN_TIMEOUT: 5s
       EDUGRADE_HTTP_READ_HEADER_TIMEOUT: 5s
       EDUGRADE_HTTP_READ_TIMEOUT: 15s
-      EDUGRADE_HTTP_WRITE_TIMEOUT: 300s
+      EDUGRADE_HTTP_WRITE_TIMEOUT: 60s
       EDUGRADE_HTTP_IDLE_TIMEOUT: 60s
       EDUGRADE_SESSION_COOKIE_SECURE: "false"
-      EDUGRADE_POSTGRES_DSN: postgres://edugrade:${EDUGRADE_STORY060_POSTGRES_PASSWORD:?set by the STORY-060 runner}@postgres:5432/edugrade?sslmode=disable
       EDUGRADE_REDIS_ADDR: redis:6379
       EDUGRADE_REDIS_PASSWORD: ""
       EDUGRADE_REDIS_DB: "0"
-      EDUGRADE_MINIO_ENDPOINT: minio:9000
-      EDUGRADE_MINIO_APP_ACCESS_KEY: story060e2e
-      EDUGRADE_MINIO_APP_SECRET_KEY: ${EDUGRADE_STORY060_MINIO_SECRET:?set by the STORY-060 runner}
-      EDUGRADE_MINIO_USE_SSL: "false"
-      EDUGRADE_FILE_BUCKET: story060-e2e-files
-      EDUGRADE_FILE_MAX_UPLOAD_BYTES: "10485760"
-      EDUGRADE_FILE_ALLOWED_EXTENSIONS: .png,.pdf
-      EDUGRADE_BARCODE_ACTIVE_KEY_ID: e2e-v1
-      EDUGRADE_BARCODE_HMAC_KEYS: e2e-v1:story060-e2e-barcode-key-at-least-32-chars
       EDUGRADE_QDRANT_URL: ""
-      EDUGRADE_AI_SERVICE_URL: https://grading-agent:8100
-      SSL_CERT_FILE: /run/secrets/internal-ca/ca.crt
-      EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_E2E_GRADING_TOKEN:?set by the STORY-060 runner}
-      EDUGRADE_AI_SERVICE_TIMEOUT: 250s
-      EDUGRADE_AI_SERVICE_MAX_RETRIES: "1"
-      EDUGRADE_AI_MODEL_VERSION: Qwen/Qwen3-4B-GGUF:Q4_K_M
-      EDUGRADE_AI_PROMPT_VERSION: subjective-governed-cn-subject-routing-v6
-      EDUGRADE_AI_MIN_CONFIDENCE: "0.8"
-      EDUGRADE_AI_PROVIDER_KEY: local
-      EDUGRADE_AI_DEPLOYMENT_KEY: local-qwen3-4b-q4-k-m
-      EDUGRADE_AI_ADAPTER_TYPE: local_llama_cpp
-      EDUGRADE_AI_DEPLOYMENT_REGION: on_premise
-      EDUGRADE_AI_CAPABILITY_PROFILE: local-pilot-v1
     volumes:
       - ${EDUGRADE_E2E_TLS_DIR:?generate disposable TLS certificates first}/internal-ca:/run/secrets/internal-ca:ro
     depends_on:
+      edugrade-worker:
+        condition: service_healthy
       redis:
         condition: service_healthy
       minio-init:
@@ -257,25 +267,28 @@ services:
       timeout: 2s
       retries: 90
 
-  subjective-grading-worker:
-    build:
-      context: ../..
-      dockerfile: services/subjective-grading-worker/Dockerfile
+  edugrade-worker:
+    build: *story-go-build
+    entrypoint: ["edugrade-worker"]
     environment:
-      EDUGRADE_API_BASE_URL: http://api-gateway:8080
-      EDUGRADE_SUBJECTIVE_WORKER_TENANT_CODE: platform
-      EDUGRADE_SUBJECTIVE_WORKER_USERNAME: story060_subjective_worker
-      EDUGRADE_SUBJECTIVE_WORKER_PASSWORD: ${EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD:?set by the STORY-060 runner}
-      EDUGRADE_SUBJECTIVE_WORKER_ID: story060-subjective-worker-1
-      EDUGRADE_SUBJECTIVE_WORKER_POLL_INTERVAL: "1"
-      EDUGRADE_SUBJECTIVE_WORKER_LEASE_SECONDS: "120"
-      EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_INTERVAL: "5"
-      EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_TIMEOUT: "2"
-      EDUGRADE_SUBJECTIVE_WORKER_HEALTH_MAX_AGE: "30"
+      <<: *story-go-environment
+      EDUGRADE_METRICS_PORT: 9091
+    volumes:
+      - ${EDUGRADE_E2E_TLS_DIR:?generate disposable TLS certificates first}/internal-ca:/run/secrets/internal-ca:ro
     depends_on:
-      api-gateway:
+      db-migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      seed:
+        condition: service_completed_successfully
+      grading-agent:
         condition: service_healthy
-    profiles: ["e2e"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9091/health/live"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
 
   e2e-runner:
     build:
@@ -320,7 +333,7 @@ services:
       api-gateway:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/health | grep -q web-admin"]
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/health | grep -q web-admin"]
       interval: 2s
       timeout: 2s
       retries: 90

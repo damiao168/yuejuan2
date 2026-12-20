@@ -1,0 +1,7 @@
+.image {
+  display: block;
+  max-width: 100%;
+  max-height: 600px;
+  object-fit: contain;
+  margin-block: 12px;
+}

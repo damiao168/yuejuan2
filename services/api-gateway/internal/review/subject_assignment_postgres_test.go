@@ -145,15 +145,42 @@ func TestPostgresSubjectQualifiedReviewAssignments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ClaimNextTask(ctx, f.tenant, englishTeacher, NextTaskInput{ExamID: examID}, ClaimTaskOptions{AllowUnassigned: true}); !errors.Is(err, ErrForbidden) {
+		input := NextTaskInput{ExamID: examID, QuestionID: task.QuestionID}
+		if _, err := store.ClaimNextTask(ctx, f.tenant, englishTeacher, input, ClaimTaskOptions{AllowUnassigned: true}); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("unqualified new claim=%v", err)
 		}
 		actual, err := store.GetTask(ctx, f.tenant, task.ID)
 		if err != nil || actual.AssignedTo != "" || actual.Revision != task.Revision {
 			t.Fatalf("failed claim changed task=%#v %v", actual, err)
 		}
-		if claimed, err := store.ClaimNextTask(ctx, f.tenant, mathTeacher, NextTaskInput{ExamID: examID}, ClaimTaskOptions{AllowUnassigned: true}); err != nil || claimed.AssignedTo != mathTeacher {
+		if claimed, err := store.ClaimNextTask(ctx, f.tenant, mathTeacher, input, ClaimTaskOptions{AllowUnassigned: true}); err != nil || claimed.ID != task.ID || claimed.AssignedTo != mathTeacher {
 			t.Fatalf("qualified internal claim=%#v %v", claimed, err)
+		}
+	})
+
+	t.Run("claim filters require exact UUID text and tenant", func(t *testing.T) {
+		examID, segmentID := f.segment("math")
+		task, err := create(segmentID, mathTeacher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exact := NextTaskInput{ExamID: examID, QuestionID: task.QuestionID}
+		options := ClaimTaskOptions{AllowUnassigned: true}
+		// 大括号写法可被 UUID 解析接受，旧文本比较仍不会匹配已有任务。
+		for _, input := range []NextTaskInput{
+			{ExamID: "{" + examID + "}", QuestionID: task.QuestionID},
+			{ExamID: examID, QuestionID: "{" + task.QuestionID + "}"},
+			{ExamID: examID, QuestionID: uuid.NewString()},
+		} {
+			if _, err := store.ClaimNextTask(ctx, f.tenant, mathTeacher, input, options); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("claim with filters %#v error=%v, want ErrNotFound", input, err)
+			}
+		}
+		if _, err := store.ClaimNextTask(ctx, uuid.NewString(), mathTeacher, exact, options); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("cross-tenant claim error=%v, want ErrNotFound", err)
+		}
+		if claimed, err := store.ClaimNextTask(ctx, f.tenant, mathTeacher, exact, options); err != nil || claimed.ID != task.ID || claimed.Revision != task.Revision+1 {
+			t.Fatalf("exact claim=%#v err=%v, want task %s and one revision increment", claimed, err, task.ID)
 		}
 	})
 

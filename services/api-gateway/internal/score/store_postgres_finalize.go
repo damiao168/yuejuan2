@@ -103,13 +103,14 @@ FROM automatic_rule_final
 
 func (s *PostgresStore) recalculateSubmissionGradesTx(ctx context.Context, tx *sql.Tx, tenantID string, examID string, actorID string) error {
 	// 首发前，确认后新增的双评或仲裁终分可让旧总分重新进入待确认；没有新终评的已确认记录不改写。
+	// 新记录以序列为准，序列同为 0 的历史记录保留原排序。门禁、发布和报表按同一规则选分。
 	_, err := tx.ExecContext(ctx, `
 WITH latest_final AS (
   SELECT DISTINCT ON (answer_segment_id)
     tenant_id, exam_id, submission_id, anonymous_code, score, max_score
   FROM final_grade
   WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL
-  ORDER BY answer_segment_id, created_at DESC, id DESC
+  ORDER BY answer_segment_id, grade_sequence DESC, created_at DESC, id DESC
 ),
 summed AS (
   SELECT

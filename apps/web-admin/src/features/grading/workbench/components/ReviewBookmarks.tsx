@@ -8,7 +8,7 @@ import { getPersonalReviewBookmarkCleanup, getPersonalReviewBookmarkContext, get
 import { fetchReviewBookmarkPage, onReviewBookmarkRemoved, reviewBookmarkKeys } from "../../../../query/reviewBookmarks";
 import { assertReviewTaskContextScope, isReviewTaskContextScopeCurrent, type ReviewTaskContextScope } from "../../../../query/reviewTaskContext";
 import type { PersonalReviewBookmarkController } from "../hooks/usePersonalReviewBookmarks";
-import { InternalRouteButton } from "../../../../components/InternalRouteButton";
+import { InternalRouteButton } from "../../../../components/common/InternalRouteButton";
 
 export function ReviewBookmarkControls({ scope, controller }: { scope: ReviewTaskContextScope; controller: PersonalReviewBookmarkController }) {
   const { message } = App.useApp();
@@ -83,7 +83,7 @@ export function ReviewBookmarkReadOnly({ scope, bookmarkId, onClose, onUnavailab
     {loading ? <div className="bookmark-loading"><Spin /> 正在读取答题材料</div> : null}
     {error ? <Alert showIcon type="warning" message={error} action={!cancelled ? <Button onClick={() => setAttempt((n) => n + 1)}>重新加载</Button> : undefined} /> : null}
     {context ? <div className="bookmark-readonly">
-      <header><strong>{context.task.anonymous_code || "匿名答卷"} · {context.task.question_no}</strong><span>{context.task.exam_name} · {context.task.state === "archived" ? "考试归档·只读" : context.own_submission ? "已提交·只读" : "材料只读"}</span></header>
+      <header><strong>{context.task.anonymous_code || "匿名答卷"} · {context.task.question_no}</strong><span>{context.task.exam_name} · {readOnlyBookmarkLabel(context.task.state, Boolean(context.own_submission))}</span></header>
       {context.answer.material_change !== "unchanged" ? <Alert type="info" showIcon message={context.answer.material_change === "changed" ? "答题图已变化，当前显示现有材料。" : "无法确认答题图与标记时是否一致。"} /> : null}
       <section className="bookmark-readonly-layout">
         <div className="bookmark-readonly-answer">{imageUrl ? <img src={imageUrl} alt="当前授权的答题图" /> : <p className="muted">当前没有可查看的答题图。</p>}</div>
@@ -93,6 +93,17 @@ export function ReviewBookmarkReadOnly({ scope, bookmarkId, onClose, onUnavailab
       {context.answer.text ? <details><summary>识别文字 · 与图像的对应关系未核对</summary><p className="bookmark-plain-text">{context.answer.text}</p></details> : null}
     </div> : null}
   </Modal>;
+}
+
+function bookmarkStateLabel(state: string) {
+  if (state === "submitted" || state === "completed") return "已提交·只读";
+  if (state === "archived") return "考试归档·只读";
+  return "答题材料";
+}
+
+function readOnlyBookmarkLabel(state: string, hasSubmission: boolean) {
+  if (state === "archived") return "考试归档·只读";
+  return hasSubmission ? "已提交·只读" : "材料只读";
 }
 
 export function ReviewBookmarksDrawer({ scope, controller, open, initialExamId, onClose, onResumeTask }: { scope: ReviewTaskContextScope; controller: PersonalReviewBookmarkController; open: boolean; initialExamId: string; onClose: () => void; onResumeTask?: (taskId: string) => void }) {
@@ -110,7 +121,7 @@ export function ReviewBookmarksDrawer({ scope, controller, open, initialExamId, 
   const unavailable = useMemo(() => () => { void client.invalidateQueries({ queryKey: reviewBookmarkKeys.scope(scope) }); }, [client, scope]);
   const rows = [...new Map((list.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.id, item])).values()];
   const first = list.data?.pages[0];
-  const update = (key: keyof PersonalReviewBookmarkFilter, value: string) => setFilter((current) => ({ ...current, [key]: value, ...(key === "subject" ? { exam_id: "", question_id: "" } : key === "exam_id" ? { question_id: "" } : {}) }));
+  const update = <Key extends keyof PersonalReviewBookmarkFilter>(key: Key, value: PersonalReviewBookmarkFilter[Key]) => setFilter((current) => ({ ...current, [key]: value, ...(key === "subject" ? { exam_id: "", question_id: "" } : key === "exam_id" ? { question_id: "" } : {}) }));
   const remove = (bookmark: PersonalReviewBookmark) => modal.confirm({ title: "取消这份试卷的标记？", okText: "取消标记", cancelText: "保留", onOk: async () => { if (await controller.write(bookmark, null)) { await list.refetch(); if (cleanupOpen) await cleanup.refetch(); } } });
   return <>
     <Drawer title={<span><ListChecks size={18} /> 已标记试卷</span>} open={open} width={520} onClose={onClose} destroyOnHidden={false}>
@@ -118,13 +129,13 @@ export function ReviewBookmarksDrawer({ scope, controller, open, initialExamId, 
         <Select aria-label="标记学科" allowClear value={filter.subject || undefined} placeholder="全部学科" options={examSubjectOptions} onChange={(value) => update("subject", value || "")} />
         <Select aria-label="标记考试" allowClear value={filter.exam_id || undefined} placeholder="全部考试" options={(first?.exams ?? []).map((item) => ({ value: item.id, label: item.name }))} onChange={(value) => update("exam_id", value || "")} />
         <Select aria-label="标记题目" allowClear value={filter.question_id || undefined} placeholder="全部题目" options={(first?.questions ?? []).map((item) => ({ value: item.id, label: item.question_no }))} onChange={(value) => update("question_id", value || "")} />
-        <Select aria-label="标记状态" value={filter.state || ""} options={[{ value: "", label: "全部状态" }, { value: "processable", label: "待处理" }, { value: "submitted", label: "已提交" }]} onChange={(value) => update("state", value)} />
+        <Select<NonNullable<PersonalReviewBookmarkFilter["state"]>> aria-label="标记状态" value={filter.state || ""} options={[{ value: "", label: "全部状态" }, { value: "processable", label: "待处理" }, { value: "submitted", label: "已提交" }]} onChange={(value) => update("state", value)} />
         <Input aria-label="搜索已标记试卷" placeholder="搜索考试、题号或匿名码" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
       </div>
       <div className="bookmark-list-summary"><span>{first ? `共 ${first.total_count} 条` : "已标记试卷"}</span><Button onClick={() => void list.refetch()}>刷新</Button></div>
       {controller.error ? <Alert type="warning" showIcon message={controller.error} action={controller.uncertainTask ? <Button loading={controller.busy} onClick={() => void controller.retry()}>重试原操作</Button> : undefined} /> : null}
       {list.isPending ? <Spin /> : list.isError ? <Alert type="error" message="标记列表读取失败" action={<Button onClick={() => void list.refetch()}>重试</Button>} /> : rows.length ? <ul className="bookmark-list">{rows.map((item) => <li key={item.id}>
-        <button type="button" className="bookmark-open" onClick={() => setSelected(item.id!)}><small>{item.exam_name} · {item.question_no}</small><strong>{item.anonymous_code || "匿名答卷"}</strong><span>{item.state === "submitted" || item.state === "completed" ? "已提交·只读" : item.state === "archived" ? "考试归档·只读" : "答题材料"}</span></button>
+        <button type="button" className="bookmark-open" onClick={() => setSelected(item.id!)}><small>{item.exam_name} · {item.question_no}</small><strong>{item.anonymous_code || "匿名答卷"}</strong><span>{bookmarkStateLabel(item.state)}</span></button>
         {onResumeTask && item.state === "processable" ? initialExamId && item.exam_id !== initialExamId
           // 跨考试通过正式路由离开，保留未提交内容拦截；新工作台重新检查任务权限、状态和租约。
           ? <InternalRouteButton size="small" href={`/grading?task=${encodeURIComponent(item.task_id)}`} disabled={controller.busy || Boolean(controller.uncertainTask)} onClick={event => { if (!isReviewTaskContextScopeCurrent(scope)) event.preventDefault(); }}>继续阅卷</InternalRouteButton>

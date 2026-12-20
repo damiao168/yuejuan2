@@ -9,7 +9,6 @@ from ocr_worker.math_layout import FormulaRegion
 from ocr_worker.math_runner import _build_artifact
 from ocr_worker.recognition_router import (
     FormulaRecognitionResult,
-    PaddleFormulaNetEngine,
     RecognitionRouter,
     RegionKind,
 )
@@ -157,79 +156,3 @@ def test_mixed_missing_engine_warning_order_precedes_ambiguity(monkeypatch: pyte
     result = mixed_router(monkeypatch, None, [region(score=0.2, complete=False)]).recognize("mathematics", RegionKind.MIXED, png())
     assert result.reason_code == "formula_engine_unavailable"
     assert result.formula_regions[0].warnings == ("low_detector_confidence", "incomplete_formula_crop", "formula_engine_unavailable")
-
-
-def test_formula_batch_aligns_empty_duplicates_and_hits_to_original_inputs() -> None:
-    engine = PaddleFormulaNetEngine(cache_size=2)
-    predicted = Mock(side_effect=lambda images, *, batch_size: [formula(image.decode()) for image in images])
-    engine._predict_uncached = predicted
-    first = engine.recognize_formulas([b"B", b"", b"A", b"B"], batch_size=3)
-    assert [item.canonical_latex for item in first] == ["B", "", "A", "B"]
-    assert first[1].warnings == ("empty_image",)
-    assert first[0] is first[3]
-    predicted.assert_called_once_with([b"B", b"A"], batch_size=3)
-    second = engine.recognize_formulas([b"A", b"B"])
-    assert [item.canonical_latex for item in second] == ["A", "B"]
-    assert predicted.call_count == 1
-
-
-def test_formula_cache_hits_promote_before_lru_eviction() -> None:
-    engine = PaddleFormulaNetEngine(cache_size=2)
-    predicted = Mock(side_effect=lambda images, *, batch_size: [formula(image.decode()) for image in images])
-    engine._predict_uncached = predicted
-    engine.recognize_formulas([b"A", b"B"])
-    engine.recognize_formulas([b"A"])
-    engine.recognize_formulas([b"C"])
-    engine.recognize_formulas([b"A"])
-    engine.recognize_formulas([b"B"])
-    assert [call.args[0] for call in predicted.call_args_list] == [[b"A", b"B"], [b"C"], [b"B"]]
-
-
-@pytest.mark.parametrize(("cache_size", "status"), [(0, "recognized"), (2, "failed")])
-def test_formula_cache_disabled_or_failed_result_runs_again(cache_size: int, status: str) -> None:
-    engine = PaddleFormulaNetEngine(cache_size=cache_size)
-    engine._predict_uncached = Mock(return_value=[formula(status=status)])
-    engine.recognize_formulas([b"A", b"A"])
-    engine.recognize_formulas([b"A"])
-    assert engine._predict_uncached.call_count == 2
-
-
-def test_formula_short_batch_does_not_cache_new_misses() -> None:
-    engine = PaddleFormulaNetEngine(cache_size=2)
-    predicted = Mock(side_effect=[[formula("A")], [], [formula("B")]])
-    engine._predict_uncached = predicted
-    engine.recognize_formulas([b"A"])
-    with pytest.raises(RuntimeError, match="formula batch returned 0 results for 1 inputs"):
-        engine.recognize_formulas([b"A", b"B"])
-    result = engine.recognize_formulas([b"A", b"B"])
-    assert [item.canonical_latex for item in result] == ["A", "B"]
-    assert [call.args[0] for call in predicted.call_args_list] == [[b"A"], [b"B"], [b"B"]]
-
-
-@pytest.mark.parametrize(("images", "batch_size", "error_type"), [([], 0, ValueError), (["not-bytes"], 1, TypeError)])
-def test_formula_batch_keeps_invalid_input_errors_before_prediction(images: list, batch_size: int, error_type: type[Exception]) -> None:
-    engine = PaddleFormulaNetEngine()
-    engine._predict_uncached = Mock()
-    with pytest.raises(error_type):
-        engine.recognize_formulas(images, batch_size=batch_size)
-    engine._predict_uncached.assert_not_called()
-
-
-def test_formula_batch_none_prediction_keeps_original_type_error() -> None:
-    engine = PaddleFormulaNetEngine()
-    engine._predict_uncached = Mock(return_value=None)
-    with pytest.raises(TypeError):
-        engine.recognize_formulas([b"A"])
-
-
-@pytest.mark.parametrize("cache_size", [0, 2])
-def test_formula_none_item_preserves_cache_dependent_original_result(cache_size: int) -> None:
-    engine = PaddleFormulaNetEngine(cache_size=cache_size)
-    engine._predict_uncached = Mock(return_value=[None])
-    if cache_size:
-        with pytest.raises(AttributeError):
-            engine.recognize_formulas([b"A"])
-    else:
-        result = engine.recognize_formulas([b"A"])
-        assert result[0].warnings == ("missing_batch_result",)
-        assert result[0].status == "failed"

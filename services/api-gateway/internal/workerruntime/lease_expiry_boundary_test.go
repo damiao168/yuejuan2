@@ -1,7 +1,6 @@
 package workerruntime
 
 import (
-	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -21,7 +20,7 @@ func TestLeaseExpiryBoundaryMatchesMemoryExecutionAuthorization(t *testing.T) {
 				store.tasks[task.ID] = task
 				now := expires.Add(delta)
 				err := validateTaskLeaseAt(task, task.LeaseToken, now)
-				_, authErr := store.AuthorizeLease(context.Background(), task.ID, task.LeaseToken, task.WorkerService, task.WorkerInstanceID, now)
+				_, authErr := store.authorizeLeaseAt(task.ID, task.LeaseToken, task.WorkerService, task.WorkerInstanceID, now)
 				if delta < 0 {
 					if err != nil || authErr != nil {
 						t.Fatalf("unexpired lease rejected: validation=%v authorization=%v", err, authErr)
@@ -31,6 +30,18 @@ func TestLeaseExpiryBoundaryMatchesMemoryExecutionAuthorization(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPostgresLeaseAuthorizationUsesDatabaseClock(t *testing.T) {
+	state := &batch48RuntimeSQL{steps: []batch48RuntimeStep{{
+		kind: "query", fragment: "lease_expires_at > clock_timestamp()",
+		args: []driver.Value{"task", "lease", "worker", "instance", RubricDraftTaskType, RubricDraftQueue, RubricDraftSourceType}, columns: 35,
+	}}}
+	store := NewPostgresStore(batch48RuntimeDB(t, state))
+	_, err := store.AuthorizeLease(t.Context(), "task", "lease", "worker", "instance")
+	if !errors.Is(err, ErrLeaseMismatch) || state.next != len(state.steps) || !reflect.DeepEqual(state.events, []string{"query"}) {
+		t.Fatalf("unexpected lease authorization: error=%v steps=%d events=%v", err, state.next, state.events)
 	}
 }
 

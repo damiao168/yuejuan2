@@ -9,19 +9,25 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
-func managementScopeSQL(alias string) string {
-	return `$2::boolean OR ` + alias + `.school_id::text IN (SELECT jsonb_array_elements_text($3::jsonb))
-OR ` + alias + `.id::text IN (SELECT jsonb_array_elements_text($4::jsonb))
-OR EXISTS (SELECT 1 FROM exam_class mc WHERE mc.tenant_id=` + alias + `.tenant_id AND mc.exam_id=` + alias + `.id AND mc.deleted_at IS NULL
- AND mc.class_id::text IN (SELECT jsonb_array_elements_text($5::jsonb)))`
+// 枚举归档锁和读取详情使用同一目标格式。非规范 ID 沿用以往查无记录的语义。
+func validateManagementTarget(kind, id string) error {
+	if kind != "session" && kind != "standalone" {
+		return ErrInvalidInput
+	}
+	if !db.IsCanonicalUUID(id) {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func managementScopeArgs(scope auth.AccessScope) []any {
 	args := scopeQueryArgs(scope)
 	if !scope.IsSchoolWide() && !scope.TenantWide {
-		args[2] = "[]"
+		// 班级身份附带的学校 ID 仅供导航，不能授予同校其他学科的管理权限。
+		args[2] = []string{}
 	}
 	return args
 }
@@ -43,8 +49,8 @@ func (s *PostgresStore) GetManagementExam(ctx context.Context, scope auth.Access
 // loadManagementExamTx 的锁定模式先锁场次，再按 ID 锁所有子科；调用方负责归档共享 advisory 锁。
 // 即使调用者只有部分科目权限，也加载完整集合以拒绝整场写入，返回值始终剔除未授权学科。
 func (s *PostgresStore) loadManagementExamTx(ctx context.Context, tx *sql.Tx, scope auth.AccessScope, kind, id string, lock bool) (ManagementExam, error) {
-	if kind != "session" && kind != "standalone" {
-		return ManagementExam{}, ErrInvalidInput
+	if err := validateManagementTarget(kind, id); err != nil {
+		return ManagementExam{}, err
 	}
 	out := ManagementExam{ID: id, Kind: kind, Exams: []Exam{}}
 	if kind == "session" {
@@ -63,7 +69,7 @@ func (s *PostgresStore) loadManagementExamTx(ctx context.Context, tx *sql.Tx, sc
 		// 历史单科考试没有场次年级；只有全部参考班级属于同一年级时才填入，不能随意取第一班。
 		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN count(DISTINCT c.grade_id)=1 THEN min(c.grade_id::text) ELSE '' END
 FROM exam_class ec JOIN school_class c ON c.tenant_id=ec.tenant_id AND c.id=ec.class_id AND c.deleted_at IS NULL
-WHERE ec.tenant_id=$1 AND ec.exam_id::text=$2 AND ec.deleted_at IS NULL`, scope.TenantID, id).Scan(&out.GradeID); err != nil {
+WHERE ec.tenant_id=$1 AND ec.exam_id=$2::uuid AND ec.deleted_at IS NULL`, scope.TenantID, id).Scan(&out.GradeID); err != nil {
 			return ManagementExam{}, err
 		}
 	}
@@ -74,7 +80,7 @@ WHERE ec.tenant_id=$1 AND ec.exam_id::text=$2 AND ec.deleted_at IS NULL`, scope.
 func loadManagementSessionTx(ctx context.Context, tx *sql.Tx, tenantID, id string, lock bool, out *ManagementExam) error {
 	query := `SELECT school_id::text,grade_id::text,name,exam_type,revision,created_by::text,created_at,updated_at,status='archived',
 archived_at,COALESCE(archived_by::text,''),COALESCE(archive_reason,'') FROM exam_session
-WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL`
+WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`
 	if lock {
 		query += " FOR UPDATE"
 	}
@@ -94,12 +100,12 @@ COALESCE((SELECT array_agg(ec.class_id::text ORDER BY ec.class_id) FROM exam_cla
 e.candidate_rule, EXISTS(SELECT 1 FROM exam_readiness_snapshot rs WHERE rs.tenant_id=e.tenant_id AND rs.exam_id=e.id AND rs.status='passed' AND rs.invalidated_at IS NULL),
 EXISTS(SELECT 1 FROM score_release_current sc JOIN score_release sr ON sr.tenant_id=sc.tenant_id AND sr.id=sc.release_id AND sr.exam_id=sc.exam_id
  WHERE sc.tenant_id=e.tenant_id AND sc.exam_id=e.id AND sr.status='published' AND sr.published_at IS NOT NULL),
-(` + managementScopeSQL("e") + `),e.archived_at,COALESCE(e.archived_by::text,''),COALESCE(e.archive_reason,''),` + managementGradingCompleteSQL + `
+(` + examSubjectScopeSQL + `),e.archived_at,COALESCE(e.archived_by::text,''),COALESCE(e.archive_reason,''),` + managementGradingCompleteSQL + `
 FROM exam e WHERE e.tenant_id=$1 AND e.deleted_at IS NULL`
 	if kind == "session" {
-		query += ` AND e.exam_session_id::text=$6`
+		query += ` AND e.exam_session_id=$6::uuid`
 	} else {
-		query += ` AND e.id::text=$6 AND e.exam_session_id IS NULL`
+		query += ` AND e.id=$6::uuid AND e.exam_session_id IS NULL`
 	}
 	query += " ORDER BY e.id"
 	if lock {
@@ -207,21 +213,21 @@ type managementListKey struct {
 func managementListQuery(scope auth.AccessScope, filter ManagementListFilter, cursorAt time.Time, cursorID string, limit int) (string, []any) {
 	query := `SELECT DISTINCT COALESCE(es.id,e.id)::text,CASE WHEN es.id IS NULL THEN 'standalone' ELSE 'session' END,COALESCE(es.created_at,e.created_at)
 FROM exam e LEFT JOIN exam_session es ON es.tenant_id=e.tenant_id AND es.id=e.exam_session_id AND es.deleted_at IS NULL
-WHERE e.tenant_id=$1 AND e.deleted_at IS NULL AND (e.exam_session_id IS NULL OR es.id IS NOT NULL) AND (` + managementScopeSQL("e") + `)`
+WHERE e.tenant_id=$1 AND e.deleted_at IS NULL AND (e.exam_session_id IS NULL OR es.id IS NOT NULL) AND (` + examSubjectScopeSQL + `)`
 	args := managementScopeArgs(scope)
 	add := func(fragment string, value any) {
 		args = append(args, value)
 		query += fmt.Sprintf(fragment, len(args))
 	}
 	if filter.SchoolID != "" {
-		add(" AND e.school_id::text=$%d", filter.SchoolID)
+		add(" AND e.school_id=$%d::uuid", uuidEqualityArg(filter.SchoolID))
 	}
 	if filter.GradeID != "" {
-		args = append(args, filter.GradeID)
+		args = append(args, uuidEqualityArg(filter.GradeID))
 		placeholder := len(args)
-		query += fmt.Sprintf(` AND (es.grade_id::text=$%d OR (es.id IS NULL AND EXISTS (
+		query += fmt.Sprintf(` AND (es.grade_id=$%d::uuid OR (es.id IS NULL AND EXISTS (
 SELECT 1 FROM exam_class egc JOIN school_class gc ON gc.tenant_id=egc.tenant_id AND gc.id=egc.class_id AND gc.deleted_at IS NULL
-WHERE egc.tenant_id=e.tenant_id AND egc.exam_id=e.id AND egc.deleted_at IS NULL AND gc.grade_id::text=$%d)))`, placeholder, placeholder)
+WHERE egc.tenant_id=e.tenant_id AND egc.exam_id=e.id AND egc.deleted_at IS NULL AND gc.grade_id=$%d::uuid)))`, placeholder, placeholder)
 	}
 	if filter.ExamType != "" {
 		add(" AND COALESCE(es.exam_type,e.exam_type)=$%d", filter.ExamType)
@@ -230,6 +236,7 @@ WHERE egc.tenant_id=e.tenant_id AND egc.exam_id=e.id AND egc.deleted_at IS NULL 
 		add(" AND position(lower($%d) in lower(COALESCE(es.name,e.name)))>0", filter.Search)
 	}
 	if !cursorAt.IsZero() && cursorID != "" {
+		// 老游标的第二项是文本位置，解码时不要求 UUID。这里须与第 1 列的排序类型一致。
 		args = append(args, cursorAt, cursorID)
 		query += fmt.Sprintf(" AND (COALESCE(es.created_at,e.created_at),COALESCE(es.id,e.id)::text)<($%d,$%d)", len(args)-1, len(args))
 	}
@@ -244,17 +251,16 @@ func readManagementListKeysTx(ctx context.Context, tx *sql.Tx, query string, arg
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	keys := []managementListKey{}
 	for rows.Next() {
 		var value managementListKey
 		if err := rows.Scan(&value.id, &value.kind, &value.createdAt); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		keys = append(keys, value)
 	}
 	rowErr := rows.Err()
-	rows.Close()
 	if rowErr != nil {
 		return nil, rowErr
 	}
@@ -381,7 +387,7 @@ func (s *PostgresStore) updateManagementChildTx(ctx context.Context, tx *sql.Tx,
 		add("exam_type", *input.ExamType)
 	}
 	clauses = append(clauses, "revision=revision+1", "updated_at=now()")
-	if _, err := tx.ExecContext(ctx, `UPDATE exam SET `+strings.Join(clauses, ",")+` WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE exam SET `+strings.Join(clauses, ",")+` WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, args...); err != nil {
 		return err
 	}
 	if input.ClassIDs != nil && inherited && !classIDSetsEqual(child.ClassIDs, *input.ClassIDs) {
@@ -406,19 +412,23 @@ func updateManagementSessionTx(ctx context.Context, tx *sql.Tx, tenantID, id str
 		args = append(args, *input.ExamType)
 		clauses = append(clauses, fmt.Sprintf("exam_type=$%d", len(args)))
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE exam_session SET `+strings.Join(clauses, ",")+` WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE exam_session SET `+strings.Join(clauses, ",")+` WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, args...); err != nil {
 		return err
 	}
 	return nil
 }
 
 func requireManagementClasses(ctx context.Context, tx *sql.Tx, tenantID, schoolID, gradeID string, classIDs []string) error {
-	// 历史单科也只能在原学校及已关联年级内调整参考班级，不能通过班级输入暗中迁移考试。
+	// 历史单科可能无法推断唯一年级。只有空年级才省略年级限制，始终限定原学校。
+	grade, valid := db.OptionalCanonicalUUIDFilter(gradeID)
+	if !valid {
+		return ErrInvalidInput
+	}
 	for _, classID := range normalizedClassIDs(classIDs) {
 		var exists int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM school_class
-WHERE tenant_id=$1 AND id::text=$2 AND school_id::text=$3 AND ($4='' OR grade_id::text=$4)
- AND status='active' AND deleted_at IS NULL`, tenantID, classID, schoolID, gradeID).Scan(&exists)
+WHERE tenant_id=$1 AND id=$2::uuid AND school_id=$3::uuid AND ($4::uuid IS NULL OR grade_id=$4::uuid)
+ AND status='active' AND deleted_at IS NULL`, tenantID, uuidEqualityArg(classID), uuidEqualityArg(schoolID), grade).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidInput
 		}

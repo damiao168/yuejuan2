@@ -1,185 +1,93 @@
+import {
+  EduGradeApi, type CreateSubmissionRequest as CreateSubmissionPayload, type ExamSubmissionRow,
+  type SubmissionAnswerSegment, type SubmissionDetailPage, type SubmissionOcrTask as OcrTask,
+  type SubmissionQualityIssue as QualityIssue, type UpdateSubmissionStatusRequest,
+} from "@edugrade/sdk";
 import { apiClient } from "./client";
-import { buildQueryString } from "./query";
 
-export interface QualityIssue {
-  code: string;
-  message: string;
-}
+const submissionApi = new EduGradeApi(apiClient);
 
-export interface SubmissionPage {
-  id: string;
-  tenant_id: string;
-  submission_id: string;
-  file_asset_id: string;
-  page_no: number;
-  status: string;
-  quality_issues: QualityIssue[];
-  created_at: string;
-}
+export type { SubmissionOcrResult as OcrResult } from "@edugrade/sdk";
+export type { CreateSubmissionPayload, OcrTask, QualityIssue };
 
-export interface Submission {
-  id: string;
-  tenant_id: string;
-  exam_id: string;
-  student_id?: string;
-  candidate_no?: string;
-  source_type: string;
-  status: string;
-  expected_page_count: number;
-  actual_page_count: number;
-  quality_status: string;
-  quality_issues: QualityIssue[];
-  collected_by: string;
-  revision: number;
-  created_at: string;
-  pages?: SubmissionPage[];
-  summary?: Record<string, unknown>;
-}
+// 摘要页也用此类型，旧快照可能未包含图像质检状态和人工放行记录。
+type PageQualityState = Pick<SubmissionDetailPage, "quality_status" | "quality_override">;
+export type SubmissionPage = Omit<SubmissionDetailPage, keyof PageQualityState> & Partial<PageQualityState>;
 
-export interface CreateSubmissionPayload {
-  student_id?: string;
-  candidate_no?: string;
-  source_type: string;
-  expected_page_count: number;
-}
+export type Submission = ExamSubmissionRow & { pages?: SubmissionPage[] };
 
-export interface OcrResult {
-  id: string;
-  tenant_id: string;
-  ocr_task_id: string;
-  submission_id: string;
-  submission_page_id: string;
-  text: string;
-  bbox: number[];
-  confidence: number;
-  ocr_engine: string;
-  ocr_version: string;
-  source_image_file_id?: string;
-  created_at: string;
-}
-
-export interface OcrTask {
-  id: string;
-  tenant_id: string;
-  submission_id: string;
-  status: string;
-  engine: string;
-  engine_version: string;
-  min_confidence: number;
-  result_count: number;
-  requires_human_review: boolean;
-  error_message?: string;
-  requested_by: string;
-  started_at?: string;
-  completed_at?: string;
-  created_at: string;
-  results?: OcrResult[];
-}
-
-export interface AnswerSegment {
-  id: string;
-  tenant_id: string;
-  submission_id: string;
-  submission_page_id: string;
-  question_id: string;
-  question_no: string;
-  bbox: number[];
-  source: string;
-  status: string;
-  review_notes?: string;
-  reviewed_by?: string;
-  reviewed_at?: string;
-  created_at: string;
+// 阅卷上下文可附加当前切片的处理信息；采集片段列表只返回基础记录。
+export type AnswerSegment = SubmissionAnswerSegment & {
   crop_file_asset_id?: string;
   crop_sha256?: string;
   processing_status?: string;
   confidence?: number;
-}
+};
 
 export async function downloadAnswerSegmentImage(segmentId: string) {
   return apiClient.requestBlob(`/api/v1/answer-segments/${encodeURIComponent(segmentId)}/image`);
 }
 
-export interface SegmentIssue {
-  code: string;
-  message: string;
-}
-
-export interface SegmentResult {
-  valid: boolean;
-  issues: SegmentIssue[];
-  segments: AnswerSegment[];
-}
-
 export async function createSubmission(examId: string, payload: CreateSubmissionPayload) {
-  return apiClient.request<{ submission: Submission }>(`/api/v1/exams/${encodeURIComponent(examId)}/submissions`, {
-    method: "POST",
-    body: JSON.stringify(payload)
+  return submissionApi.createSubmission({
+    path: { examId }, headers: { "Idempotency-Key": crypto.randomUUID() }, body: payload
   });
 }
 
-export async function listSubmissions(examId: string, filter: { limit?: number; cursor?: string } = {}) {
-  return apiClient.request<{ submissions: Submission[]; next_cursor: string; has_more: boolean }>(`/api/v1/exams/${encodeURIComponent(examId)}/submissions${buildQueryString(filter)}`);
+export async function listSubmissions(
+  examId: string,
+  filter: { limit?: number; cursor?: string } = {},
+  signal?: AbortSignal
+): Promise<{ submissions: Submission[]; next_cursor: string; has_more: boolean }> {
+  // 旧调用用 0 选择网关默认页大小，生成的 SDK 会发送 0，需沿用原来的省略规则。
+  return submissionApi.listExamSubmissions({ path: { examId }, query: { limit: filter.limit || undefined, cursor: filter.cursor }, ...(signal ? { signal } : {}) });
 }
 
-export async function getSubmission(submissionId: string) {
-  return apiClient.request<{ submission: Submission }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}`);
+export async function getSubmission(submissionId: string, signal?: AbortSignal) {
+  return submissionApi.getSubmission({ path: { id: submissionId }, ...(signal ? { signal } : {}) });
 }
 
 export async function addSubmissionPage(submissionId: string, fileAssetId: string, pageNo: number) {
-  return apiClient.request<{ page: SubmissionPage }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/pages`, {
-    method: "POST",
-    body: JSON.stringify({ file_asset_id: fileAssetId, page_no: pageNo })
+  return submissionApi.addSubmissionPage({
+    path: { id: submissionId }, body: { file_asset_id: fileAssetId, page_no: pageNo }
   });
 }
 
 export async function replaceSubmissionPage(submissionId: string, pageNo: number, fileAssetId: string) {
-  return apiClient.request<{ page: SubmissionPage }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/pages/${pageNo}`, {
-    method: "PUT",
-    body: JSON.stringify({ file_asset_id: fileAssetId })
-  });
+  return submissionApi.replaceSubmissionPage({ path: { id: submissionId, pageNo }, body: { file_asset_id: fileAssetId } });
 }
 
-export async function listSubmissionPages(submissionId: string) {
-  return apiClient.request<{ pages: SubmissionPage[] }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/pages`);
+export async function listSubmissionPages(submissionId: string, signal?: AbortSignal) {
+  return submissionApi.listSubmissionPages({ path: { id: submissionId }, ...(signal ? { signal } : {}) });
 }
 
 export async function runQualityCheck(submissionId: string) {
-  return apiClient.request<{ result: { valid: boolean; issues: QualityIssue[] } }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/quality-check`, {
-    method: "POST"
-  });
+  return submissionApi.checkSubmissionPageCompleteness({ path: { id: submissionId } });
 }
 
-export async function updateSubmissionStatus(submissionId: string, status: string, expectedRevision: number) {
-  return apiClient.request<{ submission: Submission }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/status`, {
-    method: "POST",
-    body: JSON.stringify({ status, expected_revision: expectedRevision })
+export async function updateSubmissionStatus(submissionId: string, status: UpdateSubmissionStatusRequest["status"], expectedRevision: number) {
+  return submissionApi.updateSubmissionStatus({
+    path: { id: submissionId }, body: { status, expected_revision: expectedRevision }
   });
 }
 
 export async function createOcrTask(submissionId: string) {
-  return apiClient.request<{ task: OcrTask }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/ocr-tasks`, {
-    method: "POST",
-    body: JSON.stringify({ engine: "paddleocr", engine_version: "pp-ocrv5", min_confidence: 0.8 })
+  return submissionApi.createSubmissionOcrTask({
+    path: { id: submissionId }, headers: { "Idempotency-Key": crypto.randomUUID() },
+    // 队列记录识别协议版本，具体模型和供应商凭据由服务端解析。
+    body: { engine: "multimodal-api", engine_version: "vision-v1", min_confidence: 0.8 }
   });
 }
 
-export async function listOcrTasks(submissionId: string, filter: { limit?: number; cursor?: string } = {}) {
-  return apiClient.request<{ tasks: OcrTask[]; next_cursor: string; has_more: boolean }>(
-    `/api/v1/submissions/${encodeURIComponent(submissionId)}/ocr-tasks${buildQueryString(filter)}`
-  );
+export async function listOcrTasks(submissionId: string, filter: { limit?: number; cursor?: string } = {}, signal?: AbortSignal) {
+  // 旧工作台用 0 省略页大小，让网关选择默认值。
+  return submissionApi.listSubmissionOcrTasks({ path: { id: submissionId }, query: { limit: filter.limit || undefined, cursor: filter.cursor }, ...(signal ? { signal } : {}) });
 }
 
 export async function getOcrTask(taskId: string) {
-  return apiClient.request<{ task: OcrTask }>(`/api/v1/ocr-tasks/${encodeURIComponent(taskId)}`);
+  return submissionApi.getSubmissionOcrTask({ path: { id: taskId } });
 }
 
-export async function generateAnswerSegments(submissionId: string) {
-  return apiClient.request<{ result: SegmentResult }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/segment-answers`, {
-    method: "POST"
-  });
-}
-
-export async function listAnswerSegments(submissionId: string) {
-  return apiClient.request<{ segments: AnswerSegment[] }>(`/api/v1/submissions/${encodeURIComponent(submissionId)}/answer-segments`);
+export async function listAnswerSegments(submissionId: string, signal?: AbortSignal) {
+  return submissionApi.listSubmissionAnswerSegments({ path: { id: submissionId }, ...(signal ? { signal } : {}) });
 }

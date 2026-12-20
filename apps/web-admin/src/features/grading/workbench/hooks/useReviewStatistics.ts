@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { assertBusinessCommandSession } from "../../../../api/businessCommand";
 import { getReviewStatistics, type ReviewStatistics } from "../../../../api/reviewStatistics";
-import { getUserErrorMessage } from "../../../../api/client";
+import { ApiClientError, getUserErrorMessage } from "../../../../api/client";
+import { useBusinessCommandSession } from "../../../../query/useBusinessCommandSession";
 
 export interface ReviewStatisticsScope {
   examId: string;
@@ -9,21 +12,15 @@ export interface ReviewStatisticsScope {
   personalScope: boolean;
   refreshRevision?: number;
 }
-interface StatisticsState {
-  scope: string;
-  data?: ReviewStatistics;
-  error?: string;
-  loading: boolean;
+
+function windowActive() {
+  return document.visibilityState !== "hidden" && document.hasFocus();
 }
 
-/** 每次读取属于当前登录身份与考试；失焦停止轮询，切换范围时旧请求不能写入新统计。 */
-export function useReviewStatistics({ examId, tenantId, actorId, personalScope, refreshRevision = 0 }: ReviewStatisticsScope) {
-  const scope = JSON.stringify([tenantId, actorId, examId, personalScope]);
-  const [focused, setFocused] = useState(() => document.visibilityState !== "hidden" && document.hasFocus());
-  const [reload, setReload] = useState(0);
-  const [state, setState] = useState<StatisticsState>({ scope, loading: false });
+function useStatisticsFocus() {
+  const [focused, setFocused] = useState(windowActive);
   useEffect(() => {
-    const focus = () => setFocused(document.visibilityState !== "hidden" && document.hasFocus());
+    const focus = () => setFocused(windowActive());
     window.addEventListener("focus", focus);
     window.addEventListener("blur", focus);
     document.addEventListener("visibilitychange", focus);
@@ -33,27 +30,64 @@ export function useReviewStatistics({ examId, tenantId, actorId, personalScope, 
       document.removeEventListener("visibilitychange", focus);
     };
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 交分回执与手动刷新计数是主动重读触发键，不能删掉后只等待下次轮询。
-  useEffect(() => {
-    if (!examId || !tenantId || !actorId || !focused) return;
-    let current = true;
-    let inFlight = false;
-    const controller = new AbortController();
-    const read = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      setState(previous => ({ ...(previous.scope === scope ? previous : {}), scope, loading: true, error: undefined }));
+  return focused;
+}
+
+function statisticsKey(generation: number, tenantId: string, actorId: string, examId: string, personalScope: boolean) {
+  return ["review-statistics", generation, tenantId, actorId, examId, personalScope] as const;
+}
+
+export function useReviewStatistics({ examId, tenantId, actorId, personalScope, refreshRevision = 0 }: ReviewStatisticsScope) {
+  const session = useBusinessCommandSession();
+  const client = useQueryClient();
+  const focused = useStatisticsFocus();
+  const authorized = Boolean(examId && tenantId && actorId) && session.scope === `${tenantId}:${actorId}`;
+  const scope = useMemo(() => statisticsKey(session.generation, tenantId, actorId, examId, personalScope),
+    [session.generation, tenantId, actorId, examId, personalScope]);
+
+  // 交分后必须重新读服务端，不能与交分前仍在途的请求合并。
+  const revisionOf = (key: readonly unknown[]) => Number(key[scope.length]);
+  const query = useQuery<ReviewStatistics | null>({
+    queryKey: [...scope, refreshRevision],
+    queryFn: async ({ signal }) => {
+      assertBusinessCommandSession(session);
       try {
-        const data = await getReviewStatistics(examId, actorId, personalScope, controller.signal);
-        if (current) setState({ scope, data, loading: false });
+        const statistics = await getReviewStatistics(examId, actorId, personalScope, signal);
+        assertBusinessCommandSession(session);
+        return statistics;
       } catch (error) {
-        if (current) setState(previous => ({ ...(previous.scope === scope ? previous : {}), scope, loading: false, error: getUserErrorMessage(error, "考试统计读取失败，请重试") }));
-      } finally { inFlight = false; }
-    };
-    void read();
-    const timer = window.setInterval(() => void read(), 10_000);
-    return () => { current = false; controller.abort(); window.clearInterval(timer); };
-  }, [scope, examId, tenantId, actorId, personalScope, focused, refreshRevision, reload]);
-  const visible = state.scope === scope ? state : { scope, loading: false };
-  return { statistics: visible.data, error: visible.error, loading: focused && visible.loading, focused, refresh: () => setReload(value => value + 1) };
+        if (!signal.aborted && error instanceof ApiClientError && [401, 403].includes(error.status)) {
+          // 拒绝访问后清空同一统计范围的各版数据，并阻止其他在途请求回填。写入 undefined 会被查询缓存忽略。
+          void client.cancelQueries({ queryKey: scope, predicate: other => revisionOf(other.queryKey) !== refreshRevision });
+          client.setQueriesData<ReviewStatistics | null>({ queryKey: scope }, null);
+        }
+        throw error;
+      }
+    },
+    // 多个面板可能同时订阅不同修订号。临时失败时只沿用同范围最近的前一版，不能按缓存插入顺序选取。
+    initialData: () => client.getQueriesData<ReviewStatistics | null>({ queryKey: scope })
+      .sort(([a], [b]) => revisionOf(b) - revisionOf(a))
+      .find(([key, value]) => revisionOf(key) < refreshRevision && value !== undefined)?.[1],
+    enabled: authorized && focused,
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: false,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false
+  });
+
+  // 失焦暂停轮询时，同时终止当前窗口内仍在传输的这组统计。
+  useEffect(() => {
+    if (!focused) void client.cancelQueries({ queryKey: scope });
+  }, [client, focused, scope]);
+
+  return {
+    statistics: authorized ? query.data ?? undefined : undefined,
+    error: authorized && query.isError && !query.isFetching ? getUserErrorMessage(query.error, "考试统计读取失败，请重试") : undefined,
+    loading: authorized && focused && query.isFetching,
+    focused,
+    refresh: () => {
+      if (authorized && focused) void query.refetch({ cancelRefetch: false });
+    }
+  };
 }

@@ -25,9 +25,9 @@
 
 当前已进一步落地 `subjective_grading_run` 持久化源记录：每次建议生成先进入 `processing`，成功、模型失败和输出校验失败分别更新为终态，并将运行 ID 关联到 `ai_grade`。该记录仍不代表最终成绩。
 
-Worker Runtime 已将 `subjective_grading_run` 纳入领域源激活保护；在主观题结果回调实现前，通用 Worker 完成/失败接口会拒绝直接结束该任务。
+Worker Runtime 将 `subjective_grading_run` 交给主观题领域回调处理。通用 Worker 完成和失败接口拒绝直接结束该任务。
 
-现已增加内部领域回调：`POST /api/v1/internal/subjective-grading/runs/{runId}/result` 和 `/failure`。回调会校验任务归属、租约、请求 ID 以及模型/Rubric/提示词版本；成功结果先幂等落库，再完成 Worker 任务并更新运行终态。
+内部领域回调为 `POST /api/v1/internal/subjective-grading/runs/{runId}/result` 和 `/failure`。成功回调校验任务归属、租约、请求 ID 及冻结版本，并在同一事务中提交建议成绩、运行终态及完成回执。原 Worker 使用原租约重发完全相同的结果时，即使租约已到期，也可读取首次成功响应。请求内容变化返回 `409`。历史回执须能由首次提交仍保留的事实还原，否则返回 `409`。
 
 新增批次记录接口：`POST /api/v1/subjective-grading-batches` 创建仅包含答题片段 ID 的批次，`GET /api/v1/subjective-grading-batches/{batchId}` 查询进度计数。相同幂等键但片段集合变化会返回冲突；当前批次状态为 `planned`，尚未声称已创建 Worker 任务。
 

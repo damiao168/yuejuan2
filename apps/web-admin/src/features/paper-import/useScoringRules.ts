@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { App } from "antd";
+import { isBusinessCommandSessionCurrent } from "../../api/businessCommand";
 import { getUserErrorMessage } from "../../api/client";
 import {
   createScoringRule,
@@ -8,7 +10,12 @@ import {
   updateScoringRule,
   type Question
 } from "../../api/papers";
+import { useAuth } from "../../auth/AuthContext";
+import { sessionAuthorizationKey } from "../../auth/session";
+import { useBusinessCommandSession } from "../../query/useBusinessCommandSession";
 import { usesLegacyMultipleChoiceScoring, withMultipleChoiceScoreDefaults } from "./multipleChoiceScoring";
+
+type ScoringRules = Awaited<ReturnType<typeof listScoringRules>>["scoring_rules"];
 
 function isScoringRuleConfigKeyApplicable(type: string, key: string, config: Record<string, unknown>) {
   if (type === "multiple_choice") return (usesLegacyMultipleChoiceScoring(config)
@@ -31,84 +38,94 @@ function editableScoringRuleConfig(question: Question, type: string, config?: Re
 }
 
 export function useScoringRules({
+  selectedExamId,
+  canManage,
   selectedQuestion,
   objectiveRuleType,
   preserveUnsaved = false,
   onChanged
 }: {
+  selectedExamId: string;
+  canManage: boolean;
   selectedQuestion: Question | null;
   objectiveRuleType: string;
   preserveUnsaved?: boolean;
   onChanged?: () => void;
 }) {
   const { message } = App.useApp();
-  const [scoringRules, setScoringRules] = useState<Awaited<ReturnType<typeof listScoringRules>>["scoring_rules"]>([]);
-  const [scoringRuleConfig, setScoringRuleConfig] = useState<Record<string, unknown>>({});
-  const [savingScoringRule, setSavingScoringRule] = useState(false);
-  const [scoringRuleDirty, setScoringRuleDirty] = useState(false);
-  const [scoringRulesLoading, setScoringRulesLoading] = useState(false);
-  const [scoringRulesError, setScoringRulesError] = useState<string | null>(null);
-  const [rulesRetry, setRulesRetry] = useState(0);
-  const loadedQuestionKey = useRef<string | null>(null);
-  const currentScopeKey = `${selectedQuestion?.id ?? "create"}:${objectiveRuleType}`;
-  const activeScope = useRef(currentScopeKey);
-  activeScope.current = currentScopeKey;
-  const readableScope = useRef<string | null>(null);
-  const saveInFlight = useRef(false);
+  const { user } = useAuth();
+  const authorization = sessionAuthorizationKey(user);
+  const session = useBusinessCommandSession();
+  const [attempt, setAttempt] = useState(0);
+  // 切换考试时，题目列表可能仍属于上一场。等两者一致再读，空题目只用于新建。
+  const inScope = session.scope === `${user.tenant}:${user.id}` && Boolean(selectedExamId)
+    && (!selectedQuestion || selectedQuestion.exam_id === selectedExamId);
+  const questionId = selectedQuestion?.id;
+  const scope = useMemo(() => ({ authorization, session, selectedExamId, questionId, objectiveRuleType, canManage, inScope, attempt }),
+    [authorization, session, selectedExamId, questionId, objectiveRuleType, canManage, inScope, attempt]);
+  const needsRead = Boolean(questionId && objectiveRuleType);
+  const read = useQuery({
+    queryKey: ["paper-scoring-rules", scope],
+    queryFn: inScope && questionId && objectiveRuleType ? async ({ signal }) => {
+      const { scoring_rules } = await listScoringRules(questionId, signal);
+      if (scoring_rules.some(rule => rule.question_id !== questionId)) throw new Error("评分规则与当前题目不一致，请重新读取");
+      return scoring_rules;
+    } : skipToken,
+    staleTime: 0, gcTime: 0, retry: false, networkMode: "always",
+    refetchOnWindowFocus: false, refetchOnReconnect: false
+  });
+
+  // 查询保存服务器快照。编辑时连同原修订号一起固定，不能把后台读到的新版本套在旧输入上。
+  const [edit, setEdit] = useState<{ scope: typeof scope; rules: ScoringRules; config: Record<string, unknown>; dirty: boolean }>();
+  const local = edit?.scope === scope ? edit : undefined;
+  const scoringRuleDirty = Boolean(local?.dirty);
+  const scoringRulesLoading = inScope && needsRead && !local && read.isFetching;
+  const scoringRulesError = inScope && needsRead && !local && read.isError && !read.isFetching
+    ? getUserErrorMessage(read.error, "评分规则读取失败，请重新读取后保存") : null;
+  const scoringRulesReadable = inScope && (!needsRead || Boolean(local) || (read.isSuccess && !read.isFetching));
+  const scoringRules = local?.rules ?? (scoringRulesReadable ? read.data : undefined) ?? [];
+  const editable = scoringRules.find(rule => rule.status === "draft") ?? scoringRules.find(rule => rule.status === "published");
+  const scoringRuleConfig = local?.config ?? (selectedQuestion && objectiveRuleType && scoringRulesReadable
+    ? editableScoringRuleConfig(selectedQuestion, objectiveRuleType, editable?.config) : {});
+
+  const [savingScope, setSavingScope] = useState<typeof scope>();
+  const savingScoringRule = savingScope === scope;
+  const saveInFlight = useRef<typeof scope | undefined>(undefined);
+  const activeScope = useRef<typeof scope | undefined>(undefined);
+  // 对象身份区分先离开再返回同一题的两轮操作。卸载或切换会话后，旧保存不能继续发布。
+  useLayoutEffect(() => {
+    activeScope.current = scope;
+    return () => { activeScope.current = undefined; };
+  }, [scope]);
+  const isCurrent = () => activeScope.current === scope && isBusinessCommandSessionCurrent(session);
+  const previous = useRef({ scope, selectedQuestion, preserveUnsaved });
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = { scope, selectedQuestion, preserveUnsaved };
+    if (last.scope !== scope) {
+      setEdit(undefined);
+      return;
+    }
+    // 整题保存期间可能多次替换题目对象。等统一刷新完成再读规则，仍有本区草稿时继续保留。
+    if (!preserveUnsaved && !scoringRuleDirty && !savingScoringRule && (last.selectedQuestion !== selectedQuestion || last.preserveUnsaved)) {
+      setAttempt(value => value + 1);
+    }
+  }, [scope, selectedQuestion, preserveUnsaved, scoringRuleDirty, savingScoringRule]);
 
   useEffect(() => {
-    const questionKey = selectedQuestion?.id ?? null;
-    // 同一题的未保存编辑优先保留；换题后重新加载，避免把上题草稿带入新题。
-    if ((scoringRuleDirty || preserveUnsaved) && loadedQuestionKey.current === questionKey) return;
-    loadedQuestionKey.current = questionKey;
-    let active = true;
-    readableScope.current = null;
-    setScoringRulesLoading(Boolean(selectedQuestion && objectiveRuleType));
-    setScoringRulesError(null);
-    // 换题立即去掉旧规则ID和配置；读取失败不能拿上一题的draft更新当前题。
-    setScoringRules([]);
-    setScoringRuleConfig({});
-    setScoringRuleDirty(false);
-    async function loadRules() {
-      if (!selectedQuestion || !objectiveRuleType) {
-        setScoringRules([]);
-        setScoringRuleConfig({});
-        setScoringRuleDirty(false);
-        readableScope.current = currentScopeKey;
-        return;
-      }
-      try {
-        const result = await listScoringRules(selectedQuestion.id);
-        if (!active || activeScope.current !== currentScopeKey) return;
-        if (result.scoring_rules.some(rule => rule.question_id !== selectedQuestion.id)) throw new Error("评分规则与当前题目不一致，请重新读取");
-        setScoringRules(result.scoring_rules);
-        const editable = result.scoring_rules.find((rule) => rule.status === "draft")
-          ?? result.scoring_rules.find((rule) => rule.status === "published");
-        setScoringRuleConfig(editableScoringRuleConfig(selectedQuestion, objectiveRuleType, editable?.config));
-        setScoringRuleDirty(false);
-        readableScope.current = currentScopeKey;
-      } catch (error) {
-        if (active && activeScope.current === currentScopeKey) {
-          const errorText = getUserErrorMessage(error, "评分规则读取失败，请重新读取后保存");
-          setScoringRulesError(errorText);
-          message.error(errorText);
-        }
-      } finally {
-        if (active && activeScope.current === currentScopeKey) setScoringRulesLoading(false);
-      }
-    }
-    void loadRules();
-    return () => { active = false; };
-  }, [message, objectiveRuleType, preserveUnsaved, scoringRuleDirty, selectedQuestion, currentScopeKey, rulesRetry]);
+    if (scoringRulesError) message.error(scoringRulesError);
+  }, [message, scoringRulesError]);
 
   const setRuleConfig = (key: string, value: unknown) => {
-    if (readableScope.current !== currentScopeKey || saveInFlight.current) return;
-    setScoringRuleDirty(true);
-    setScoringRuleConfig((current) => ({ ...current, [key]: value }));
+    if (!canManage || !isCurrent() || !scoringRulesReadable || saveInFlight.current === scope) return;
+    setEdit(current => ({
+      scope, rules: scoringRules, dirty: true,
+      config: { ...(current?.scope === scope ? current.config : scoringRuleConfig), [key]: value }
+    }));
   };
 
   const prepareScoringRuleSave = (score = selectedQuestion?.score, type = objectiveRuleType) => {
-    if (readableScope.current !== currentScopeKey || activeScope.current !== currentScopeKey) throw new Error("请先成功读取当前题目的评分规则，再保存修改");
+    if (!canManage || !isCurrent() || !scoringRulesReadable) throw new Error("请先成功读取当前题目的评分规则，再保存修改");
     if (!type || !score || !Number.isFinite(score) || score <= 0) throw new Error("请先核对本题题型和分值");
     const config = type === "multiple_choice" ? withMultipleChoiceScoreDefaults(scoringRuleConfig) : scoringRuleConfig;
     for (const [key, label, maximum] of [
@@ -122,15 +139,14 @@ export function useScoringRules({
       const invalidFixedScore = (key === "partial_score" || key === "wrong_answer_score") && typeof config[key] !== "number";
       if (invalidFixedScore || !Number.isFinite(value) || value < 0 || value > maximum) throw new Error(`${label}不在本次题目分值允许的范围内，请核对评分配置`);
     }
-    return { type, questionId: selectedQuestion?.id ?? null, scopeKey: currentScopeKey, config: structuredClone({ ...config, max_score: score }), draft: type === objectiveRuleType ? scoringRules.find((rule) => rule.status === "draft") : undefined };
+    return { type, questionId: selectedQuestion?.id ?? null, scopeKey: scope, config: structuredClone({ ...config, max_score: score }), draft: type === objectiveRuleType ? scoringRules.find((rule) => rule.status === "draft") : undefined };
   };
 
   const persistScoringRuleSave = async (questionId: string, prepared: ReturnType<typeof prepareScoringRuleSave>, publish: boolean, options: { notify?: boolean; reload?: boolean } = {}) => {
-    // state 负责展示保存状态；ref 在首个 await 前阻止同一轮重复写入。
-    if (saveInFlight.current) return false;
-    if (activeScope.current !== prepared.scopeKey || readableScope.current !== prepared.scopeKey || (prepared.questionId && prepared.questionId !== questionId) || (prepared.draft && prepared.draft.question_id !== questionId)) throw new Error("评分规则所属题目已变化，请重新读取当前题目后保存");
-    const isCurrent = () => activeScope.current === prepared.scopeKey;
-    saveInFlight.current = true; setSavingScoringRule(true);
+    // 写入由当前操作直接发起，不离线排队或重试。ref 在首个 await 前阻止重复提交。
+    if (saveInFlight.current === scope) return false;
+    if (!canManage || !isCurrent() || !scoringRulesReadable || scope !== prepared.scopeKey || (prepared.questionId && prepared.questionId !== questionId) || (prepared.draft && prepared.draft.question_id !== questionId)) throw new Error("评分规则所属题目已变化，请重新读取当前题目后保存");
+    saveInFlight.current = scope; setSavingScope(scope);
     try {
       const draftScoringRule = prepared.draft;
       const saved = draftScoringRule
@@ -139,7 +155,8 @@ export function useScoringRules({
       if (!isCurrent()) return false;
       if (saved.question_id !== questionId) throw new Error("评分规则保存回执与当前题目不一致");
       // 先保留已保存草稿的版本与修订号；后续发布/读取失败重试时不得再创建另一份草稿。
-      setScoringRules(current => [saved, ...current.filter(rule => rule.id !== saved.id)]);
+      const rules = [saved, ...scoringRules.filter(rule => rule.id !== saved.id)];
+      setEdit({ scope, rules, config: scoringRuleConfig, dirty: scoringRuleDirty });
       if (publish) {
         await publishScoringRule(saved.id);
         if (!isCurrent()) return false;
@@ -149,29 +166,27 @@ export function useScoringRules({
       }
       if (options.reload === false && !publish) {
         // 整题保存已取得写入回执，无需把随后读取失败误报为未保存；最终统一刷新负责读取。
-        setScoringRuleConfig(prepared.config); setScoringRuleDirty(false);
+        setEdit({ scope, rules, config: prepared.config, dirty: false });
         return true;
       }
-      const result = await listScoringRules(questionId);
+      await read.refetch({ throwOnError: true });
       if (!isCurrent()) return false;
-      if (result.scoring_rules.some(rule => rule.question_id !== questionId)) throw new Error("评分规则读取回执与当前题目不一致");
-      setScoringRules(result.scoring_rules);
-      const editable = result.scoring_rules.find((rule) => rule.status === "draft")
-        ?? result.scoring_rules.find((rule) => rule.status === "published");
-      setScoringRuleConfig(selectedQuestion ? editableScoringRuleConfig(selectedQuestion, prepared.type, editable?.config) : editable?.config ?? {});
-      setScoringRuleDirty(false);
+      setEdit(undefined);
       if (options.notify !== false) onChanged?.();
       return true;
+    } catch (error) {
+      if (!isCurrent()) return false;
+      throw error;
     } finally {
-      // 写入、发布或读取失败都释放本次保存锁，原异常仍交给调用方处理。
-      saveInFlight.current = false; setSavingScoringRule(false);
+      // 旧请求结束时不能解除新题目的保存锁。
+      if (saveInFlight.current === scope) { saveInFlight.current = undefined; setSavingScope(undefined); }
     }
   };
   const saveScoringRule = async (publish: boolean) => {
     try {
       if (!selectedQuestion || !objectiveRuleType) return false;
       return await persistScoringRuleSave(selectedQuestion.id, prepareScoringRuleSave(), publish);
-    } catch (error) { message.error(getUserErrorMessage(error, "评分规则暂不可保存")); return false; }
+    } catch (error) { if (isCurrent()) message.error(getUserErrorMessage(error, "评分规则暂不可保存")); return false; }
   };
 
   return {
@@ -180,9 +195,13 @@ export function useScoringRules({
     scoringRuleDirty,
     scoringRulesLoading,
     scoringRulesError,
-    scoringRulesReadable: readableScope.current === currentScopeKey,
-    reloadScoringRules: () => setRulesRetry(value => value + 1),
-    discardScoringRuleDraft: () => setScoringRuleDirty(false),
+    scoringRulesReadable,
+    reloadScoringRules: () => {
+      if (isCurrent() && !scoringRuleDirty && !preserveUnsaved && !savingScoringRule) setAttempt(value => value + 1);
+    },
+    discardScoringRuleDraft: () => {
+      if (isCurrent() && scoringRuleDirty && !savingScoringRule) setAttempt(value => value + 1);
+    },
     savingScoringRule,
     draftScoringRule: scoringRules.find((rule) => rule.status === "draft"),
     publishedScoringRule: scoringRules.find((rule) => rule.status === "published"),

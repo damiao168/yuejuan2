@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -19,8 +22,19 @@ func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
 }
 
-// 创建租户同时建立首个管理员，使用事务保证不会出现“有租户却没有管理员”的半成品。
+// CreateTenant 在同一事务内创建租户、默认模型策略、角色权限和首个管理员。调用方须先校验平台开户权限。
 func (s *PostgresStore) CreateTenant(ctx context.Context, input TenantProvision) (Tenant, error) {
+	template, err := s.tenantGrantTemplate(ctx)
+	if err != nil {
+		return Tenant{}, err
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Tenant{}, err
+	}
+	tenantID := id.String()
+	// 在开户事务开启前绑定服务端签发的新 ID。租户插入触发的默认策略也按该租户写入。
+	ctx = db.WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Tenant{}, err
@@ -28,57 +42,16 @@ func (s *PostgresStore) CreateTenant(ctx context.Context, input TenantProvision)
 	defer tx.Rollback()
 
 	row := tx.QueryRowContext(ctx, `
-WITH new_id AS (SELECT gen_random_uuid() AS id)
 INSERT INTO tenant (id, tenant_id, name, code, status)
-SELECT id, id, $1, $2, COALESCE(NULLIF($3::text, ''), 'active') FROM new_id
+VALUES ($1::uuid, $1::uuid, $2, $3, COALESCE(NULLIF($4::text, ''), 'active'))
 RETURNING id::text, name, code, status
-`, input.Name, input.Code, input.Status)
+`, tenantID, input.Name, input.Code, input.Status)
 	var out Tenant
 	if err := row.Scan(&out.ID, &out.Name, &out.Code, &out.Status); err != nil {
 		return Tenant{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO permission (tenant_id, code, name, resource, action, description)
-SELECT $1::uuid, code, name, resource, action, description
-FROM permission
-WHERE tenant_id = '00000000-0000-0000-0000-000000000001'::uuid
-  AND deleted_at IS NULL
-ON CONFLICT (tenant_id, code) DO NOTHING
-`, out.ID); err != nil {
-		return Tenant{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO role (tenant_id, code, name, scope_type, description)
-SELECT $1::uuid, code, name, scope_type, description
-FROM role
-WHERE tenant_id = '00000000-0000-0000-0000-000000000001'::uuid
-  AND code IN ('tenant_admin', 'school_admin', 'teacher', 'grader', 'auditor', 'arbitrator', 'student', 'page_processing_worker')
-  AND deleted_at IS NULL
-ON CONFLICT (tenant_id, code) DO NOTHING
-`, out.ID); err != nil {
-		return Tenant{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO role_permission (tenant_id, role_id, permission_id)
-SELECT $1::uuid, target_role.id, target_permission.id
-FROM role_permission source_assignment
-JOIN role source_role
-  ON source_role.tenant_id = source_assignment.tenant_id
- AND source_role.id = source_assignment.role_id
-JOIN permission source_permission
-  ON source_permission.tenant_id = source_assignment.tenant_id
- AND source_permission.id = source_assignment.permission_id
-JOIN role target_role
-  ON target_role.tenant_id = $1::uuid
- AND target_role.code = source_role.code
-JOIN permission target_permission
-  ON target_permission.tenant_id = $1::uuid
- AND target_permission.code = source_permission.code
-WHERE source_assignment.tenant_id = '00000000-0000-0000-0000-000000000001'::uuid
-  AND source_assignment.deleted_at IS NULL
-ON CONFLICT (tenant_id, role_id, permission_id) DO NOTHING
-`, out.ID); err != nil {
+	if err := applyTenantGrantTemplate(ctx, tx, out.ID, template); err != nil {
 		return Tenant{}, err
 	}
 
@@ -121,13 +94,16 @@ WHERE tenant_id = $1::uuid AND code = 'school_admin' AND deleted_at IS NULL
 func (s *PostgresStore) ListTenants(ctx context.Context, tenantID string, canListAll bool, filter TenantListFilter) ([]Tenant, error) {
 	query := `SELECT id::text, name, code, status FROM tenant WHERE deleted_at IS NULL`
 	args := []any{}
-	if !canListAll {
+	// 平台只能从目录取得列表列。普通成员继续用本租户连接，不能通过列表参数扩大范围。
+	if canListAll {
+		query = `SELECT id::text, name, code, status FROM public.platform_tenant_directory() WHERE true`
+	} else {
 		args = append(args, tenantID)
 		query += fmt.Sprintf(` AND id = $%d::uuid`, len(args))
 	}
 	if filter.Query != "" {
-		args = append(args, "%"+filter.Query+"%")
-		query += fmt.Sprintf(` AND (name ILIKE $%d OR code ILIKE $%d)`, len(args), len(args))
+		args = append(args, "%"+db.EscapeLikePattern(filter.Query)+"%")
+		query += fmt.Sprintf(` AND (name ILIKE $%[1]d ESCAPE E'\\' OR code ILIKE $%[1]d ESCAPE E'\\')`, len(args))
 	}
 	if filter.CursorCode != "" && filter.CursorID != "" {
 		args = append(args, filter.CursorCode, filter.CursorID)
@@ -155,8 +131,21 @@ func (s *PostgresStore) ListTenants(ctx context.Context, tenantID string, canLis
 	return out, rows.Err()
 }
 
+// UpdateTenantStatus 由路由先校验平台管理权限和近期认证。仅本次更新及其强审计进入目标租户，
+// 操作人审计仍用原平台请求。允许重新启用已停用的租户，不能更新已删除的租户。
 func (s *PostgresStore) UpdateTenantStatus(ctx context.Context, id string, status string) (Tenant, error) {
-	row := s.db.QueryRowContext(ctx, `UPDATE tenant SET status = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id::text, name, code, status`, id, status)
+	if caller, ok := db.TenantFromContext(ctx); !ok || caller != auth.PlatformTenantID {
+		return Tenant{}, auth.ErrForbidden
+	}
+	target, err := uuid.Parse(id)
+	if err != nil {
+		return Tenant{}, sql.ErrNoRows
+	}
+	tenantID := target.String()
+	row := s.db.QueryRowContext(db.WithTenant(ctx, tenantID), `
+UPDATE tenant SET status = $2, updated_at = now()
+WHERE id = $1::uuid AND tenant_id = $1 AND deleted_at IS NULL
+RETURNING id::text, name, code, status`, tenantID, status)
 	var out Tenant
 	if err := row.Scan(&out.ID, &out.Name, &out.Code, &out.Status); err != nil {
 		return Tenant{}, err
@@ -165,40 +154,60 @@ func (s *PostgresStore) UpdateTenantStatus(ctx context.Context, id string, statu
 }
 
 func (s *PostgresStore) CreateSchool(ctx context.Context, tenantID string, input School) (School, error) {
-	row := s.db.QueryRowContext(ctx, `INSERT INTO school (tenant_id, name, code, status) VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'active')) RETURNING id::text, tenant_id::text, name, code, education_stages, status`, tenantID, input.Name, input.Code, input.Status)
-	var out School
-	var stages []byte
-	if err := row.Scan(&out.ID, &out.TenantID, &out.Name, &out.Code, &stages, &out.Status); err != nil {
-		if postgresConstraint(err, "23505", "school_tenant_id_code_key") {
-			return School{}, ErrSchoolCodeConflict
-		}
-		return School{}, err
+	row := s.db.QueryRowContext(ctx, `
+WITH school AS (
+  INSERT INTO school (tenant_id, name, code, status) VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'active'))
+  RETURNING id, tenant_id, name, code, education_stages, status
+)
+SELECT `+schoolProjection+` FROM school`+schoolCalendarJoins, tenantID, input.Name, input.Code, input.Status)
+	out, err := scanSchoolProjection(row)
+	if postgresConstraint(err, "23505", "school_tenant_id_code_key") {
+		return School{}, ErrSchoolCodeConflict
 	}
-	_ = json.Unmarshal(stages, &out.EducationStages)
-	return out, nil
+	return out, err
 }
 
 func (s *PostgresStore) ListSchools(ctx context.Context, tenantID string) ([]School, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id::text, tenant_id::text, name, code, education_stages, status FROM school WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC`, tenantID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+schoolProjection+` FROM school`+schoolCalendarJoins+`
+WHERE school.tenant_id = $1 AND school.deleted_at IS NULL ORDER BY school.created_at DESC`, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []School{}
 	for rows.Next() {
-		var item School
-		var stages []byte
-		if err := rows.Scan(&item.ID, &item.TenantID, &item.Name, &item.Code, &stages, &item.Status); err != nil {
+		item, err := scanSchoolProjection(rows)
+		if err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal(stages, &item.EducationStages)
 		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
+const schoolProjection = `school.id::text, school.tenant_id::text, school.name, school.code, school.education_stages, school.status, ` + schoolCalendarFields
+
+func scanSchoolProjection(row interface{ Scan(...any) error }) (School, error) {
+	var out School
+	var stages []byte
+	var calendar schoolCalendar
+	if err := row.Scan(&out.ID, &out.TenantID, &out.Name, &out.Code, &stages, &out.Status, &calendar.startMonth, &calendar.configuredYear, &calendar.localDate); err != nil {
+		return School{}, err
+	}
+	// 历史 JSON null 继续表示未设置阶段。类型错误可能留下不完整数组，不能作为成功的学校资料返回。
+	if err := json.Unmarshal(stages, &out.EducationStages); err != nil {
+		return School{}, fmt.Errorf("decode school education stages: %w", err)
+	}
+	out.CurrentAcademicYearStart = calendar.startYear()
+	return out, nil
+}
+
 func (s *PostgresStore) ListAcademicYears(ctx context.Context, tenantID, schoolID string) ([]AcademicYear, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id::text,tenant_id::text,school_id::text,name,start_year,end_year,starts_at::text,ends_at::text,is_current,status FROM academic_year WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2='' OR school_id::text=$2) ORDER BY start_year DESC`, tenantID, schoolID)
+	// 读取时标明有效学年，使接口随租户日历换年。表内的标记继续表示存量学校覆盖。
+	rows, err := s.db.QueryContext(ctx, `SELECT ay.id::text,ay.tenant_id::text,ay.school_id::text,ay.name,ay.start_year,ay.end_year,ay.starts_at::text,ay.ends_at::text,ay.status,`+schoolCalendarFields+`
+FROM academic_year ay
+JOIN school ON school.tenant_id=ay.tenant_id AND school.id=ay.school_id`+schoolCalendarJoins+`
+WHERE ay.tenant_id=$1 AND ay.deleted_at IS NULL AND ($2='' OR ay.school_id::text=$2) ORDER BY ay.start_year DESC`, tenantID, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,9 +215,11 @@ func (s *PostgresStore) ListAcademicYears(ctx context.Context, tenantID, schoolI
 	out := []AcademicYear{}
 	for rows.Next() {
 		var item AcademicYear
-		if err := rows.Scan(&item.ID, &item.TenantID, &item.SchoolID, &item.Name, &item.StartYear, &item.EndYear, &item.StartsAt, &item.EndsAt, &item.IsCurrent, &item.Status); err != nil {
+		var calendar schoolCalendar
+		if err := rows.Scan(&item.ID, &item.TenantID, &item.SchoolID, &item.Name, &item.StartYear, &item.EndYear, &item.StartsAt, &item.EndsAt, &item.Status, &calendar.startMonth, &calendar.configuredYear, &calendar.localDate); err != nil {
 			return nil, err
 		}
+		item.IsCurrent = item.StartYear == calendar.startYear()
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -240,10 +251,14 @@ func (s *PostgresStore) CreateGrade(ctx context.Context, tenantID string, input 
 		return Grade{}, err
 	}
 	defer tx.Rollback()
-	schoolYear, err := lockGradeSchool(ctx, tx, tenantID, input.SchoolID)
+	if err = lockGradeSchool(ctx, tx, tenantID, input.SchoolID); err != nil {
+		return Grade{}, err
+	}
+	calendar, err := readSchoolCalendar(ctx, tx, tenantID, input.SchoolID)
 	if err != nil {
 		return Grade{}, err
 	}
+	schoolYear := calendar.startYear()
 	input, err = normalizeCurrentGrade(input, schoolYear)
 	if err != nil {
 		return Grade{}, err
@@ -256,49 +271,41 @@ func (s *PostgresStore) CreateGrade(ctx context.Context, tenantID string, input 
 		return Grade{}, err
 	}
 	// 固定入学届别只在新建时确定；同校检查与插入共用父锁，不允许并发追加同届年度记录。
+	// 日期沿用本次校验的租户开学月；自动建立学年不设置 is_current，避免日历换年后继续锁定旧学年。
 	row := tx.QueryRowContext(ctx, `
-WITH input_value AS (
-  SELECT CASE WHEN $5 ~ '^[0-9]{4}-[0-9]{4}$' THEN split_part($5,'-',1)::int ELSE COALESCE(
-    (SELECT start_year FROM academic_year WHERE tenant_id=$1 AND school_id::text=$2 AND is_current AND deleted_at IS NULL ORDER BY start_year DESC LIMIT 1),
-    EXTRACT(YEAR FROM (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai'))::int-CASE WHEN EXTRACT(MONTH FROM (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai'))<9 THEN 1 ELSE 0 END
-  ) END start_year,
-    COALESCE(NULLIF($6,''),CASE WHEN $4>=10 THEN 'senior' ELSE 'junior' END) stage
-), parent_school AS (
+WITH parent_school AS (
   SELECT id FROM school WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL
 ), school_stage AS (
   UPDATE school target
   SET education_stages=(
     SELECT jsonb_agg(stage ORDER BY stage)
     FROM (
-      SELECT DISTINCT jsonb_array_elements_text(target.education_stages || jsonb_build_array(input_value.stage)) AS stage
+      SELECT DISTINCT jsonb_array_elements_text(target.education_stages || jsonb_build_array($6::text)) AS stage
     ) stages
   ),updated_at=now()
-  FROM parent_school,input_value
+  FROM parent_school
   WHERE target.id=parent_school.id
   RETURNING target.id
 ), year_row AS (
-  INSERT INTO academic_year(tenant_id,school_id,name,start_year,end_year,starts_at,ends_at,is_current)
-  SELECT $1,parent_school.id,input_value.start_year::text||'-'||(input_value.start_year+1)::text||'学年',input_value.start_year,input_value.start_year+1,
-    make_date(input_value.start_year,9,1),make_date(input_value.start_year+1,8,31),CURRENT_DATE BETWEEN make_date(input_value.start_year,9,1) AND make_date(input_value.start_year+1,8,31)
-  FROM parent_school CROSS JOIN input_value CROSS JOIN school_stage
+  INSERT INTO academic_year(tenant_id,school_id,name,start_year,end_year,starts_at,ends_at)
+  SELECT $1,parent_school.id,$5::text||'学年',$9::int,$9::int+1,
+    make_date($9::int,$10::int,1),make_date($9::int+1,$10::int,1)-1
+  FROM parent_school CROSS JOIN school_stage
   ON CONFLICT(tenant_id,school_id,start_year) DO UPDATE SET updated_at=now()
-  RETURNING id,start_year
+  RETURNING id
 ), cohort_row AS (
   INSERT INTO grade_cohort(tenant_id,school_id,education_stage,entry_year,expected_graduation_year,name)
-  SELECT $1,parent_school.id,input_value.stage,
-    COALESCE(NULLIF($8,0),year_row.start_year-CASE WHEN input_value.stage='senior' THEN GREATEST($4-10,0) ELSE GREATEST($4-7,0) END),
-    COALESCE(NULLIF($8,0),year_row.start_year-CASE WHEN input_value.stage='senior' THEN GREATEST($4-10,0) ELSE GREATEST($4-7,0) END)+3,
-    (COALESCE(NULLIF($8,0),year_row.start_year-CASE WHEN input_value.stage='senior' THEN GREATEST($4-10,0) ELSE GREATEST($4-7,0) END))::text||'级'
-  FROM parent_school CROSS JOIN input_value CROSS JOIN year_row
+  SELECT $1,parent_school.id,$6,$8::int,$8::int+3,$8::int::text||'级'
+  FROM parent_school
   ON CONFLICT(tenant_id,school_id,education_stage,entry_year) DO UPDATE SET updated_at=now()
   RETURNING id,entry_year
 )
 , inserted AS (INSERT INTO grade (tenant_id,school_id,name,level_no,academic_year,education_stage,academic_year_id,grade_cohort_id,status)
-SELECT $1,parent_school.id,$3,$4,COALESCE(NULLIF($5,''),input_value.start_year::text||'-'||(input_value.start_year+1)::text),input_value.stage,year_row.id,cohort_row.id,COALESCE(NULLIF($7,''),'active')
-FROM parent_school CROSS JOIN input_value CROSS JOIN year_row CROSS JOIN cohort_row
+SELECT $1,parent_school.id,$3,$4,$5,$6,year_row.id,cohort_row.id,COALESCE(NULLIF($7,''),'active')
+FROM parent_school CROSS JOIN year_row CROSS JOIN cohort_row
 RETURNING id::text,tenant_id::text,school_id::text,name,COALESCE(level_no,0),COALESCE(academic_year,''),education_stage,academic_year_id::text,grade_cohort_id::text,status
 ) SELECT inserted.*,cohort_row.entry_year FROM inserted CROSS JOIN cohort_row
-`, tenantID, input.SchoolID, input.Name, input.LevelNo, input.AcademicYear, input.EducationStage, input.Status, input.EntryYear)
+`, tenantID, input.SchoolID, input.Name, input.LevelNo, input.AcademicYear, input.EducationStage, input.Status, input.EntryYear, schoolYear, calendar.startMonth)
 	var out Grade
 	if err := row.Scan(&out.ID, &out.TenantID, &out.SchoolID, &out.Name, &out.LevelNo, &out.AcademicYear, &out.EducationStage, &out.AcademicYearID, &out.GradeCohortID, &out.Status, &out.EntryYear); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -464,10 +471,10 @@ func (s *PostgresStore) ListStudents(ctx context.Context, tenantID string, filte
 	// 当前在读关系优先于存档学年；跨年转班后不能因为旧学年仍标为 current 而回显已转出的班级。
 	query := studentProjectionSQL + ` WHERE st.tenant_id=$1 AND st.deleted_at IS NULL
   AND ($2='' OR current_enrollment.class_id::text=$2)
-  AND ($3='' OR st.student_no ILIKE '%'||$3||'%' OR st.name ILIKE '%'||$3||'%')
+  AND ($3='' OR st.student_no ILIKE '%'||$3||'%' ESCAPE E'\\' OR st.name ILIKE '%'||$3||'%' ESCAPE E'\\')
   AND ($5='' OR st.student_no>$4 OR (st.student_no=$4 AND st.id::text>$5))
   AND (NOT $6 OR current_enrollment.class_id::text = ANY(string_to_array($7, ',')) OR ($8<>'' AND st.id::text=$8))`
-	args := []any{tenantID, filter.ClassID, filter.Query, filter.CursorStudentNo, filter.CursorID, filter.RestrictClasses, strings.Join(filter.ClassIDs, ","), filter.StudentID}
+	args := []any{tenantID, filter.ClassID, db.EscapeLikePattern(filter.Query), filter.CursorStudentNo, filter.CursorID, filter.RestrictClasses, strings.Join(filter.ClassIDs, ","), filter.StudentID}
 	if len(filter.StudentIDs) > 0 {
 		placeholders := make([]string, len(filter.StudentIDs))
 		for index, id := range filter.StudentIDs {

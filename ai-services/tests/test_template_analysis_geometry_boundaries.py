@@ -155,3 +155,56 @@ def test_exif_orientation_is_rejected_instead_of_silently_changing_coordinates()
     image.save(buffer, format="JPEG", exif=exif)
     with pytest.raises(VisionInputError):
         decode_display_page(buffer.getvalue(), {"width": 100, "height": 200, "media_type": "image/jpeg"})
+
+
+def test_oversized_webp_display_page_is_terminal_before_pillow_and_model(monkeypatch):
+    request = payload()
+    buffer = io.BytesIO()
+    with Image.new("RGBA", (12, 17), (0, 0, 0, 128)) as image:
+        image.save(buffer, format="WEBP")
+    webp = bytearray(buffer.getvalue())
+    assert webp[12:16] == b"VP8X"
+    # 只改头部，让实际画布超过分析服务的 4000 万像素上限，仍低于共享默认上限。
+    webp[24:27] = (8_001 - 1).to_bytes(3, "little")
+    webp[27:30] = (5_000 - 1).to_bytes(3, "little")
+    request["page"].update(
+        media_type="image/webp",
+        data_base64=base64.b64encode(webp).decode(),
+        sha256=hashlib.sha256(webp).hexdigest(),
+    )
+
+    def fail_to_open(*_args, **_kwargs):
+        pytest.fail("oversized display page reached Pillow")
+
+    monkeypatch.setattr(Image, "open", fail_to_open)
+    model = StructuredModel()
+    with pytest.raises(AgentError) as caught:
+        TemplateAnalyzer(model, prompt_variant="v6").analyze(request)
+    assert (caught.value.code, caught.value.status, caught.value.retryable) == ("invalid_request", 400, False)
+    assert model.calls == []
+
+
+def test_display_page_checks_png_dimensions_before_loading_pixels(monkeypatch):
+    buffer = io.BytesIO()
+    with Image.new("RGB", (12, 17)) as image:
+        image.save(buffer, format="PNG")
+
+    def fail_to_load(*_args, **_kwargs):
+        pytest.fail("mismatched display page reached pixel loading")
+
+    monkeypatch.setattr(Image.Image, "load", fail_to_load)
+    with pytest.raises(VisionInputError, match="page display data is invalid"):
+        decode_display_page(buffer.getvalue(), {"width": 13, "height": 17, "media_type": "image/png"})
+
+
+def test_valid_webp_display_page_preserves_pixel_coordinates_and_white_background():
+    buffer = io.BytesIO()
+    with Image.new("RGBA", (12, 17), (0, 0, 0, 0)) as image:
+        image.putpixel((8, 6), (23, 45, 67, 255))
+        image.save(buffer, format="WEBP", lossless=True)
+
+    display = decode_display_page(buffer.getvalue(), {"width": 12, "height": 17, "media_type": "image/webp"})
+
+    assert display.shape == (17, 12, 3)
+    assert display[6, 8].tolist() == [23, 45, 67]
+    assert display[0, 0].tolist() == [255, 255, 255]

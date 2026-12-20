@@ -55,7 +55,7 @@ describe("复核回执与重新登录的顺序保护", () => {
     const calls = installApi((call) => {
       if (isAppeal(call.url.pathname) && call.init.method === "POST") return receipt.promise;
       if (isAppeal(call.url.pathname)) return jsonResponse({ appeals: accepted ? [makeAppeal()] : [] });
-      if (isAnnotation(call.url.pathname)) return ++annotationReads === 1 ? failed() : annotation.promise;
+      if (isAnnotation(call.url.pathname)) return ++annotationReads === 1 ? failed() : annotationReads === 2 ? annotation.promise : jsonResponse({ annotations: [] });
       return resultRoute(call, makeResult());
     });
     render(<App />);

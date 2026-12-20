@@ -9,8 +9,8 @@ import { CaptureCollectionPanel } from "./CaptureCollectionPanel";
 const mocks = vi.hoisted(() => ({ complete: vi.fn(), exclude: vi.fn(), retry: vi.fn(), cancel: vi.fn(), confirm: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("../../api/captureCollection", () => ({ completeCaptureCollection: mocks.complete, excludeCaptureFile: mocks.exclude }));
 vi.mock("../../api/capture", () => ({ processCaptureBatch: mocks.retry, cancelCaptureBatch: mocks.cancel }));
-vi.mock("../../components/StatusTag", () => ({ StatusTag: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
-vi.mock("../../components/ResponsiveTable", () => ({ ResponsiveTable: ({ columns, dataSource, locale }: {
+vi.mock("../../components/common/StatusTag", () => ({ StatusTag: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("../../components/common/ResponsiveTable", () => ({ ResponsiveTable: ({ columns, dataSource, locale }: {
   columns: { key: string; render?: (value: undefined, entry: CaptureCollectionEntry) => ReactNode }[];
   dataSource: CaptureCollectionEntry[]; locale: { emptyText: ReactNode };
 }) => <div data-student-table>{dataSource.length ? dataSource.map(entry => <div key={entry.student_id} data-student={entry.student_id}>{columns.map(column => <span key={column.key}>{column.render?.(undefined, entry)}</span>)}</div>) : locale.emptyText}</div> }));

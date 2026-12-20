@@ -1,0 +1,155 @@
+{
+  "schema_version": "grading-image-v3",
+  "request_id": "grade-contract-fixture-v3",
+  "input_version_id": "input-frozen",
+  "input_mode": "image_text",
+  "student_image": {
+    "role": "student_answer",
+    "media_type": "image/png",
+    "sha256": "d126d616641d42ac8b0a07ec302c9fa1ec049f86200931a0a60c8f3080284b77",
+    "byte_size": 68,
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII="
+  },
+  "answer_text": "合成识别文本：-1/2 m",
+  "members": [
+    {
+      "question_id": "question-1",
+      "question_no": "1",
+      "question_text": "冻结题干一",
+      "question_type": "calculation"
+    }
+  ],
+  "model_policy": {
+    "model_version": "review-vision-v2",
+    "prompt_version": "frozen-rubric-comparison-v3-20261106-prefix-v1",
+    "min_confidence": 0.8
+  },
+  "managed_model": {
+    "adapter_type": "openai_compatible",
+    "provider_key": "fixture",
+    "base_url": "https://fixture.invalid/v1/",
+    "api_key": "synthetic-private-key",
+    "model_name": "independent-review-fixture",
+    "model_version": "review-vision-v2",
+    "config_revision": "review-config-v2",
+    "capability_revision": "review-connection-v2"
+  },
+  "agent_role": "primary_b",
+  "observation": {
+    "model_binding": "29e424578b1c8d4cd993ab96a890b5661424a8a525ac529e441a28ac1a7c4599",
+    "schema_version": "grading-image-v3",
+    "input_version_id": "input-frozen",
+    "crop_sha256": "d126d616641d42ac8b0a07ec302c9fa1ec049f86200931a0a60c8f3080284b77",
+    "prompt_version": "student-observation-v3-20261021-r3",
+    "members": [
+      {
+        "question_id": "question-1",
+        "presence": "present",
+        "association": "matched",
+        "confidence": 0.97,
+        "answer": {
+          "type": "latex",
+          "value": "-1/2 m",
+          "parts": []
+        },
+        "evidence": [
+          {
+            "evidence_id": "student-question-1",
+            "text": "-1/2 m",
+            "bbox": [
+              0.1,
+              0.2,
+              0.3,
+              0.1
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "observation_source_binding": "29e424578b1c8d4cd993ab96a890b5661424a8a525ac529e441a28ac1a7c4599",
+  "rubric": {
+    "id": "rubric-fixture",
+    "question_id": "question-1",
+    "version": "rubric-frozen-v1",
+    "status": "confirmed",
+    "max_score": 3,
+    "points": [
+      {
+        "id": "p1",
+        "description": "保留负号与单位",
+        "score": 1.5,
+        "required": true,
+        "evidence_requirements": [
+          {
+            "type": "all_of",
+            "children": [
+              {
+                "type": "text",
+                "target": "负号与单位",
+                "minimum": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "p2",
+        "description": "说明推导",
+        "score": 1,
+        "required": false
+      },
+      {
+        "id": "p3",
+        "description": "核对适用范围",
+        "score": 0.5,
+        "required": false
+      }
+    ],
+    "deductions": null,
+    "examples": null,
+    "paper_import_id": "synthetic-import",
+    "paper_import_candidate_id": "synthetic-rubric-candidate",
+    "paper_import_source_refs": [
+      {
+        "source_id": "synthetic-source",
+        "file_asset_id": "synthetic-file",
+        "document_index": 0,
+        "page_no": 1,
+        "block_id": "synthetic-block",
+        "bbox": {
+          "x": 0.1,
+          "y": 0.1,
+          "width": 0.3,
+          "height": 0.1
+        },
+        "text_start": 0,
+        "text_end": 8,
+        "ocr_confidence": 0.9
+      }
+    ]
+  },
+  "frozen_reference": {
+    "source": "paper_import",
+    "snapshot_hash": "synthetic-reference-snapshot",
+    "standard_answer": {
+      "value": "-1/2 m"
+    },
+    "equivalent_answers": [
+      "-0.5 m"
+    ],
+    "solution_text": "合成教师参考，仅供量规比较",
+    "solution_steps": [
+      {
+        "step_no": 1,
+        "content": "保留负号与单位"
+      }
+    ],
+    "answer_parts": [
+      {
+        "part_no": 1,
+        "answer_text": "-1/2 m"
+      }
+    ]
+  }
+}

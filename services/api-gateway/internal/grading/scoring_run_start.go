@@ -289,6 +289,7 @@ ORDER BY q.sort_order, seg.created_at`, tenantID, examID, segmentID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	segments := []scoringRunSegment{}
 	for rows.Next() {
 		var item scoringRunSegment

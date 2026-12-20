@@ -45,12 +45,23 @@ func (p *Projector) RunOnce(ctx context.Context) (bool, error) {
 	if p == nil || p.store == nil {
 		return false, ErrInvalidInput
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	refresh, ok, err := p.store.ClaimProjection(ctx, p.options.Owner, p.options.LeaseTTL)
 	if err != nil || !ok {
 		return false, err
 	}
 	if err = p.store.ApplyProjection(ctx, p.options.Owner, refresh); err != nil {
-		markErr := p.store.FailProjection(ctx, p.options.Owner, refresh, err.Error(), p.backoff(refresh.AttemptCount))
+		backoff := p.backoff(refresh.AttemptCount)
+		if ctx.Err() != nil {
+			// 停机取消已回滚本次投影，后续副本可以立即接手。
+			backoff = 0
+		}
+		// 停机也可能发生在确认失败时。独立的短时上下文保留维护作用域，让失败记录按原租约提交。
+		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		markErr := p.store.FailProjection(markCtx, p.options.Owner, refresh, err.Error(), backoff)
 		return true, errors.Join(err, markErr)
 	}
 	return true, nil

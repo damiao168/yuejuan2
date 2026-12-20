@@ -36,7 +36,7 @@ func TestDistinctChatGenerationsWithRepeatedRequestIDRetainUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	chatter := &adversarialCountingChat{}
-	h := NewHandler(store, nil, nil, testBaseline()).WithManagedAPIChatter(chatter)
+	h := NewHandler(store, nil, nil).WithManagedAPIChatter(chatter)
 	handle := middleware.RequestID()(http.HandlerFunc(h.CreateManagedChatCompletion))
 	for index := 0; index < 2; index++ {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/ai-chat/completions", strings.NewReader(fmt.Sprintf(`{"messages":[{"role":"user","content":"synthetic distinct turn %d"}]}`, index)))

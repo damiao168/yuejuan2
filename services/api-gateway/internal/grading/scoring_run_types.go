@@ -71,6 +71,7 @@ type ScoringReadiness struct {
 
 // ScoringRunItem 是运行中单个答案片段面向操作员的状态，不包含学生身份；只有评分工作区将匿名任务解析为受保护答案资源。
 type ScoringRunItem struct {
+	ScoringRunItemID      string             `json:"scoring_run_item_id,omitempty"`
 	InputVersionID        string             `json:"input_version_id,omitempty"`
 	Route                 string             `json:"route,omitempty"`
 	Stage                 string             `json:"stage,omitempty"`
@@ -185,7 +186,7 @@ type ScoringRunStore interface {
 	StartScoringRun(context.Context, string, string, string, StartScoringRunInput) (ScoringRun, error)
 	GetScoringSummary(context.Context, string, string) (ScoringSummary, error)
 	GetOMRRun(context.Context, string, string) (OMRRun, error)
-	ApplyOMRResult(context.Context, string, string, string, OMRResultInput, *Engine) (OMRRun, *QuestionGrade, error)
+	SubmitOMRResultCommand(context.Context, string, string, string, OMRResultInput, *Engine) (OMRRun, *QuestionGrade, bool, error)
 	ApplyOMRFailure(context.Context, string, string, string, map[string]any, bool) (OMRRun, error)
 	ConfirmRuleGrade(context.Context, string, string, string, Grade) (QuestionGrade, error)
 	ProcessRuleCandidates(context.Context, string, string, string, *Engine) error

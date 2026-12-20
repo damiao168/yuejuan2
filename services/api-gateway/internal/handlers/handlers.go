@@ -12,6 +12,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/deps"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/observability"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
@@ -21,13 +22,13 @@ const (
 
 type Handlers struct {
 	cfg       config.Config
-	checkers  []deps.Checker
+	probes    *deps.ProbeSet
 	startedAt time.Time
 	runtime   workerruntime.Store
 }
 
 func New(cfg config.Config, checkers []deps.Checker) *Handlers {
-	return &Handlers{cfg: cfg, checkers: checkers, startedAt: time.Now().UTC()}
+	return &Handlers{cfg: cfg, probes: deps.NewProbeSet(checkers, observability.ReportRequestPanic), startedAt: time.Now().UTC()}
 }
 
 func (h *Handlers) WithWorkerRuntimeStore(store workerruntime.Store) *Handlers {
@@ -65,7 +66,7 @@ type ReadinessSummary struct {
 
 // 就绪只反映核心依赖和 AI 可用模式；详细租户/Worker 数据留在受保护的系统状态接口。
 func (h *Handlers) ReadinessSummary(ctx context.Context) (ReadinessSummary, error) {
-	results, coreReady := deps.CheckAll(ctx, h.cfg.Service.ReadinessTimeout, h.checkers)
+	results, coreReady := h.probes.CheckAll(ctx, h.cfg.Service.ReadinessTimeout)
 	aiConfigured := false
 	aiAvailable := false
 	for _, result := range results {
@@ -98,7 +99,7 @@ func (h *Handlers) Health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handlers) Ready(w http.ResponseWriter, r *http.Request) {
-	results, ok := deps.CheckAll(r.Context(), h.cfg.Service.ReadinessTimeout, h.checkers)
+	results, ok := h.probes.CheckAll(r.Context(), h.cfg.Service.ReadinessTimeout)
 	status := http.StatusOK
 	overall := "ready"
 	if !ok {
@@ -119,7 +120,7 @@ func (h *Handlers) Ready(w http.ResponseWriter, r *http.Request) {
 
 // 系统状态把依赖、OCR Worker 和 AI 模式汇总为运维信号，不把答卷、学生或密钥内容写入响应。
 func (h *Handlers) SystemStatus(w http.ResponseWriter, r *http.Request) {
-	results, ready := deps.CheckAll(r.Context(), h.cfg.Service.ReadinessTimeout, h.checkers)
+	results, ready := h.probes.CheckAll(r.Context(), h.cfg.Service.ReadinessTimeout)
 	now := time.Now().UTC()
 	workerServices := make([]WorkerServiceStatus, 0, 1)
 	workerCheckStartedAt := time.Now()
@@ -137,6 +138,10 @@ func (h *Handlers) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	overall := "healthy"
 	if !ready || hasDependencyError(results) {
 		overall = "degraded"
+	}
+	metricsEndpoint := ""
+	if h.cfg.Service.MetricsPort > 0 {
+		metricsEndpoint = "/metrics"
 	}
 	status := map[string]any{
 		"status":          overall,
@@ -162,7 +167,9 @@ func (h *Handlers) SystemStatus(w http.ResponseWriter, r *http.Request) {
 			"trace_id_header":           "X-Trace-ID",
 			"slow_request_threshold_ms": h.cfg.Observability.SlowRequestThreshold.Milliseconds(),
 			"slow_query_log":            "enabled_without_sql_text_or_parameters",
-			"metrics_endpoint":          "/metrics",
+			"metrics_endpoint":          metricsEndpoint,
+			"metrics_enabled":           h.cfg.Service.MetricsPort > 0,
+			"metrics_listener":          "dedicated",
 			"sensitive_log_policy":      "普通系统日志脱敏 answer、student、score、token、secret 等字段；审计日志记录业务动作但不替代答卷内容存储。",
 		},
 	}
@@ -198,17 +205,19 @@ func (h *Handlers) ocrWorkerStatus(r *http.Request, now time.Time) (WorkerServic
 		return unavailableWorkerServiceStatus("ocr_worker", ocrWorkerServiceName, "ocr", now, staleAfter), fmt.Errorf("worker runtime store is unavailable")
 	}
 	user, _ := auth.UserFromContext(r.Context())
-	metrics, err := h.runtime.MetricsAcrossTenants(r.Context(), auth.PlatformTenantID)
+	var metrics workerruntime.Metrics
+	var err error
+	if user.TenantID == auth.PlatformTenantID {
+		metrics, err = h.runtime.MetricsAcrossTenants(r.Context(), user.TenantID)
+	} else {
+		// 学校查看的是本校任务数。平台共享 Worker 的心跳只影响 OCR 可用性。
+		metrics, err = h.runtime.Metrics(r.Context(), user.TenantID)
+		if err == nil {
+			metrics.Workers, err = h.runtime.OCRWorkerHeartbeats(r.Context())
+		}
+	}
 	if err != nil {
 		return unavailableWorkerServiceStatus("ocr_worker", ocrWorkerServiceName, "ocr", now, staleAfter), err
-	}
-	if user.TenantID != auth.PlatformTenantID {
-		scoped, scopedErr := h.runtime.Metrics(r.Context(), user.TenantID)
-		if scopedErr != nil {
-			return unavailableWorkerServiceStatus("ocr_worker", ocrWorkerServiceName, "ocr", now, staleAfter), scopedErr
-		}
-		scoped.Workers = metrics.Workers
-		metrics = scoped
 	}
 	return buildWorkerServiceStatus(metrics, "ocr_worker", ocrWorkerServiceName, "ocr", now, staleAfter), nil
 }
@@ -370,7 +379,6 @@ func (h *Handlers) SystemInfo(w http.ResponseWriter, _ *http.Request) {
 			"subjective_ai_grade_failure_recording",
 			"model_governance_api",
 			"model_secret_reference_probe",
-			"local_model_baseline_registry",
 			"offline_model_evaluation",
 			"rule_based_evidence_verification",
 			"evidence_agent_job_recording",

@@ -42,6 +42,7 @@ type ReleaseModule struct {
 }
 
 type ReleaseDependencies struct {
+	PrivateDrafts         opiniondraft.Store
 	Auth                  auth.AuditRecorder
 	Exams                 exam.Store
 	Regrade               *regrade.Service
@@ -55,10 +56,6 @@ type ReleaseDependencies struct {
 
 // 发布协调器同时接入成绩发布与 regrade 阻断器；高分试卷能力只有数据库、文件、对象存储和 bucket 全部可用时才启用。
 func NewReleaseModule(stores ReleaseStores, dependencies ReleaseDependencies) *ReleaseModule {
-	var privateDrafts opiniondraft.Store = opiniondraft.NewMemoryStore()
-	if dependencies.DB != nil {
-		privateDrafts = opiniondraft.NewPostgresStore(dependencies.DB)
-	}
 	scoreReleaseService := scorerelease.NewService(stores.ScoreRelease)
 	if releases, ok := stores.ScoreRelease.(*scorerelease.PostgresStore); ok {
 		if preparer, ok := stores.Score.(scorerelease.GradePreparer); ok {
@@ -94,10 +91,10 @@ func NewReleaseModule(stores ReleaseStores, dependencies ReleaseDependencies) *R
 		RegradeReleaseHandler: regraderelease.NewHandler(
 			regraderelease.NewService(dependencies.Regrade, scoreReleaseService),
 		),
-		AppealHandler: appeal.NewHandler(stores.Appeal, dependencies.Auth).WithPrivateDrafts(privateDrafts),
+		AppealHandler: appeal.NewHandler(stores.Appeal, dependencies.Auth).WithPrivateDrafts(dependencies.PrivateDrafts),
 		PublishedQuestionAppealHandler: appeal.NewPublishedQuestionAppealHandler(
 			appeal.NewPublishedQuestionAppealService(stores.PublishedQuestionAppeal), dependencies.Auth,
-		).WithPrivateDrafts(privateDrafts).WithSegmentImage(dependencies.StudentQuestionImage).
+		).WithPrivateDrafts(dependencies.PrivateDrafts).WithSegmentImage(dependencies.StudentQuestionImage).
 			WithExamSummaryReader(publishedQuestionAppealExamReader{store: dependencies.Exams}),
 		ReportHandler: report.NewHandler(stores.Report, dependencies.Auth),
 	}

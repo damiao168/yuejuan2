@@ -23,17 +23,17 @@ vi.mock("../../../api/org", () => ({
 vi.mock("../../../auth/stepUpContext", () => ({
   useStepUp: () => ({ runWithStepUp: mocks.stepUp }), isStepUpCancelledError: () => false
 }));
-vi.mock("../../../components/PageState", () => ({
+vi.mock("../../../components/common/PageState", () => ({
   LoadingState: ({ label }: { label: string }) => <p>{label}</p>,
   ErrorState: ({ message }: { message: string }) => <p>{message}</p>
 }));
-vi.mock("../../../components/StatusTag", () => ({
+vi.mock("../../../components/common/StatusTag", () => ({
   StatusTag: ({ children }: { children: ReactNode }) => <span>{children}</span>
 }));
 vi.mock("./MemberProfileDialog", () => ({
   MemberProfileDialog: ({ user, onCancel, onSaved }: { user: ManagedUser; onCancel: () => void; onSaved: (user: ManagedUser) => void }) => <div role="dialog"><h2>编辑资料 · {user.display_name}</h2><button type="button" onClick={onCancel}>取消</button><button type="button" onClick={() => onSaved(user)}>保存资料</button></div>
 }));
-vi.mock("../../../components/ResponsiveTable", () => ({
+vi.mock("../../../components/common/ResponsiveTable", () => ({
   ResponsiveTable: ({ dataSource, columns }: {
     dataSource: ManagedUser[];
     columns: Array<{ key?: string; dataIndex?: keyof ManagedUser; render?: (value: unknown, user: ManagedUser) => ReactNode }>;
@@ -133,7 +133,7 @@ describe("人员管理弹窗文案优先级", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it.each([["教师甲", "修改学科"], ["", "编辑资料"]])("新增管理员取消后编辑人员，名称“%s”的%s仍只打开资料编辑", async (displayName, actionLabel) => {
+  it.each(["教师甲", ""])("新增管理员取消后，仍可通过编辑资料打开姓名为“%s”的人员档案", async (displayName) => {
     // 切换过管理员新增模式后，编辑资料也只能传给原人员，不能误走创建或授权修改。
     const target = { ...teacher, display_name: displayName };
     mocks.users.mockResolvedValue([target]);
@@ -143,7 +143,7 @@ describe("人员管理弹窗文案优先级", () => {
     await click("新增管理员");
     await click("取消", host.querySelector('[role="dialog"]')!);
     await changeTab("teachers");
-    await click(actionLabel, host.querySelector('[data-user-id="teacher-a"]')!);
+    await click("编辑资料", host.querySelector('[data-user-id="teacher-a"]')!);
     const dialog = host.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector("h2")?.textContent).toBe(`编辑资料 · ${displayName}`);
     await click("保存资料", dialog);

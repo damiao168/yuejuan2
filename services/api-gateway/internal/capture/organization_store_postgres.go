@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 func (s *PostgresStore) DeletePage(ctx context.Context, tenantID, pageID, actorID string, input PageLifecycleInput) (Page, error) {
@@ -112,7 +114,11 @@ func (s *PostgresStore) SplitSubmission(ctx context.Context, tenantID, batchID, 
 	if err != nil {
 		return MatchingQueue{}, err
 	}
-	if err = movePagesTx(ctx, tx, tenantID, batchID, input.SubmissionID, newID, input.PageIDs); err != nil {
+	moves, err := lockSplitSourcePagesTx(ctx, tx, tenantID, batchID, input.SubmissionID, input.PageIDs)
+	if err != nil {
+		return MatchingQueue{}, err
+	}
+	if err = movePagesTx(ctx, tx, tenantID, batchID, input.SubmissionID, newID, moves); err != nil {
 		return MatchingQueue{}, err
 	}
 	if err = recordGroupOperation(ctx, tx, tenantID, batchID, actorID, submissionGroupOperation{
@@ -124,10 +130,7 @@ func (s *PostgresStore) SplitSubmission(ctx context.Context, tenantID, batchID, 
 	if err = s.aggregateBatchTx(ctx, tx, tenantID, batchID); err != nil {
 		return MatchingQueue{}, err
 	}
-	if err = tx.Commit(); err != nil {
-		return MatchingQueue{}, err
-	}
-	return s.GetMatchingQueue(ctx, tenantID, batchID)
+	return s.finishSubmissionOrganization(ctx, tx, tenantID, batchID, input.changesOnly, []string{input.SubmissionID, newID}, "")
 }
 
 func (s *PostgresStore) MergeSubmissions(ctx context.Context, tenantID, batchID, actorID string, input MergeSubmissionsInput) (MatchingQueue, error) {
@@ -145,14 +148,15 @@ func (s *PostgresStore) MergeSubmissions(ctx context.Context, tenantID, batchID,
 	if err = lockMergeSubmissionsTx(ctx, tx, tenantID, batchID, input.SourceSubmissionID, input.TargetSubmissionID); err != nil {
 		return MatchingQueue{}, err
 	}
-	ids, err := lockMergeSourcePagesTx(ctx, tx, tenantID, batchID, input.SourceSubmissionID)
+	moves, err := lockMergeSourcePagesTx(ctx, tx, tenantID, batchID, input.SourceSubmissionID)
 	if err != nil {
 		return MatchingQueue{}, err
 	}
-	if err = movePagesTx(ctx, tx, tenantID, batchID, input.SourceSubmissionID, input.TargetSubmissionID, ids); err != nil {
+	if err = movePagesTx(ctx, tx, tenantID, batchID, input.SourceSubmissionID, input.TargetSubmissionID, moves); err != nil {
 		return MatchingQueue{}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE submission SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, input.SourceSubmissionID)
+	var removedID string
+	err = tx.QueryRowContext(ctx, `UPDATE submission SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid RETURNING id::text`, tenantID, input.SourceSubmissionID).Scan(&removedID)
 	if err != nil {
 		return MatchingQueue{}, err
 	}
@@ -165,10 +169,38 @@ func (s *PostgresStore) MergeSubmissions(ctx context.Context, tenantID, batchID,
 	if err = s.aggregateBatchTx(ctx, tx, tenantID, batchID); err != nil {
 		return MatchingQueue{}, err
 	}
+	return s.finishSubmissionOrganization(ctx, tx, tenantID, batchID, input.changesOnly, []string{input.TargetSubmissionID}, removedID)
+}
+
+func (s *PostgresStore) finishSubmissionOrganization(ctx context.Context, tx *sql.Tx, tenantID, batchID string, changesOnly bool, affected []string, removedID string) (MatchingQueue, error) {
+	if !changesOnly {
+		// 旧版先提交再读取完整队列。读取失败时拆合可能已生效，需先核对批次再重试。
+		if err := tx.Commit(); err != nil {
+			return MatchingQueue{}, err
+		}
+		return s.GetMatchingQueue(ctx, tenantID, batchID)
+	}
+	// 在提交前按本次变动的答卷读取结果。读失败随拆合卷回滚，客户端可以安全重试。
+	out := MatchingQueue{
+		BatchID: batchID, View: matchingOrganizationChangesView,
+		Candidates: []StudentCandidate{}, RemovedSubmissionID: removedID,
+	}
+	examID, err := matchingBatchExamID(ctx, tx, tenantID, batchID)
+	if err != nil {
+		return MatchingQueue{}, err
+	}
+	out.ExamID = examID
+	out.Submissions, err = listMatchingSubmissions(ctx, tx, tenantID, batchID, affected)
+	if err != nil {
+		return MatchingQueue{}, err
+	}
+	if len(out.Submissions) != len(affected) {
+		return MatchingQueue{}, ErrConflict
+	}
 	if err = tx.Commit(); err != nil {
 		return MatchingQueue{}, err
 	}
-	return s.GetMatchingQueue(ctx, tenantID, batchID)
+	return out, nil
 }
 
 // 双方必须都是当前批次、同一考试的有效答卷；按 ID 固定锁序，校验失败前不移动任何页。
@@ -200,58 +232,124 @@ ORDER BY s.id FOR UPDATE OF s`, tenantID, batchID, sourceID, targetID)
 	return nil
 }
 
-// 合并只移动当前租户、批次和来源答卷的有效页；先按原页序加锁，后续移动沿用同一顺序。
-func lockMergeSourcePagesTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, submissionID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND status<>'deleted' AND deleted_at IS NULL ORDER BY sequence_no FOR UPDATE`, tenantID, batchID, submissionID)
+type submissionPageMove struct {
+	CapturePageID       string `json:"capture_page_id"`
+	OldSubmissionPageID string `json:"old_page_id"`
+	NewSubmissionPageID string `json:"new_page_id"`
+	TemporaryPageNo     int    `json:"temporary_page_no"`
+}
+
+// 拆分按请求顺序锁页。重复的 UUID 和不属于来源答卷的页都不能满足完整选取。
+func lockSplitSourcePagesTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, submissionID string, pageIDs []string) ([]submissionPageMove, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT p.id::text, p.submission_page_id::text
+FROM unnest($4::uuid[]) WITH ORDINALITY AS requested(id, position)
+JOIN capture_page p ON p.tenant_id=$1 AND p.id=requested.id
+WHERE p.capture_batch_id=$2::uuid AND p.submission_id=$3::uuid AND p.status<>'deleted'
+ORDER BY requested.position FOR UPDATE OF p
+`, tenantID, batchID, submissionID, pageIDs)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
+	moves, err := scanLockedPageMoves(rows)
+	if err != nil {
 		return nil, err
 	}
-	if err = rows.Close(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
+	if len(moves) != len(pageIDs) {
 		return nil, ErrNotFound
 	}
-	return ids, nil
+	seenPages := make(map[string]bool, len(moves))
+	for _, move := range moves {
+		if seenPages[move.CapturePageID] {
+			return nil, ErrNotFound
+		}
+		seenPages[move.CapturePageID] = true
+	}
+	return moves, nil
+}
+
+// 合并只移动当前租户、批次和来源答卷的有效页；先按原页序加锁，后续移动沿用同一顺序。
+func lockMergeSourcePagesTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, submissionID string) ([]submissionPageMove, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT id::text, submission_page_id::text FROM capture_page
+WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND status<>'deleted' AND deleted_at IS NULL
+ORDER BY sequence_no FOR UPDATE
+`, tenantID, batchID, submissionID)
+	if err != nil {
+		return nil, err
+	}
+	return scanLockedPageMoves(rows)
+}
+
+func scanLockedPageMoves(rows *sql.Rows) ([]submissionPageMove, error) {
+	// 批量写入前关闭结果集；事务仍持有所有选中页的锁。
+	defer rows.Close()
+	var moves []submissionPageMove
+	for rows.Next() {
+		var move submissionPageMove
+		if err := rows.Scan(&move.CapturePageID, &move.OldSubmissionPageID); err != nil {
+			return nil, err
+		}
+		moves = append(moves, move)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(moves) == 0 {
+		return nil, ErrNotFound
+	}
+	return moves, nil
 }
 
 // 拆合答卷后重新排页并清空双方身份绑定；旧配准与切片失效，不能沿用原答卷的识别结论。
-func movePagesTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, sourceID, targetID string, pageIDs []string) error {
-	for i, id := range pageIDs {
-		var oldPageID, newPageID string
-		err := tx.QueryRowContext(ctx, `SELECT submission_page_id::text FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND id=$4::uuid AND status<>'deleted' FOR UPDATE`, tenantID, batchID, sourceID, id).Scan(&oldPageID)
-		if err != nil {
-			return mapNotFound(err)
-		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO submission_page(tenant_id,submission_id,file_asset_id,page_no,status,latest_quality_run_id,normalized_file_asset_id,quality_status,quality_override,quality_issues)
-SELECT tenant_id,$3::uuid,file_asset_id,$4,'uploaded',NULL,NULL,'unchecked','{}','[]' FROM submission_page WHERE tenant_id=$1 AND id=$2::uuid RETURNING id::text`, tenantID, oldPageID, targetID, 100000+i).Scan(&newPageID)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE capture_page SET submission_id=$4::uuid,submission_page_id=$5::uuid,assigned_page_no=$6,revision=revision+1,status='needs_review',updated_at=now() WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND id=$7::uuid`, tenantID, batchID, sourceID, targetID, newPageID, 100000+i, id)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE submission_page SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, oldPageID)
-		if err != nil {
-			return err
-		}
-		if err = invalidatePageTx(ctx, tx, tenantID, id); err != nil {
-			return err
-		}
+func movePagesTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, sourceID, targetID string, moves []submissionPageMove) error {
+	pageIDs := make([]string, 0, len(moves))
+	seenOldPages := make(map[string]bool, len(moves))
+	hasRepeatedOldPages := false
+	for i := range moves {
+		moves[i].NewSubmissionPageID = uuid.NewString()
+		moves[i].TemporaryPageNo = 100000 + i
+		pageIDs = append(pageIDs, moves[i].CapturePageID)
+		hasRepeatedOldPages = hasRepeatedOldPages || seenOldPages[moves[i].OldSubmissionPageID]
+		seenOldPages[moves[i].OldSubmissionPageID] = true
+	}
+	batch, err := json.Marshal(moves)
+	if err != nil {
+		return err
+	}
+	// 临时页码让旧页和新页在重排前共存。各阶段使用独立语句，收卷和投影触发器可读取上一阶段写入的事实。
+	inserted, err := tx.ExecContext(ctx, `
+INSERT INTO submission_page(
+  id,tenant_id,submission_id,file_asset_id,page_no,status,latest_quality_run_id,normalized_file_asset_id,quality_status,quality_override,quality_issues
+)
+SELECT m.new_page_id,p.tenant_id,$3::uuid,p.file_asset_id,m.temporary_page_no,'uploaded',NULL,NULL,'unchecked','{}','[]'
+FROM jsonb_to_recordset($2::jsonb) AS m(old_page_id uuid,new_page_id uuid,temporary_page_no int)
+JOIN submission_page p ON p.tenant_id=$1 AND p.id=m.old_page_id
+ORDER BY m.temporary_page_no
+`, tenantID, batch, targetID)
+	if err != nil {
+		return err
+	}
+	if count, err := inserted.RowsAffected(); err != nil {
+		return err
+	} else if count != int64(len(moves)) {
+		return sql.ErrNoRows
+	}
+	_, err = tx.ExecContext(ctx, `
+UPDATE capture_page p
+SET submission_id=$4::uuid,submission_page_id=m.new_page_id,assigned_page_no=m.temporary_page_no,
+    revision=p.revision+1,status='needs_review',updated_at=now()
+FROM jsonb_to_recordset($5::jsonb) AS m(capture_page_id uuid,new_page_id uuid,temporary_page_no int)
+WHERE p.tenant_id=$1 AND p.capture_batch_id=$2::uuid AND p.submission_id=$3::uuid AND p.id=m.capture_page_id
+`, tenantID, batchID, sourceID, targetID, batch)
+	if err != nil {
+		return err
+	}
+	if err := retireMovedSubmissionPagesTx(ctx, tx, tenantID, batch, moves, hasRepeatedOldPages); err != nil {
+		return err
+	}
+	if err := invalidatePagesTx(ctx, tx, tenantID, pageIDs); err != nil {
+		return err
 	}
 	for _, sid := range []string{sourceID, targetID} {
 		_, err := tx.ExecContext(ctx, `WITH historical AS(SELECT id,row_number()OVER(ORDER BY created_at,id) n FROM submission_page WHERE tenant_id=$1 AND submission_id=$2::uuid AND deleted_at IS NOT NULL) UPDATE submission_page sp SET page_no=2000000+h.n,updated_at=now() FROM historical h WHERE sp.id=h.id`, tenantID, sid)
@@ -273,12 +371,36 @@ SELECT tenant_id,$3::uuid,file_asset_id,$4,'uploaded',NULL,NULL,'unchecked','{}'
 	}
 	return nil
 }
+
+func retireMovedSubmissionPagesTx(ctx context.Context, tx *sql.Tx, tenantID string, batch []byte, moves []submissionPageMove, hasRepeatedOldPages bool) error {
+	if hasRepeatedOldPages {
+		// 历史采集页可能共享旧答卷页。逐次软删除保留每条关联原有的收卷版本递增。
+		for _, move := range moves {
+			if _, err := tx.ExecContext(ctx, `UPDATE submission_page SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, move.OldSubmissionPageID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+UPDATE submission_page p
+SET deleted_at=now(),updated_at=now()
+FROM jsonb_to_recordset($2::jsonb) AS m(old_page_id uuid)
+WHERE p.tenant_id=$1 AND p.id=m.old_page_id
+`, tenantID, batch)
+	return err
+}
+
 func invalidatePageTx(ctx context.Context, tx *sql.Tx, tenantID, pageID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE answer_segment SET processing_status='invalidated',status='needs_manual_review',updated_at=now() WHERE tenant_id=$1 AND registration_run_id IN(SELECT id FROM page_registration_run WHERE tenant_id=$1 AND capture_page_id=$2::uuid)`, tenantID, pageID)
+	return invalidatePagesTx(ctx, tx, tenantID, []string{pageID})
+}
+
+func invalidatePagesTx(ctx context.Context, tx *sql.Tx, tenantID string, pageIDs []string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE answer_segment SET processing_status='invalidated',status='needs_manual_review',updated_at=now() WHERE tenant_id=$1 AND registration_run_id IN(SELECT id FROM page_registration_run WHERE tenant_id=$1 AND capture_page_id=ANY($2::uuid[]))`, tenantID, pageIDs)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE page_registration_run SET processing_status='invalidated',updated_at=now() WHERE tenant_id=$1 AND capture_page_id=$2::uuid AND processing_status<>'invalidated'`, tenantID, pageID)
+	_, err = tx.ExecContext(ctx, `UPDATE page_registration_run SET processing_status='invalidated',updated_at=now() WHERE tenant_id=$1 AND capture_page_id=ANY($2::uuid[]) AND processing_status<>'invalidated'`, tenantID, pageIDs)
 	return err
 }
 

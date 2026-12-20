@@ -1,6 +1,7 @@
 import { Button, Input, Pagination, Select, Space } from "antd";
 import { Filter, Plus, RefreshCw } from "lucide-react";
 import type { QuestionBank } from "@edugrade/sdk";
+import featureStyles from "./question-bank.module.css";
 
 export function QuestionBankHeader({ canCreate, loading, banks, bankId, selectBank, bankStatus, kind, bankOffset, total,
   onRefresh, onCreateBank, onCreateItem, onSearchOpen, onSearch, onBankPageChange,
@@ -11,7 +12,7 @@ export function QuestionBankHeader({ canCreate, loading, banks, bankId, selectBa
   onSearch: (query: string) => void; onBankPageChange: (page: number) => void;
 }>) {
   return <>
-			<section className="question-bank-heading">
+			<section className={featureStyles.heading}>
 				<div>
 					<h1>题库</h1>
 					<p>维护题目、答案和评分标准。</p>
@@ -27,7 +28,7 @@ export function QuestionBankHeader({ canCreate, loading, banks, bankId, selectBa
 					)}
 				</Space>
 			</section>
-			<div className="question-bank-toolbar">
+			<div className={featureStyles.toolbar}>
 				<Select
 					aria-label="选择题库"
 					placeholder={loading ? "正在加载题库" : "选择题库"}

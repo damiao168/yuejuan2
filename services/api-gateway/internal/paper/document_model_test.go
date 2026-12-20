@@ -43,6 +43,9 @@ func TestPaperParserLoadsOnlyVerifiedTenantPageImages(t *testing.T) {
 	if len(visual) != 1 || visual[0].MediaType != "image/png" || visual[0].SHA256 != digest || visual[0].DataBase64 == "" {
 		t.Fatalf("unexpected visual page: %#v", visual)
 	}
+	if _, err := service.parseInputForTenantWithProgress(context.Background(), "school-a", "request", "math", documents, pages, nil); err == nil || !strings.Contains(err.Error(), "school vision model required") {
+		t.Fatalf("a visual import without a managed school model must fail before contacting the agent: %v", err)
+	}
 	pages[0].SHA256 = strings.Repeat("0", 64)
 	if _, err = service.loadDocumentVisualPages(context.Background(), "school-a", documents, pages); err == nil {
 		t.Fatal("checksum mismatch must be rejected")

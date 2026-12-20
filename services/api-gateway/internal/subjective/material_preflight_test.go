@@ -2,7 +2,6 @@ package subjective
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -126,46 +125,17 @@ func TestReferenceMaterialPreflightErrorResponsesUseOnlyAllowlistedCodes(t *test
 	}
 }
 
-func TestHTTPReferenceMaterialCapabilityUsesAuthenticatedCurrentInstance(t *testing.T) {
-	for _, scenario := range []string{"approved", "missing_receipts", "wrong_deployment", "trailing_value", "redirect"} {
-		t.Run(scenario, func(t *testing.T) {
-			calls := 0
-			var server *httptest.Server
-			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if r.URL.Path != "/grading/capabilities" || r.Header.Get("Authorization") != "Bearer "+adapterTestToken {
-					t.Errorf("unexpected capability request: %s", r.URL.Path)
-				}
-				if scenario == "redirect" {
-					http.Redirect(w, r, server.URL+"/different-instance", http.StatusTemporaryRedirect)
-					return
-				}
-				deployment := "local-qwen3-4b-q4-k-m"
-				if scenario == "wrong_deployment" {
-					deployment = "other"
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"features": []string{materialInputFeature}, "math_wrapper_hash": strings.Repeat("a", 64), "max_reference_images": 4, "adapter": "local_llama_cpp", "provider": "local", "deployment": deployment, "region": "on_premise"})
-				if scenario == "trailing_value" {
-					_, _ = w.Write([]byte("{}"))
-				}
-			}))
-			defer server.Close()
-			adapter := testHTTPAdapterV2(server.URL).WithMaterialReceipts(&MaterialReceiptStore{})
-			if scenario == "missing_receipts" {
-				adapter.materials = nil
-			}
-			wrapper, err := adapter.ReferenceMaterialCapability(context.Background())
-			if scenario == "approved" {
-				if err != nil || wrapper != strings.Repeat("a", 64) {
-					t.Fatalf("capability=%s %v", wrapper, err)
-				}
-			} else {
-				assertGradingAgentV2ErrorCode(t, err, "reference_material_capability_unavailable")
-			}
-			if scenario == "missing_receipts" && calls != 0 || scenario != "missing_receipts" && calls != 1 {
-				t.Fatalf("unexpected request count: %d", calls)
-			}
-		})
+func TestHTTPReferenceMaterialCapabilityRetiresLocalOnlyDispatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("reference image capability must not call the external adapter")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	adapter := testHTTPAdapterV2(server.URL).WithMaterialReceipts(&MaterialReceiptStore{})
+	wrapper, err := adapter.ReferenceMaterialCapability(context.Background())
+	assertGradingAgentV2ErrorCode(t, err, "reference_material_capability_unavailable")
+	if wrapper != "" {
+		t.Fatalf("unexpected capability: %s", wrapper)
 	}
 }
 

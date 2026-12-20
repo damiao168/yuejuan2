@@ -12,8 +12,14 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 )
 
+// ExamSessionCommandRoute 是 ServeMux 写入传输回执的场次创建模式。
+const ExamSessionCommandRoute = "POST /api/v1/exam-sessions"
+
+// LegacyExamSessionCommandRoute 兼容仅保存路径的场次回执。
+const LegacyExamSessionCommandRoute = "/api/v1/exam-sessions"
+
 func (s *PostgresStore) CreateExamSession(ctx context.Context, scope auth.AccessScope, createdBy string, input CreateSessionInput) (ExamSession, error) {
-	if !scopeAllowsRequestedClasses(scope, input.SchoolID, input.ClassIDs) || !scopeAllowsRequestedGrade(scope, input.GradeID) {
+	if !canCreateSession(scope, input) {
 		return ExamSession{}, ErrScopeForbidden
 	}
 	// 场次、各科考试、名册和题目蓝图同事务创建，任何科目失败都不能留下半场考试。
@@ -27,7 +33,7 @@ func (s *PostgresStore) CreateExamSession(ctx context.Context, scope auth.Access
 		return ExamSession{}, ErrInvalidInput
 	}
 	if input.CommandID != "" {
-		existing, existingErr := loadMatchingExamSessionCommandTx(ctx, tx, scope.TenantID, createdBy, input.CommandID, requestHash)
+		existing, existingErr := loadMatchingExamSessionCommandTx(ctx, tx, scope, createdBy, input.CommandID, requestHash)
 		if existingErr == nil {
 			return existing, tx.Commit()
 		}
@@ -67,12 +73,15 @@ func examSessionAppealEnabled(option *bool) bool {
 }
 
 // 首次查找和唯一冲突后的恢复都要核对原请求正文；提交仍由外层创建事务负责。
-func loadMatchingExamSessionCommandTx(ctx context.Context, tx *sql.Tx, tenantID, createdBy, commandID, requestHash string) (ExamSession, error) {
-	existing, err := loadExamSessionByCommandTx(ctx, tx, tenantID, createdBy, commandID)
+func loadMatchingExamSessionCommandTx(ctx context.Context, tx *sql.Tx, scope auth.AccessScope, createdBy, commandID, requestHash string) (ExamSession, error) {
+	existing, err := loadExamSessionByCommandTx(ctx, tx, scope.TenantID, createdBy, commandID)
 	if err != nil {
 		return ExamSession{}, err
 	}
-	if err := requireExamSessionCommandHash(ctx, tx, tenantID, createdBy, commandID, requestHash); err != nil {
+	if !canRecoverSession(scope, existing) {
+		return ExamSession{}, ErrScopeForbidden
+	}
+	if err := requireExamSessionCommandHash(ctx, tx, scope.TenantID, createdBy, commandID, requestHash); err != nil {
 		return ExamSession{}, err
 	}
 	return existing, nil
@@ -89,18 +98,18 @@ INSERT INTO exam_session (tenant_id, school_id, grade_id, exam_template_id, exam
 SELECT $1, s.id, g.id, NULLIF($4,'')::uuid, NULLIF($5,0), $6, $7, $8, $9, $10, $11, NULLIF($12,''), CASE WHEN $12='' THEN NULL ELSE $13 END, 'completed', CASE WHEN $12='' THEN NULL ELSE now() END
 FROM school s
 JOIN grade g ON g.tenant_id = s.tenant_id AND g.school_id = s.id
-WHERE s.tenant_id = $1 AND s.id::text = $2 AND g.id::text = $3
+WHERE s.tenant_id = $1 AND s.id = $2::uuid AND g.id = $3::uuid
   AND s.deleted_at IS NULL AND g.deleted_at IS NULL AND g.status = 'active'
 ON CONFLICT (tenant_id, created_by, command_id) WHERE command_id IS NOT NULL DO NOTHING
 RETURNING id::text, tenant_id::text, school_id::text, grade_id::text, COALESCE(exam_template_id::text,''), COALESCE(exam_template_version,0), name, exam_type,
           status, grading_mode, appeal_enabled, publish_policy, created_by::text,
           COALESCE(command_id,''), revision, created_at, updated_at
-`, scope.TenantID, input.SchoolID, input.GradeID, input.TemplateID, templateVersion, input.Name, input.ExamType, input.GradingMode, *input.AppealEnabled, input.PublishPolicy, createdBy, input.CommandID, requestHash)
+`, scope.TenantID, uuidEqualityArg(input.SchoolID), uuidEqualityArg(input.GradeID), input.TemplateID, templateVersion, input.Name, input.ExamType, input.GradingMode, *input.AppealEnabled, input.PublishPolicy, createdBy, input.CommandID, requestHash)
 	var session ExamSession
 	if err := row.Scan(&session.ID, &session.TenantID, &session.SchoolID, &session.GradeID, &session.TemplateID, &session.TemplateVersion, &session.Name, &session.ExamType, &session.Status, &session.GradingMode, &session.AppealEnabled, &session.PublishPolicy, &session.CreatedBy, &session.CommandID, &session.Revision, &session.CreatedAt, &session.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if input.CommandID != "" {
-				existing, existingErr := loadMatchingExamSessionCommandTx(ctx, tx, scope.TenantID, createdBy, input.CommandID, requestHash)
+				existing, existingErr := loadMatchingExamSessionCommandTx(ctx, tx, scope, createdBy, input.CommandID, requestHash)
 				return existing, false, existingErr
 			}
 			return ExamSession{}, false, ErrInvalidInput
@@ -116,7 +125,7 @@ func (s *PostgresStore) createExamSessionSubjectTx(ctx context.Context, tx *sql.
 	if len(classIDs) == 0 {
 		classIDs = input.ClassIDs
 	}
-	if !scopeAllowsRequestedClasses(scope, input.SchoolID, classIDs) {
+	if !managementScopeAllowsRequestedClasses(scope, input.SchoolID, classIDs) {
 		return Exam{}, ErrScopeForbidden
 	}
 	if err := requireSessionClasses(ctx, tx, scope.TenantID, input.SchoolID, input.GradeID, classIDs); err != nil {
@@ -145,9 +154,7 @@ RETURNING id::text, tenant_id::text, school_id::text, name, subject, exam_type, 
 		return Exam{}, err
 	}
 	child.ClassIDs = cloneStrings(classIDs)
-	child.SessionID = session.ID
-	child.SessionName = session.Name
-	child.SessionGradeID = session.GradeID
+	session.bindChild(&child)
 	if err := insertExamSessionBlueprintTx(ctx, tx, scope.TenantID, child.ID, subject.Sections); err != nil {
 		return Exam{}, err
 	}
@@ -182,15 +189,20 @@ VALUES ($1, $2, $3, $4, $5, '', '[]', $6, 'draft','preset')
 func loadExamSessionByCommandTx(ctx context.Context, tx *sql.Tx, tenantID, createdBy, commandID string) (ExamSession, error) {
 	row := tx.QueryRowContext(ctx, `SELECT id::text,tenant_id::text,school_id::text,grade_id::text,
 COALESCE(exam_template_id::text,''),COALESCE(exam_template_version,0),name,exam_type,status,
-grading_mode,appeal_enabled,publish_policy,created_by::text,COALESCE(command_id,''),revision,created_at,updated_at
+grading_mode,appeal_enabled,publish_policy,created_by::text,COALESCE(command_id,''),revision,created_at,updated_at,command_status
 FROM exam_session
 WHERE tenant_id=$1 AND created_by=$2::uuid AND command_id=$3`, tenantID, createdBy, commandID)
 	var session ExamSession
-	if err := row.Scan(&session.ID, &session.TenantID, &session.SchoolID, &session.GradeID, &session.TemplateID, &session.TemplateVersion, &session.Name, &session.ExamType, &session.Status, &session.GradingMode, &session.AppealEnabled, &session.PublishPolicy, &session.CreatedBy, &session.CommandID, &session.Revision, &session.CreatedAt, &session.UpdatedAt); err != nil {
+	var commandStatus string
+	if err := row.Scan(&session.ID, &session.TenantID, &session.SchoolID, &session.GradeID, &session.TemplateID, &session.TemplateVersion, &session.Name, &session.ExamType, &session.Status, &session.GradingMode, &session.AppealEnabled, &session.PublishPolicy, &session.CreatedBy, &session.CommandID, &session.Revision, &session.CreatedAt, &session.UpdatedAt, &commandStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ExamSession{}, ErrNotFound
 		}
 		return ExamSession{}, err
+	}
+	// 待复核命令已有业务记录，不能按未创建处理，也不能补发成功回执。
+	if commandStatus != "completed" {
+		return ExamSession{}, ErrCommandConflict
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT e.id::text,e.tenant_id::text,e.school_id::text,e.name,e.subject,e.exam_type,
 e.total_score::float8,e.status,e.grading_mode,e.appeal_enabled,e.publish_policy,e.created_by::text,
@@ -209,6 +221,7 @@ GROUP BY e.id ORDER BY e.created_at,e.id`, tenantID, session.ID)
 		if err = scanExamWithClasses(rows, &child); err != nil {
 			return ExamSession{}, err
 		}
+		session.bindChild(&child)
 		session.Exams = append(session.Exams, child)
 	}
 	return session, rows.Err()
@@ -246,22 +259,29 @@ func (s *PostgresStore) RecoverExamSessionCommand(ctx context.Context, scope aut
 	}
 	defer tx.Rollback()
 	session, err := loadExamSessionByCommandTx(ctx, tx, scope.TenantID, createdBy, commandID)
+	if errors.Is(err, ErrCommandConflict) {
+		return ExamSessionCommandResult{CommandID: commandID, Status: "unknown", ErrorCode: "exam_session_needs_review"}, tx.Commit()
+	}
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			return ExamSessionCommandResult{}, err
 		}
 		result := ExamSessionCommandResult{CommandID: commandID, Status: "not_accepted"}
 		var state string
-		var responseStatus int
+		var matches, responseStatus int
 		var responseBody []byte
-		receiptErr := tx.QueryRowContext(ctx, `SELECT state,COALESCE(response_status,0),COALESCE(response_body,''::bytea)
+		// 同一身份若有两种路由记录，传输状态不能代表确定的业务结果。
+		receiptErr := tx.QueryRowContext(ctx, `SELECT count(*) OVER (),state,COALESCE(response_status,0),COALESCE(response_body,''::bytea)
 FROM idempotency_record
 WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND method='POST'
-  AND route='/api/v1/exam-sessions' AND idempotency_key=$3`, scope.TenantID, createdBy, commandID).Scan(&state, &responseStatus, &responseBody)
+  AND route IN ($4,$5) AND idempotency_key=$3
+LIMIT 1`, scope.TenantID, createdBy, commandID, ExamSessionCommandRoute, LegacyExamSessionCommandRoute).Scan(&matches, &state, &responseStatus, &responseBody)
 		if receiptErr != nil && !errors.Is(receiptErr, sql.ErrNoRows) {
 			return ExamSessionCommandResult{}, receiptErr
 		}
-		if receiptErr == nil {
+		if matches > 1 {
+			result.Status, result.ErrorCode = "unknown", "ambiguous_command_identity"
+		} else if receiptErr == nil {
 			result.HTTPStatus = responseStatus
 			switch {
 			case state == "processing":
@@ -286,7 +306,7 @@ WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND method='POST'
 		}
 		return result, nil
 	}
-	if !scopeAllowsRequestedGrade(scope, session.GradeID) || (!scope.TenantWide && len(scope.SchoolIDs) > 0 && !scope.AllowsSchool(session.SchoolID)) {
+	if !canRecoverSession(scope, session) {
 		return ExamSessionCommandResult{}, ErrScopeForbidden
 	}
 	if err = tx.Commit(); err != nil {
@@ -304,9 +324,9 @@ func requireSessionClasses(ctx context.Context, tx *sql.Tx, tenantID, schoolID, 
 		var exists int
 		err := tx.QueryRowContext(ctx, `
 SELECT 1 FROM school_class
-WHERE tenant_id = $1 AND id::text = $2 AND school_id::text = $3 AND grade_id::text = $4
+WHERE tenant_id = $1 AND id = $2::uuid AND school_id = $3::uuid AND grade_id = $4::uuid
   AND status = 'active' AND deleted_at IS NULL
-`, tenantID, classID, schoolID, gradeID).Scan(&exists)
+`, tenantID, uuidEqualityArg(classID), uuidEqualityArg(schoolID), uuidEqualityArg(gradeID)).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidInput
 		}

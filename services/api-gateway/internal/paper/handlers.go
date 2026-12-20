@@ -12,6 +12,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 const (
@@ -167,6 +168,10 @@ func (h *Handler) SuggestMathRubricDraft(w http.ResponseWriter, r *http.Request)
 	}
 	result, err := h.documentImport.SuggestMathRubricDraft(r.Context(), user.TenantID, r.PathValue("id"), input)
 	if err != nil {
+		if errors.Is(err, ErrRubricDraftModelRequired) {
+			httpx.Error(w, r, http.StatusServiceUnavailable, "rubric_draft_model_required", "请配置试卷解析模型后再生成分值建议")
+			return
+		}
 		if errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 			writeStoreError(w, r, err)
 			return
@@ -289,11 +294,11 @@ func (h *Handler) CompletePaperImportDecode(w http.ResponseWriter, r *http.Reque
 	}
 	user := mustUser(r)
 	var input PaperImportDecodeResult
-	if !decodeJSON(w, r, &input) {
+	if !decodeJSON(w, r, &input) || !requirePaperImportCallbackLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
 	if err := runtime.CompletePaperImportDecode(r.Context(), user.TenantID, r.PathValue("id"), input); err != nil {
-		writeStoreError(w, r, err)
+		writePaperImportCallbackError(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"accepted": true})
@@ -307,21 +312,33 @@ func (h *Handler) CompletePaperImportOCR(w http.ResponseWriter, r *http.Request)
 	}
 	user := mustUser(r)
 	var input PaperImportOCRResult
-	if !decodeJSON(w, r, &input) {
+	if !decodeJSON(w, r, &input) || !requirePaperImportCallbackLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
-	job, parseInput, err := h.documentImport.PrepareOCRParse(r.Context(), user.TenantID, r.PathValue("id"), input.Blocks)
+	ctx, importID := r.Context(), r.PathValue("id")
+	task, scoped := workerruntime.TaskCapabilityFromContext(ctx)
+	if scoped && (task.TaskType != "ocr" || task.QueueName != "ocr") {
+		writeStoreError(w, r, ErrConflict)
+		return
+	}
+	var parseInput PaperImportParseRequest
+	var prepareErr error
+	if !scoped || task.Status != workerruntime.StatusSucceeded {
+		// 缺少文字的来源可能需要读对象存储，放在事务外。准备期间若另一请求已经提交，以锁内回执为准。
+		_, parseInput, prepareErr = h.documentImport.PrepareOCRParse(ctx, user.TenantID, importID, input.Blocks)
+	}
+	receipt, applied, err := runtime.CompletePaperImportOCR(ctx, user.TenantID, importID, input, parseInput)
 	if err != nil {
-		writeStoreError(w, r, err)
+		if prepareErr != nil && errors.Is(err, ErrInvalidInput) {
+			err = prepareErr
+		}
+		writePaperImportCallbackError(w, r, err)
 		return
 	}
-	if err := runtime.CompletePaperImportOCR(r.Context(), user.TenantID, job.ID, input, parseInput); err != nil {
-		writeStoreError(w, r, err)
-		return
+	if applied {
+		h.auditAction(r, "paper.import_ocr_completed", "paper_import_job", importID, "complete scanned document OCR and apply the governed subject recognition route")
 	}
-	formulaQueued := job.Subject == "mathematics"
-	h.auditAction(r, "paper.import_ocr_completed", "paper_import_job", job.ID, "complete scanned document OCR and apply the governed subject recognition route")
-	httpx.JSON(w, http.StatusAccepted, map[string]any{"import": job, "formula_queued": formulaQueued, "parse_queued": !formulaQueued})
+	httpx.JSON(w, http.StatusAccepted, receipt)
 }
 
 func (h *Handler) CompletePaperImportFormula(w http.ResponseWriter, r *http.Request) {
@@ -332,14 +349,17 @@ func (h *Handler) CompletePaperImportFormula(w http.ResponseWriter, r *http.Requ
 	}
 	user := mustUser(r)
 	var input PaperImportFormulaResult
-	if !decodeJSON(w, r, &input) {
+	if !decodeJSON(w, r, &input) || !requirePaperImportCallbackLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
-	if err := runtime.CompletePaperImportFormula(r.Context(), user.TenantID, r.PathValue("id"), input); err != nil {
-		writeStoreError(w, r, err)
+	applied, err := runtime.CompletePaperImportFormula(r.Context(), user.TenantID, r.PathValue("id"), input)
+	if err != nil {
+		writePaperImportCallbackError(w, r, err)
 		return
 	}
-	h.auditAction(r, "paper.import_formula_completed", "paper_import_job", r.PathValue("id"), "complete governed formula ROI recognition and release paper parsing barrier")
+	if applied {
+		h.auditAction(r, "paper.import_formula_completed", "paper_import_job", r.PathValue("id"), "complete governed formula ROI recognition and release paper parsing barrier")
+	}
 	httpx.JSON(w, http.StatusAccepted, map[string]any{"accepted": true, "parse_queued": true})
 }
 
@@ -351,14 +371,37 @@ func (h *Handler) FailPaperImportRuntime(w http.ResponseWriter, r *http.Request)
 	}
 	user := mustUser(r)
 	var input PaperImportRuntimeFailure
-	if !decodeJSON(w, r, &input) {
+	if !decodeJSON(w, r, &input) || !requirePaperImportCallbackLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
 	if err := runtime.FailPaperImportRuntime(r.Context(), user.TenantID, r.PathValue("id"), input); err != nil {
-		writeStoreError(w, r, err)
+		writePaperImportCallbackError(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+// 同一导入可能有多阶段任务。只核对路径时，一份有效的能力头不能授权另一任务的正文。
+func requirePaperImportCallbackLease(w http.ResponseWriter, r *http.Request, taskID, leaseToken string) bool {
+	task, ok := workerruntime.TaskCapabilityFromContext(r.Context())
+	if ok && (task.ID != taskID || task.LeaseToken != leaseToken) {
+		httpx.Error(w, r, http.StatusForbidden, "worker_scope_forbidden", "callback task and lease must match the authorized worker task capability")
+		return false
+	}
+	return true
+}
+
+func writePaperImportCallbackError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, workerruntime.ErrLeaseMismatch), errors.Is(err, workerruntime.ErrLeaseExpired), errors.Is(err, workerruntime.ErrInvalidTransition):
+		httpx.Error(w, r, http.StatusConflict, "paper_import_worker_lease_invalid", "worker lease expired or no longer owns this task")
+	case errors.Is(err, workerruntime.ErrConflict):
+		httpx.Error(w, r, http.StatusConflict, "paper_import_worker_result_conflict", "worker result conflicts with the saved receipt")
+	case errors.Is(err, workerruntime.ErrInvalidInput):
+		writeStoreError(w, r, ErrInvalidInput)
+	default:
+		writeStoreError(w, r, err)
+	}
 }
 
 func NewHandler(store Store, audit auth.Store) *Handler {

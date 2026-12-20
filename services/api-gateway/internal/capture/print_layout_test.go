@@ -46,15 +46,15 @@ func TestPrintLayoutRequiresEveryMissingPageAndFrozenSource(t *testing.T) {
 func TestUnlabelledSourceHeaderRequiresConfirmationBeforePreflight(t *testing.T) {
 	background := samplePrintBackground(t)
 	pages := map[int]printPackagePageLayout{1: {width: 420, height: 594}}
-	if err := validatePrintPackageBackgroundAndGeometry(pages, background); !errors.Is(err, ErrPrintLayoutConfirmationRequired) {
+	if err := validatePrintPackageBackgroundAndGeometry(t.Context(), pages, background, nil); !errors.Is(err, ErrPrintLayoutConfirmationRequired) {
 		t.Fatalf("unlabelled EXAM NOTICE must never be assumed blank: %v", err)
 	}
 	confirmed := &StudentPrintLayout{Pages: []StudentPrintQRPage{{PageNo: 1, X: .03, Y: .70, Width: .24, Height: .27}}}
-	if err := validatePrintPackageBackgroundAndGeometry(pages, background, confirmed); err != nil {
+	if err := validatePrintPackageBackgroundAndGeometry(t.Context(), pages, background, confirmed); err != nil {
 		t.Fatal(err)
 	}
 	confirmed.Pages[0].Width, confirmed.Pages[0].Height = .01, .01
-	if err := validatePrintPackageBackgroundAndGeometry(pages, background, confirmed); !errors.Is(err, ErrInvalidTransition) {
+	if err := validatePrintPackageBackgroundAndGeometry(t.Context(), pages, background, confirmed); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("small confirmed QR accepted: %v", err)
 	}
 }

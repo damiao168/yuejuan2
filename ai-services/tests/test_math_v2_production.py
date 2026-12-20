@@ -3,18 +3,24 @@ import json
 import threading
 import unittest
 from contextlib import contextmanager
+from unittest.mock import patch
+from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from grading_agent.app import GradingAgentApplication
 from grading_agent.app_v2 import math_candidate_messages
 from grading_agent.contract_v2 import validate_request_v2
+from grading_agent.dashscope_native_contract import DASHSCOPE_MULTIMODAL_GENERATION_PATH
 from grading_agent.errors import AgentError
 from grading_agent.server import GradingAgentHTTPServer
 from helpers import ROOT, settings
+from jsonschema import Draft202012Validator
+
+CONTRACT_ROOT = ROOT / "contracts" / "grading-agent" / "v2"
 
 
 def valid_math_v2_request():
-    path = ROOT / "contracts" / "grading-agent" / "v2" / "fixtures" / "valid-request.json"
+    path = CONTRACT_ROOT / "fixtures" / "valid-request.json"
     value = json.loads(path.read_text(encoding="utf-8"))
     value["model_policy"]["model_version"] = "Qwen/Qwen3-4B-GGUF:Q4_K_M"
     value["prompt_version"] = "subjective-governed-cn-subject-routing-v6"
@@ -144,23 +150,38 @@ class ProductionMathV2Tests(unittest.TestCase):
         with self.assertRaises(AgentError):
             validate_request_v2(payload)
 
-    def test_http_v2_route_returns_candidate_mapping(self):
+    def test_declared_http_route_requires_service_token_and_idempotency_key(self):
+        contract = json.loads((CONTRACT_ROOT / "contract.json").read_text(encoding="utf-8"))
+        error_schema = json.loads((CONTRACT_ROOT / contract["error_schema"]).read_text(encoding="utf-8"))
+        route = contract["http_route"]
+        self.assertTrue(contract["http_route_enabled"])
         server = GradingAgentHTTPServer(("127.0.0.1", 0), self.app)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             payload = valid_math_v2_request()
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            request = urlrequest.Request(
-                f"http://127.0.0.1:{server.server_port}/grading/grade-v2",
-                data=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.settings.service_token}",
-                    "Idempotency-Key": payload["request_id"],
-                },
-                method="POST",
-            )
+            url = f"http://127.0.0.1:{server.server_port}{route['path']}"
+            headers = {"Content-Type": "application/json"}
+            trusted = {"Authorization": f"Bearer {self.settings.service_token}"}
+            idempotent = {route["idempotency_header"]: payload["request_id"]}
+            for credentials, status, code in (
+                (idempotent, 401, "unauthorized"),
+                (trusted, 400, "invalid_request"),
+                (trusted | {route["idempotency_header"]: "different-request-id"}, 409, "idempotency_conflict"),
+            ):
+                request = urlrequest.Request(url, data=body, headers=headers | credentials, method=route["method"])
+                with self.subTest(code=code):
+                    with self.assertRaises(urlerror.HTTPError) as caught:
+                        urlrequest.urlopen(request, timeout=2)
+                    with caught.exception as response:
+                        failure = json.load(response)
+                        self.assertEqual(response.code, status)
+                    self.assertEqual(failure["error"]["code"], code)
+                    Draft202012Validator(error_schema).validate(failure)
+            self.assertEqual(self.model.calls, [])
+
+            request = urlrequest.Request(url, data=body, headers=headers | trusted | idempotent, method=route["method"])
             with urlrequest.urlopen(request, timeout=2) as response:
                 result = json.loads(response.read())
                 replayed = response.headers["Idempotent-Replay"]
@@ -171,6 +192,84 @@ class ProductionMathV2Tests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_compatible_adapter_uses_configured_https_and_only_the_selected_crop(self):
+        contract = json.loads((CONTRACT_ROOT / "contract.json").read_text(encoding="utf-8"))
+        provider = contract["provider_policy"]["external_adapters"]["openai_compatible"]
+        payload = valid_math_v2_request()
+        output = {"criterion_candidates": [], "alternative_solution_candidate": False, "risk_flags": []}
+        response = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(output)}}]}
+        # 保留正式的兼容协议封装。拦截传输，在图像引用清理前核对唯一一张裁图。
+        def transport(url, request, headers, _timeout, *, retry_transient):
+            self.assertEqual(url, self.settings.model_base_url + "/chat/completions")
+            self.assertTrue(url.startswith(provider["required_scheme"] + "://"))
+            self.assertEqual(headers["Authorization"], f"Bearer {self.settings.model_api_key}")
+            images = [part["image_url"]["url"] for message in request["messages"]
+                      if isinstance(message["content"], list) for part in message["content"] if "image_url" in part]
+            self.assertEqual(len(images), provider["allowed_media_count"])
+            self.assertEqual(images, ["data:image/png;base64," + payload["media_evidence"]["data_base64"]])
+            return response
+
+        with patch("grading_agent.managed_model.public_json_transport", side_effect=transport) as send:
+            app = GradingAgentApplication(self.settings)
+            result, replay = app.grade_v2(payload, payload["request_id"], body_size=len(json.dumps(payload).encode()))
+        send.assert_called_once()
+        self.assertFalse(replay)
+        self.assertEqual(result["telemetry"]["adapter"], "openai_compatible")
+        self.assertEqual(result["delivery"], "teacher_suggestion")
+        self.assertTrue(result["needs_human_review"])
+        self.assertNotIn("suggested_score", result)
+
+    def test_configured_native_adapter_dispatches_only_the_single_crop(self):
+        contract = json.loads((CONTRACT_ROOT / "contract.json").read_text(encoding="utf-8"))
+        policy = contract["provider_policy"]
+        native_policy = policy["external_adapters"]["dashscope_native"]
+        self.assertEqual(self.settings.adapter_type, policy["default_adapter"])
+        self.assertFalse(policy["external_provider_enabled_by_default"])
+        configured = settings(
+            adapter_type="dashscope_native",
+            provider_key="aliyun",
+            deployment_key="synthetic-dashscope-test",
+            deployment_region="cn",
+            model_base_url=native_policy["base_url"],
+            model_api_key="synthetic-api-key-for-test",
+        )
+        payload = valid_math_v2_request()
+        calls = []
+
+        # 只替换网络传输，保留正式适配器的视觉请求、结构化解码和返回校验。
+        def native_transport(url, request, headers, _timeout, *, retry_transient):
+            calls.append(url)
+            self.assertTrue(retry_transient)
+            self.assertEqual(headers["Authorization"], f"Bearer {configured.model_api_key}")
+            images = [
+                part["image"]
+                for message in request["input"]["messages"]
+                for part in message["content"]
+                if "image" in part
+            ]
+            self.assertEqual(len(images), native_policy["allowed_media_count"])
+            self.assertEqual(images, ["data:image/png;base64," + payload["media_evidence"]["data_base64"]])
+            output = {"criterion_candidates": [], "alternative_solution_candidate": False, "risk_flags": []}
+            return {
+                "request_id": "synthetic-native-response",
+                "output": {"choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": [{"text": json.dumps(output)}]},
+                }]},
+            }
+
+        with patch("grading_agent.managed_model.public_json_transport", side_effect=native_transport):
+            app = GradingAgentApplication(configured)
+            result, replay = app.grade_v2(payload, payload["request_id"], body_size=len(json.dumps(payload).encode("utf-8")))
+
+        self.assertEqual(calls, [configured.model_base_url + DASHSCOPE_MULTIMODAL_GENERATION_PATH])
+        self.assertFalse(replay)
+        self.assertEqual(result["delivery"], "teacher_suggestion")
+        self.assertTrue(result["needs_human_review"])
+        self.assertEqual(result["telemetry"]["adapter"], configured.adapter_type)
+        self.assertEqual(result["telemetry"]["provider"], configured.provider_key)
+        self.assertNotIn("suggested_score", result)
 
 
 if __name__ == "__main__":

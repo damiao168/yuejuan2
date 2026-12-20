@@ -58,6 +58,7 @@ ORDER BY q.id`, tenantID, examID)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	snapshot := scoringRunRuleSnapshot{Version: 1, Questions: map[string]scoringRunQuestionRule{}}
 	for rows.Next() {
 		var item scoringRunQuestionRule

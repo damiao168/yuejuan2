@@ -15,7 +15,7 @@ from grading_agent.execution_diagnostics import (
     usage_facts,
 )
 from grading_agent.model import (
-    LocalLlamaCppAdapter,
+    OpenAICompatibleAdapter,
     describe_model_usage,
     sum_model_usage,
 )
@@ -111,17 +111,13 @@ def test_failed_retry_keeps_cache_diagnostics_separate_from_legacy_usage():
         calls.append(copy.deepcopy(payload))
         return responses.pop(0)
 
-    class Observer:
-        def response(self, usage, status):
-            assert status == "reported"
-            assert usage == {"input_tokens": 7, "cached_input_tokens": 0, "output_tokens": 3, "total_tokens": 10}
-
     configured = settings(cache_usage_diagnostics=True)
-    model = LocalLlamaCppAdapter(configured, transport=transport)
+    model = OpenAICompatibleAdapter(configured, transport=transport)
     app = GradingAgentApplication(configured, model=model, logger=lambda _event: None)
     request = valid_request()
-    with model.material_execution(Observer()), pytest.raises(AgentError) as caught:
+    with pytest.raises(AgentError) as caught:
         app.grade(request, request["request_id"])
+    assert model.last_usage() == {"input_tokens": 7, "cached_input_tokens": 0, "output_tokens": 3, "total_tokens": 10}
     assert caught.value.execution_diagnostics["usage"] == {
         "input_tokens": 14, "cached_input_tokens": 0, "output_tokens": 6, "total_tokens": 20,
         "cache_write_input_tokens": 8, "uncached_input_tokens": 6,

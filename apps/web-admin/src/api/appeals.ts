@@ -1,141 +1,56 @@
+import { EduGradeApi, type LegacyAppealRecord, type LegacyAppealRecommendationRequest, type LegacyAppealReviewRequest, type operations } from "@edugrade/sdk";
 import { apiClient } from "./client";
-import { buildQueryString } from "./query";
+
+const generatedApi = new EduGradeApi(apiClient);
 
 export type AppealStatus = "submitted" | "under_review" | "need_more_info" | "accepted" | "rejected" | "score_adjusted" | "closed";
 
-export interface AppealEvidence {
-  raw_answer?: string;
-  ocr_text?: string;
-  ai_grades?: Record<string, unknown>[];
-  human_grades?: Record<string, unknown>[];
-  rubric?: Record<string, unknown>;
-  final_grade?: Record<string, unknown>;
-}
+export type {
+  LegacyAppealEvidence as AppealEvidence,
+  LegacyAppealRecord as Appeal,
+  LegacyAppealRecommendationRequest as SubmitAppealRecommendationPayload,
+  LegacyAppealReviewRequest as ReviewAppealPayload,
+  LegacyAppealScoreAdjustment as ScoreAdjustment,
+  LegacyAppealStatistics as AppealStatistics,
+} from "@edugrade/sdk";
 
-export interface ScoreAdjustment {
-  id: string;
-  tenant_id: string;
-  appeal_id: string;
-  exam_id: string;
-  submission_id: string;
-  submission_grade_id: string;
-  final_grade_id: string;
-  question_id: string;
-  question_no: string;
-  previous_score: number;
-  adjusted_score: number;
-  delta: number;
-  reason: string;
-  adjusted_by: string;
-  created_at: string;
-}
+export type AppealListFilter = NonNullable<operations["listAppeals"]["args"]["query"]>;
 
-export interface Appeal {
-  id: string;
-  tenant_id: string;
-  exam_id: string;
-  exam_name?: string;
-  subject?: string;
-  submission_id: string;
-  submission_grade_id: string;
-  anonymous_code?: string;
-  student_id: string;
-  // 响应保留服务端扩展值；提交建议时仍使用下方请求类型约束已支持的操作。
-  target_type: string;
-  final_grade_id?: string;
-  question_id?: string;
-  question_no?: string;
-  deduction_point_id?: string;
-  reason: string;
-  attachment?: Record<string, unknown>;
-  status: string;
-  result_reason?: string;
-  assigned_to?: string;
-  teacher_recommendation?: string;
-  teacher_recommendation_reason?: string;
-  teacher_recommended_score?: number;
-  teacher_recommendation_by?: string;
-  teacher_recommendation_at?: string;
-  reviewed_by?: string;
-  reviewed_at?: string;
-  closed_by?: string;
-  closed_at?: string;
-  created_by: string;
-  revision: number;
-  created_at: string;
-  updated_at: string;
-  evidence?: AppealEvidence;
-  adjustments?: ScoreAdjustment[];
-}
-
-export interface AppealListFilter {
-  exam_id?: string;
-  student_id?: string;
-  status?: string;
-  limit?: number;
-  cursor?: string;
-}
-
-export interface ReviewAppealPayload {
-  status: string;
-  reason: string;
-  assigned_to?: string;
-  final_grade_id?: string;
-  adjusted_score?: number;
-  expected_revision: number;
-}
-
-export interface SubmitAppealRecommendationPayload {
-  recommendation: "accept" | "reject" | "adjust_score" | "need_more_info";
-  reason: string;
-  recommended_score?: number;
-  expected_revision: number;
-}
-
-export interface AppealStatistics {
-  total: number;
-  by_status: Record<string, number>;
-  score_adjusted_count: number;
-  average_handle_hours: number;
-}
-
-export async function listAppeals(filter: AppealListFilter = {}) {
-  return apiClient.request<{ appeals: Appeal[]; next_cursor: string; has_more: boolean }>(`/api/v1/appeals${buildQueryString(filter)}`);
+export async function listAppeals(filter: AppealListFilter = {}, signal?: AbortSignal) {
+  const { exam_id, student_id, status, limit, cursor } = filter;
+  const page = await generatedApi.listAppeals({
+    query: { exam_id: exam_id || undefined, student_id: student_id || undefined, status: status || undefined, limit: limit || undefined, cursor: cursor || undefined },
+    signal
+  });
+  // 当前契约将列表项留作扩展对象。页面仍按申诉工作台既有字段读取。
+  return { ...page, appeals: page.appeals as unknown as LegacyAppealRecord[] };
 }
 
 export async function getAppeal(id: string) {
-  return apiClient.request<{ appeal: Appeal }>(`/api/v1/appeals/${encodeURIComponent(id)}`);
+  return generatedApi.getAppeal({ path: { id } });
 }
 
 export async function assignAppeal(id: string, assignedTo: string, expectedRevision: number) {
-  return apiClient.request<{ appeal: Appeal }>(`/api/v1/appeals/${encodeURIComponent(id)}/assign`, {
-    method: "POST",
-    body: JSON.stringify({ assigned_to: assignedTo, expected_revision: expectedRevision })
+  return generatedApi.assignAppeal({ path: { id }, body: { assigned_to: assignedTo, expected_revision: expectedRevision } });
+}
+
+export async function submitAppealRecommendation(id: string, payload: LegacyAppealRecommendationRequest) {
+  // 生产网关要求幂等键，沿用普通写请求每次调用生成一个键的规则。
+  return generatedApi.submitAppealRecommendation({
+    path: { id }, headers: { "Idempotency-Key": crypto.randomUUID() }, body: payload,
   });
 }
 
-export async function submitAppealRecommendation(id: string, payload: SubmitAppealRecommendationPayload) {
-  return apiClient.request<{ appeal: Appeal }>(`/api/v1/appeals/${encodeURIComponent(id)}/recommendation`, {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
-}
-
-export async function reviewAppeal(id: string, payload: ReviewAppealPayload) {
-  return apiClient.request<{ appeal: Appeal; score_adjustment?: ScoreAdjustment }>(`/api/v1/appeals/${encodeURIComponent(id)}/review`, {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+export async function reviewAppeal(id: string, payload: LegacyAppealReviewRequest) {
+  return generatedApi.reviewAppeal({ path: { id }, body: payload });
 }
 
 export async function closeAppeal(id: string, reason: string, expectedRevision: number) {
-  return apiClient.request<{ appeal: Appeal }>(`/api/v1/appeals/${encodeURIComponent(id)}/close`, {
-    method: "POST",
-    body: JSON.stringify({ reason, expected_revision: expectedRevision })
+  return generatedApi.closeAppeal({
+    path: { id }, body: { reason, expected_revision: expectedRevision }
   });
 }
 
 export async function getAppealStatistics(examId?: string) {
-  const query = examId ? `?exam_id=${encodeURIComponent(examId)}` : "";
-  return apiClient.request<{ statistics: AppealStatistics }>(`/api/v1/appeals/statistics${query}`);
+  return generatedApi.getAppealStatistics({ query: { exam_id: examId || undefined } });
 }

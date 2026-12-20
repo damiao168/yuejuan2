@@ -2,11 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/deps"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
+	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/observability"
 	"edugrade-enterprise/services/api-gateway/internal/org"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"encoding/json"
@@ -14,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -263,20 +267,25 @@ func TestSystemInfo(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d", rec.Code)
 	}
-	body := rec.Body.String()
-	for _, capability := range []string{"exam_management", "paper_metadata", "question_config", "rubric_versioning", "paper_config_validation", "file_upload", "object_storage", "private_file_download", "submission_collection", "submission_pages", "submission_quality_gate", "ocr_task_management", "ocr_result_ingestion", "answer_segmentation_metadata", "answer_segment_manual_review", "agent_orchestration_control_plane", "agent_task_management", "agent_task_retry", "agent_human_review_trigger", "answer_segment_answer_capture", "rule_based_objective_grading", "ai_grade_recording", "grading_low_confidence_review_trigger", "subjective_ai_grading_interface", "mock_llm_grading_adapter", "subjective_ai_grade_failure_recording", "model_governance_api", "model_secret_reference_probe", "local_model_baseline_registry", "offline_model_evaluation", "rule_based_evidence_verification", "evidence_agent_job_recording", "evidence_failure_review_trigger", "human_review_task_management", "human_grade_recording", "review_assignment_workflow", "double_mark_policy_config", "double_mark_review_sessions", "arbitration_task_management", "final_grade_recording", "submission_grade_aggregation", "grade_confirmation_workflow", "grade_publish_quality_gate", "published_student_grade_lookup", "grade_csv_export_with_watermark", "student_appeal_submission", "appeal_review_workflow", "score_adjustment_audit_trail", "appeal_statistics", "student_learning_report", "exam_report_overview", "class_learning_report", "question_item_analysis", "grading_quality_report", "report_csv_export"} {
-		if !strings.Contains(body, `"`+capability+`"`) {
-			t.Fatalf("system info must disclose %s capability: %s", capability, body)
+	var body struct {
+		Capabilities   []string `json:"capabilities"`
+		NotImplemented []string `json:"not_implemented"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode system info: %v", err)
+	}
+	for _, capability := range []string{"exam_management", "paper_metadata", "question_config", "rubric_versioning", "paper_config_validation", "file_upload", "object_storage", "private_file_download", "submission_collection", "submission_pages", "submission_quality_gate", "ocr_task_management", "ocr_result_ingestion", "answer_segmentation_metadata", "answer_segment_manual_review", "agent_orchestration_control_plane", "agent_task_management", "agent_task_retry", "agent_human_review_trigger", "answer_segment_answer_capture", "rule_based_objective_grading", "ai_grade_recording", "grading_low_confidence_review_trigger", "subjective_ai_grading_interface", "mock_llm_grading_adapter", "subjective_ai_grade_failure_recording", "model_governance_api", "model_secret_reference_probe", "offline_model_evaluation", "rule_based_evidence_verification", "evidence_agent_job_recording", "evidence_failure_review_trigger", "human_review_task_management", "human_grade_recording", "review_assignment_workflow", "double_mark_policy_config", "double_mark_review_sessions", "arbitration_task_management", "final_grade_recording", "submission_grade_aggregation", "grade_confirmation_workflow", "grade_publish_quality_gate", "published_student_grade_lookup", "grade_csv_export_with_watermark", "student_appeal_submission", "appeal_review_workflow", "score_adjustment_audit_trail", "appeal_statistics", "student_learning_report", "exam_report_overview", "class_learning_report", "question_item_analysis", "grading_quality_report", "report_csv_export"} {
+		if !slices.Contains(body.Capabilities, capability) {
+			t.Fatalf("system info must disclose %s capability: %s", capability, rec.Body)
 		}
 	}
-	if !strings.Contains(body, `"not_implemented"`) || !strings.Contains(body, `"ocr_engine_inference"`) || !strings.Contains(body, `"agent_worker_runtime"`) || !strings.Contains(body, `"real_subjective_model_inference"`) {
-		t.Fatalf("system info must disclose remaining unimplemented capabilities: %s", body)
+	if !slices.Contains(body.NotImplemented, "real_subjective_model_inference") {
+		t.Fatalf("system info must disclose real_subjective_model_inference as unimplemented in mock mode: %s", rec.Body)
 	}
-	implementedIndex := strings.Index(body, `"implemented"`)
-	notImplementedIndex := strings.Index(body, `"not_implemented"`)
-	workerIndex := strings.Index(body, `"agent_worker_runtime"`)
-	if workerIndex < implementedIndex || workerIndex > notImplementedIndex {
-		t.Fatalf("agent_worker_runtime must be disclosed as implemented: %s", body)
+	for _, capability := range []string{"ocr_engine_inference", "agent_worker_runtime"} {
+		if !slices.Contains(body.Capabilities, capability) || slices.Contains(body.NotImplemented, capability) {
+			t.Fatalf("system info must disclose %s only as implemented: %s", capability, rec.Body)
+		}
 	}
 }
 
@@ -314,5 +323,140 @@ func TestReadyUnhealthy(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"status":"not_ready"`) {
 		t.Fatalf("unexpected body: %s", rec.Body.String())
+	}
+}
+
+func TestReadyRequiredProbeHonorsRequestDeadline(t *testing.T) {
+	// 依赖收到取消后还要等底层 I/O 退出。就绪接口必须先拒绝流量，不能等它迟到的成功结果。
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	checker := deps.NewAuthRateLimiterChecker(nil).WithProbe(func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	})
+	cfg := testConfig()
+	cfg.Service.ReadinessTimeout = 20 * time.Second
+	router := NewRouter(cfg, logger.New(io.Discard, "error"), []deps.Checker{checker},
+		testAuthStore(t), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
+	token := serverLogin(t, router)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/ready", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	router.ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+	t.Logf("GET /ready request_deadline=100ms elapsed=%v HTTP=%d body=%s", elapsed, rec.Code, rec.Body)
+	select {
+	case <-started:
+	default:
+		t.Fatal("required probe was never started")
+	}
+	if elapsed >= time.Second || !errors.Is(ctx.Err(), context.DeadlineExceeded) ||
+		rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"status":"not_ready"`) ||
+		!strings.Contains(rec.Body.String(), `{"name":"auth_rate_limiter","status":"error","required":true}`) {
+		t.Fatal("late required probe did not fail readiness at the request deadline")
+	}
+}
+
+func TestReadyRequiredProbePanicIsReported(t *testing.T) {
+	cfg := testConfig()
+	registry := observability.NewRegistry()
+	checker := deps.NewAuthRateLimiterChecker(nil).WithProbe(func(context.Context) error {
+		panic("synthetic-private-input")
+	})
+	router := NewRouterComplete(RouterDependencies{
+		Config: cfg, Logger: logger.New(io.Discard, "error"), Metrics: registry, Checkers: []deps.Checker{checker},
+		Modules: NewApplicationModules(ApplicationDependencies{
+			Config: cfg, ObjectStore: files.NewMemoryObjectStorage(),
+		}, NewMemoryApplicationStores()),
+	})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"status":"not_ready"`) ||
+		strings.Contains(rec.Body.String(), "synthetic-private-input") {
+		t.Fatalf("unexpected readiness after probe panic: HTTP %d body=%s", rec.Code, rec.Body)
+	}
+	metrics := httptest.NewRecorder()
+	registry.ServeHTTP(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metrics.Body.String(), `edugrade_goroutine_panics_total{worker="readiness_probe"} 1`) {
+		t.Fatal("missing readiness probe panic counter")
+	}
+}
+
+func TestReadyReportsOptionalHTTPProbeTimeout(t *testing.T) {
+	// 两个上游各自接受连接但不发响应头。后置的必需依赖应保留已完成的健康结果。
+	requests := make(chan string, 2)
+	stopped := make(chan struct{}, 2)
+	blackHole := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		select {
+		case <-r.Context().Done():
+			stopped <- struct{}{}
+		case <-t.Context().Done():
+		}
+	})
+	qdrant, ai := httptest.NewServer(blackHole), httptest.NewServer(blackHole)
+	t.Cleanup(qdrant.Close)
+	t.Cleanup(ai.Close)
+	cfg := testConfig()
+	cfg.Service.ReadinessTimeout = 20 * time.Second
+	router := NewRouter(cfg, logger.New(io.Discard, "error"), []deps.Checker{
+		deps.NewQdrantChecker(config.QdrantConfig{URL: qdrant.URL}),
+		deps.NewAIServiceChecker(config.AIServiceConfig{Enabled: true, URL: ai.URL}, cfg.Service.Environment),
+		deps.StaticChecker{CheckerName: "postgres"},
+	}, testAuthStore(t), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
+	gateway := httptest.NewServer(router)
+	t.Cleanup(gateway.Close)
+
+	// 从外部客户端发起请求计到完整读取响应体，超时保护与验收上限相同。
+	const limit = 5 * time.Second
+	client := gateway.Client()
+	client.Timeout = limit
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gateway.URL+"/ready", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 旧版 /ready 需要 system:read。提前登录，计时仍包含网关校验当前会话的开销。
+	req.Header.Set("Authorization", "Bearer "+serverLogin(t, router))
+	started := time.Now()
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /ready failed after %v: %v", time.Since(started), err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	elapsed := time.Since(started)
+	t.Logf("GET /ready black_holes=2 elapsed=%v limit=%v HTTP=%d body=%s", elapsed, limit, response.StatusCode, body)
+	if err != nil || elapsed >= limit {
+		t.Fatalf("readiness must return a complete response within %v: elapsed=%v error=%v", limit, elapsed, err)
+	}
+	if response.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"status":"ready"`)) ||
+		!bytes.Contains(body, []byte(`{"name":"qdrant","status":"error","required":false}`)) ||
+		!bytes.Contains(body, []byte(`{"name":"ai_service","status":"error","required":false}`)) ||
+		!bytes.Contains(body, []byte(`{"name":"postgres","status":"ok","required":true}`)) {
+		t.Fatalf("unexpected readiness: HTTP %d body=%s", response.StatusCode, body)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("only %d probes reached an upstream", len(requests))
+	}
+	paths := []string{<-requests, <-requests}
+	slices.Sort(paths)
+	if !slices.Equal(paths, []string{"/healthz", "/ready"}) {
+		t.Fatalf("unexpected upstream probe paths: %v", paths)
+	}
+	for range 2 {
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Fatal("an upstream request outlived the readiness timeout")
+		}
 	}
 }

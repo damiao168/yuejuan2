@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
@@ -199,11 +201,14 @@ func (s *PostgresStore) GetTask(ctx context.Context, tenantID string, id string)
 }
 
 func (s *PostgresStore) StartTask(ctx context.Context, tenantID string, id string) (Task, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Task{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE ocr_task
 SET status = 'processing', started_at = now(), completed_at = NULL,
   error_message = NULL, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND status IN ('queued', 'failed') AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND status IN ('queued', 'failed') AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, status, engine, engine_version,
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
   COALESCE(duration_ms, 0), COALESCE(worker_id, ''), attempt_count,
@@ -244,22 +249,31 @@ func (s *PostgresStore) CompleteTask(ctx context.Context, tenantID string, id st
 
 // 行锁覆盖结果写入和状态更新；重复完成比较完整载荷，避免只按状态返回错误结果。
 func completeSourceTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, id string, input CompleteTaskInput) (Task, error) {
-	if tx == nil || len(input.Results) == 0 || input.DurationMS < 0 {
+	if tx == nil {
 		return Task{}, ErrInvalidInput
 	}
 	task, err := getSourceTaskForUpdate(ctx, tx, tenantID, id)
 	if err != nil {
 		return Task{}, err
 	}
+	return completeLockedSourceTaskInTx(ctx, tx, task, input)
+}
+
+func completeLockedSourceTaskInTx(ctx context.Context, tx *sql.Tx, task Task, input CompleteTaskInput) (Task, error) {
+	if len(input.Results) == 0 || input.DurationMS < 0 {
+		return Task{}, ErrInvalidInput
+	}
+	tenantID, id := task.TenantID, task.ID
 	if task.Status == "completed" {
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(completion_payload_hash,'') FROM ocr_task WHERE tenant_id=$1 AND id::text=$2`, tenantID, id).Scan(&task.CompletionPayloadHash); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(completion_payload_hash,'') FROM ocr_task WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, id).Scan(&task.CompletionPayloadHash); err != nil {
 			return Task{}, err
 		}
-		task.Results, err = resultsFrom(ctx, tx, tenantID, id)
+		rows, err := resultsFrom(ctx, tx, tenantID, id)
 		if err != nil {
 			return Task{}, err
 		}
-		if sameCompletion(task, input) {
+		task.Results = rows
+		if len(rows) == task.ResultCount && sameCompletion(task, input) {
 			return task, nil
 		}
 		return Task{}, ErrResultConflict
@@ -312,7 +326,7 @@ SET status = 'completed',
   attempt_count = attempt_count + 1,
   completed_at = now(),
   updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, status, engine, engine_version,
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
   COALESCE(duration_ms, 0), COALESCE(worker_id, ''), attempt_count,
@@ -328,6 +342,7 @@ RETURNING id::text, tenant_id::text, submission_id::text, status, engine, engine
 		return Task{}, err
 	}
 	out.Results = results
+	out.CompletionPayloadHash = fingerprint
 	return out, nil
 }
 
@@ -361,7 +376,7 @@ func failSourceTaskInTx(ctx context.Context, tx *sql.Tx, tenantID string, id str
 	row := tx.QueryRowContext(ctx, `
 UPDATE ocr_task
 SET status = 'failed', error_message = $3, completed_at = now(), updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND status IN ('queued', 'processing') AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND status IN ('queued', 'processing') AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, status, engine, engine_version,
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
   COALESCE(duration_ms, 0), COALESCE(worker_id, ''), attempt_count,
@@ -376,6 +391,9 @@ RETURNING id::text, tenant_id::text, submission_id::text, status, engine, engine
 }
 
 func (s *PostgresStore) getTask(ctx context.Context, tenantID string, id string) (Task, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Task{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, status, engine, engine_version,
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
@@ -383,7 +401,7 @@ SELECT id::text, tenant_id::text, submission_id::text, status, engine, engine_ve
   min_confidence::float8, result_count, requires_human_review, COALESCE(error_message, ''),
   requested_by::text, started_at, completed_at, created_at
 FROM ocr_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id)
 	var task Task
 	if err := scanTask(row, &task); err != nil {
@@ -393,6 +411,9 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
 }
 
 func getSourceTaskForUpdate(ctx context.Context, tx *sql.Tx, tenantID string, id string) (Task, error) {
+	if !db.IsCanonicalUUID(id) {
+		return Task{}, ErrNotFound
+	}
 	row := tx.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, status, engine, engine_version,
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
@@ -400,7 +421,7 @@ SELECT id::text, tenant_id::text, submission_id::text, status, engine, engine_ve
   min_confidence::float8, result_count, requires_human_review, COALESCE(error_message, ''),
   requested_by::text, started_at, completed_at, created_at
 FROM ocr_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id)
 	var task Task
@@ -425,7 +446,7 @@ SELECT id::text, tenant_id::text, ocr_task_id::text, submission_id::text, submis
   COALESCE(model_version, ''), COALESCE(config_hash, ''), COALESCE(input_hash, ''),
   COALESCE(preprocess_profile, ''), COALESCE(source_image_file_id::text, ''), created_at
 FROM ocr_result
-WHERE tenant_id = $1 AND ocr_task_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND ocr_task_id = $2::uuid AND deleted_at IS NULL
 ORDER BY created_at, id
 `, tenantID, taskID)
 	if err != nil {
@@ -444,11 +465,14 @@ ORDER BY created_at, id
 }
 
 func ensurePageBelongsToSubmission(ctx context.Context, tx *sql.Tx, tenantID string, submissionID string, pageID string) error {
+	if !db.IsCanonicalUUID(pageID) {
+		return ErrInvalidInput
+	}
 	var exists int
 	err := tx.QueryRowContext(ctx, `
 SELECT 1
 FROM submission_page
-WHERE tenant_id = $1 AND submission_id = $2 AND id::text = $3 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND submission_id = $2 AND id = $3::uuid AND deleted_at IS NULL
 `, tenantID, submissionID, pageID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidInput

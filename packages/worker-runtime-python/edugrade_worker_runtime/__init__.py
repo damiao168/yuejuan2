@@ -5,11 +5,21 @@ from .http import (
     ResponseTooLarge,
     ResponseValidationError,
     UnexpectedContentType,
+    copy_file_response,
     read_bounded,
+    read_file_response,
     read_json_response,
     validate_service_url,
 )
-from .lease import LeaseHeartbeat, lease_is_lost, validate_lease_timing
+from .identity import replica_worker_id
+from .json_logging import configure_json_logging
+from .lease import (
+    LeaseHeartbeat,
+    TaskLeaseContext,
+    lease_is_lost,
+    validate_lease_timing,
+)
+from .loop import WorkerLoopRunner
 
 __all__ = [
     "MAX_DOCUMENT_RESPONSE_BYTES",
@@ -18,10 +28,16 @@ __all__ = [
     "LeaseHeartbeat",
     "ResponseTooLarge",
     "ResponseValidationError",
+    "TaskLeaseContext",
     "UnexpectedContentType",
+    "WorkerLoopRunner",
+    "configure_json_logging",
+    "copy_file_response",
     "lease_is_lost",
     "read_bounded",
+    "read_file_response",
     "read_json_response",
+    "replica_worker_id",
     "validate_lease_timing",
     "validate_service_url",
 ]

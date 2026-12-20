@@ -1,36 +1,53 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/appeal"
+	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/score"
 	"edugrade-enterprise/services/api-gateway/internal/scorerelease"
 	"github.com/google/uuid"
 )
 
 func TestLegacyScorePublicationUsesCurrentSnapshotWithPostgresTestDatabase(t *testing.T) {
-	db, router, admin, fixture, answers, _ := repairFixture(t)
+	db, router, admin, fixture, answers, objects := repairFixture(t)
+	v2Application := e2ePostgresRouterWithResourceHash(db, objects, e2ePostgresFileConfig("edugrade-story041-e2e"), true)
 	// 使用接入真实质量看板的路由。发布如果额外借用连接，单连接池会一直等待自身释放。
 	db.SetMaxOpenConns(1)
-	application := router
-	router = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/publish") {
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-			defer cancel()
-			r = r.WithContext(ctx)
+	withPublishDeadline := func(application http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/publish") {
+				ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
+			application.ServeHTTP(w, r)
+		})
+	}
+	router = withPublishDeadline(router)
+	v2Router := withPublishDeadline(v2Application)
+	assertReceiptReplay := func(first, replay *httptest.ResponseRecorder) {
+		t.Helper()
+		if first.Header().Get("Idempotency-Replayed") != "false" || replay.Header().Get("Idempotency-Replayed") != "true" ||
+			!bytes.Equal(first.Body.Bytes(), replay.Body.Bytes()) {
+			t.Fatalf("publish replay changed the original receipt: first headers=%v body=%s, replay headers=%v body=%s", first.Header(), first.Body.String(), replay.Header(), replay.Body.String())
 		}
-		application.ServeHTTP(w, r)
-	})
+	}
 	answer := answers[0]
 	tenant, exam := fixture.TenantID, fixture.ExamID
 	// 已取消的批次不阻断发布，但仍会让质量看板读取批次详情和明细统计。
@@ -138,6 +155,38 @@ VALUES($1::uuid,$2::uuid,$3::uuid,(SELECT id FROM exam_question_snapshot WHERE t
 				t.Fatalf("student question score or visibility mismatch: legacy=%#v current=%#v", oldQuestion, newQuestion)
 			}
 		}
+		// 两次正式发布都校验 XLSX 的嵌入版本和真实审计记录，覆盖 HTTP 到 PostgreSQL 的整条读链路。
+		xlsxPath := path + "/score-releases/export?format=xlsx"
+		workbook := e2eExpectStatus(t, router, http.MethodGet, xlsxPath, admin, "", http.StatusOK)
+		content := workbook.Body.Bytes()
+		digest := fmt.Sprintf("%x", sha256.Sum256(content))
+		if workbook.Header().Get("X-EduGrade-Content-SHA256") != digest ||
+			workbook.Header().Get("Content-Type") != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" {
+			t.Fatalf("invalid formal XLSX headers: %v", workbook.Header())
+		}
+		archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+		if err != nil {
+			t.Fatalf("invalid formal XLSX archive: %v", err)
+		}
+		properties, err := archive.Open("docProps/custom.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata, err := io.ReadAll(properties)
+		if closeErr := properties.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil || !bytes.Contains(metadata, []byte(releaseID)) {
+			t.Fatalf("formal XLSX missing publication %s, metadata=%s err=%v", releaseID, metadata, err)
+		}
+		var workbookAudit int
+		if err := db.QueryRowContext(t.Context(), `SELECT count(*)
+FROM audit_log
+WHERE tenant_id=$1::uuid AND target_id=$2::uuid AND action='score_release.formal_exported'
+AND after_value->>'format'='xlsx' AND after_value->>'sha256'=$3
+AND after_value->'releases' @> jsonb_build_array(jsonb_build_object('release_id',$4::text,'version',$5::int))`, tenant, exam, digest, releaseID, version).Scan(&workbookAudit); err != nil || workbookAudit != 1 {
+			t.Fatalf("formal XLSX did not audit its SHA-256 and published version: count=%d err=%v", workbookAudit, err)
+		}
 		csvResponse := e2eExpectStatus(t, router, http.MethodGet, path+"/score-releases/export?format=csv", admin, "", http.StatusOK)
 		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(csvResponse.Body.String(), "\ufeff"))).ReadAll()
 		if err != nil || len(rows) != 3 {
@@ -183,11 +232,22 @@ VALUES($1::uuid,$2::uuid,$3::uuid,(SELECT id FROM exam_question_snapshot WHERE t
 		t.Fatalf("administrator did not see the corrected result before publishing: %#v", preview)
 	}
 	snapshot := e2eString(t, preview, "publication_snapshot")
-	e2eExpectStatus(t, router, http.MethodPost, correctedPath+"/publish", admin, story056JSON(t, map[string]string{"publication_snapshot": snapshot}), http.StatusOK)
-	replay := e2eExpectStatus(t, router, http.MethodPost, path+"/publish", admin, body, http.StatusOK, key)
-	if !bytes.Equal(first.Body.Bytes(), replay.Body.Bytes()) {
-		t.Fatalf("legacy replay changed the original receipt: first=%s replay=%s", first.Body.String(), replay.Body.String())
+	formalPublish := correctedPath + "/publish"
+	formalBody := story056JSON(t, map[string]string{"publication_snapshot": snapshot})
+	formalKey := map[string]string{"Idempotency-Key": uuid.NewString()}
+	// 省略请求头仍会进入正式发布处理器。由正文校验拒绝无效快照，避免创建额外发布记录。
+	withoutKey := e2eExpectStatus(t, v2Router, http.MethodPost, formalPublish, admin, `{"publication_snapshot":"invalid"}`, http.StatusBadRequest)
+	if withoutKey.Header().Get(httpx.ErrorCodeHeader) != "invalid_score_release_input" || withoutKey.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("formal publish did not reach input validation without a transport key: %s", withoutKey.Body.String())
 	}
+	formalFirst := e2eExpectStatus(t, v2Router, http.MethodPost, formalPublish, admin, formalBody, http.StatusOK, formalKey)
+	assertReceiptReplay(formalFirst, e2eExpectStatus(t, router, http.MethodPost, formalPublish, admin, formalBody, http.StatusOK, formalKey))
+	changedSnapshot := story056JSON(t, map[string]string{"publication_snapshot": strings.Repeat("0", 64)})
+	formalConflict := e2eExpectStatus(t, v2Router, http.MethodPost, formalPublish, admin, changedSnapshot, http.StatusConflict, formalKey)
+	if formalConflict.Header().Get(httpx.ErrorCodeHeader) != "idempotency_key_reused_with_different_request" {
+		t.Fatalf("changed publication snapshot did not conflict with the original receipt: %s", formalConflict.Body.String())
+	}
+	assertReceiptReplay(first, e2eExpectStatus(t, v2Router, http.MethodPost, path+"/publish", admin, body, http.StatusOK, key))
 	receiptResponse := e2eExpectStatus(t, router, http.MethodGet, "/api/v1/score-commands/"+key["Idempotency-Key"], admin, "", http.StatusOK)
 	var receipt commandreceipt.Receipt
 	var recovered score.PublishResult
@@ -197,10 +257,27 @@ VALUES($1::uuid,$2::uuid,$3::uuid,(SELECT id FROM exam_question_snapshot WHERE t
 	if err := json.Unmarshal(receipt.Result, &recovered); err != nil || receipt.Status != "succeeded" || receipt.Operation != "score.publish" || recovered.ScoreRelease == nil || recovered.ScoreRelease.ID != original {
 		t.Fatalf("recovery endpoint did not preserve the original release: %+v %v", receipt, err)
 	}
-	e2eExpectStatus(t, router, http.MethodPost, path+"/publish", admin, `{"reason":"changed legacy request"}`, http.StatusConflict, key)
-	fresh := e2ePostJSON(t, router, http.MethodPost, path+"/publish", admin, body, http.StatusOK)
-	if fresh["score_release"].(map[string]any)["id"] != corrected.ID {
-		t.Fatalf("fresh legacy request did not recognize the current official version: %#v", fresh)
+	e2eExpectStatus(t, v2Router, http.MethodPost, path+"/publish", admin, `{"reason":"changed legacy request"}`, http.StatusConflict, key)
+	newLegacyKey := map[string]string{"Idempotency-Key": uuid.NewString()}
+	fresh := e2eExpectStatus(t, v2Router, http.MethodPost, path+"/publish", admin, body, http.StatusOK, newLegacyKey)
+	var freshResult score.PublishResult
+	if err := json.Unmarshal(fresh.Body.Bytes(), &freshResult); err != nil || freshResult.ScoreRelease == nil || freshResult.ScoreRelease.ID != corrected.ID {
+		t.Fatalf("fresh legacy request did not recognize the current official version: %s, error=%v", fresh.Body.String(), err)
+	}
+	assertReceiptReplay(fresh, e2eExpectStatus(t, router, http.MethodPost, path+"/publish", admin, body, http.StatusOK, newLegacyKey))
+	for _, entry := range []struct {
+		route, key, pattern string
+	}{
+		{"POST /api/v1/exams/{examId}/publish", key["Idempotency-Key"], "^[0-9a-f]{64}$"},
+		{"POST /api/v1/exams/{examId}/publish", newLegacyKey["Idempotency-Key"], "^v2:[0-9a-f]{64}$"},
+		{"POST /api/v1/score-releases/{id}/publish", formalKey["Idempotency-Key"], "^v2:[0-9a-f]{64}$"},
+	} {
+		var matched bool
+		if err := db.QueryRowContext(t.Context(), `SELECT request_hash ~ $5 FROM idempotency_record
+WHERE tenant_id=$1::uuid AND actor_id=$2::uuid AND route=$3 AND idempotency_key=$4 AND state='completed'`,
+			tenant, fixture.AdminID, entry.route, entry.key, entry.pattern).Scan(&matched); err != nil || !matched {
+			t.Fatalf("publish receipt lost its configured fingerprint: route=%s key=%s error=%v", entry.route, entry.key, err)
+		}
 	}
 	current := e2eGetJSON(t, router, path+"/score-releases/current-published", admin, http.StatusOK)["release"].(map[string]any)
 	if current["id"] != corrected.ID || current["version"] != float64(2) {
@@ -219,4 +296,38 @@ VALUES($1::uuid,$2::uuid,$3::uuid,(SELECT id FROM exam_question_snapshot WHERE t
 	if questionAppeal["source_release_id"] != corrected.ID || questionAppeal["source_release_version"] != float64(2) || questionAppeal["source_score"] != float64(1) {
 		t.Fatalf("new question appeal did not freeze the displayed version and score: %#v", questionAppeal)
 	}
+
+	// 使用同一操作者和成功命令键，验证资源和会话变化会先于缓存回放返回。
+	assertPublishDenied := func(want int, code string) {
+		t.Helper()
+		legacy := e2eExpectStatus(t, v2Router, http.MethodPost, path+"/publish", admin, body, want, key)
+		formal := e2eExpectStatus(t, v2Router, http.MethodPost, formalPublish, admin, formalBody, want, formalKey)
+		for _, response := range []*httptest.ResponseRecorder{legacy, formal} {
+			if response.Header().Get("Idempotency-Replayed") != "" || response.Header().Get(httpx.ErrorCodeHeader) != code {
+				t.Fatalf("published result bypassed the current guard %s: %s", code, response.Body.String())
+			}
+		}
+	}
+	if _, err = db.ExecContext(t.Context(), `UPDATE auth_session SET reauthenticated_at=now()-interval '2 hours' WHERE token_hash=$1`, auth.HashToken(admin)); err != nil {
+		t.Fatal(err)
+	}
+	assertPublishDenied(http.StatusPreconditionRequired, "recent_auth_required")
+	if _, err = db.ExecContext(t.Context(), `UPDATE auth_session SET reauthenticated_at=now() WHERE token_hash=$1`, auth.HashToken(admin)); err != nil {
+		t.Fatal(err)
+	}
+	revokedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err = db.ExecContext(t.Context(), `UPDATE role_permission rp SET deleted_at=$3
+WHERE rp.tenant_id=$1::uuid AND rp.deleted_at IS NULL
+  AND rp.role_id IN (SELECT role_id FROM user_role WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND deleted_at IS NULL)
+  AND rp.permission_id IN (SELECT id FROM permission WHERE tenant_id=$1::uuid AND code='score:manage')`, tenant, fixture.AdminID, revokedAt); err != nil {
+		t.Fatal(err)
+	}
+	assertPublishDenied(http.StatusForbidden, "forbidden")
+	if _, err = db.ExecContext(t.Context(), `UPDATE role_permission SET deleted_at=NULL WHERE tenant_id=$1::uuid AND deleted_at=$2`, tenant, revokedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(t.Context(), `UPDATE exam SET archived_at=now(),archived_by=$3::uuid,archive_reason='test publication replay guard' WHERE tenant_id=$1::uuid AND id=$2::uuid`, tenant, exam, fixture.AdminID); err != nil {
+		t.Fatal(err)
+	}
+	assertPublishDenied(http.StatusConflict, "exam_archived")
 }

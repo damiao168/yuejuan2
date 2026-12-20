@@ -7,9 +7,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 func (p *HTTPManagedAPIProber) probeOpenAICompatibleText(ctx context.Context, connection ManagedAPIConnection, result ManagedAPIProbeResult) ManagedAPIProbeResult {
+	if err := modelprovider.GenerationCircuit.CheckOpen(ctx, managedProviderKey(connection.Config)); err != nil {
+		return networkManagedProbeFailure(result, err, "text")
+	}
 	list, access := p.ListModels(ctx, connection)
 	result.CredentialCheck = access.CredentialCheck
 	result.ConnectionDiagnostic = access.ConnectionDiagnostic

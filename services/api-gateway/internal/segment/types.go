@@ -9,7 +9,6 @@ import (
 var (
 	ErrNotFound            = errors.New("answer segment not found")
 	ErrInvalidInput        = errors.New("invalid answer segment input")
-	ErrNotReady            = errors.New("submission is not ready for answer segmentation")
 	ErrEvidenceUnavailable = errors.New("answer segment evidence is unavailable")
 )
 
@@ -50,17 +49,6 @@ type SegmentEvidence struct {
 	ProcessingStatus       string         `json:"processing_status"`
 	RegistrationStatus     string         `json:"registration_status"`
 	Confidence             float64        `json:"confidence"`
-}
-
-type Issue struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-type GenerateResult struct {
-	Valid    bool      `json:"valid"`
-	Issues   []Issue   `json:"issues"`
-	Segments []Segment `json:"segments"`
 }
 
 type CreateSegmentInput struct {

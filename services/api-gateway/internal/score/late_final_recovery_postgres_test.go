@@ -76,7 +76,7 @@ func TestPostgresLateFinalRecoveryUsesPendingLatestFactNotTransactionTimestamp(t
 	if _, err := scores.FinalizeExam(ctx, f.tenant, f.exam, f.actor); err != nil {
 		t.Fatal(err)
 	}
-	// 终评事务先开始，确认事务后提交；now()来自事务开始，不能代表新终评的提交先后。
+	// 终评事务比确认事务更早开始，插入却在确认之后。选择终评时要使用写入序号。
 	late, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestPostgresLateFinalRecoveryUsesPendingLatestFactNotTransactionTimestamp(t
 	}
 	_, err = late.ExecContext(ctx, `INSERT INTO final_grade(tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,score,max_score,source,status,created_by)
 SELECT tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,3,max_score,'double_mark_auto','pending_confirmation',created_by
-FROM final_grade WHERE tenant_id=$1 AND answer_segment_id=$2::uuid ORDER BY created_at DESC,id DESC LIMIT 1`, f.tenant, f.segmentIDs[0])
+FROM final_grade WHERE tenant_id=$1 AND answer_segment_id=$2::uuid ORDER BY grade_sequence DESC,created_at DESC,id DESC LIMIT 1`, f.tenant, f.segmentIDs[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +106,15 @@ FROM final_grade WHERE tenant_id=$1 AND answer_segment_id=$2::uuid ORDER BY crea
 		t.Fatalf("transaction timestamp blocked valid recovery: %+v %v", detail, err)
 	}
 	// 历史 pending 记录如果已被更晚的 confirmed 终评覆盖，不能成为修复无来源总分改动的借口。
-	f.exec(t, `INSERT INTO final_grade(tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,score,max_score,source,status,created_by,created_at)
-SELECT tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,1,max_score,source,'pending_confirmation',created_by,created_at-interval '1 day'
-FROM final_grade WHERE tenant_id=$1 AND answer_segment_id=$2::uuid ORDER BY created_at DESC,id DESC LIMIT 1`, f.tenant, f.segmentIDs[0])
+	for _, revision := range []struct {
+		score  int
+		status string
+	}{{1, "pending_confirmation"}, {3, "confirmed"}} {
+		f.exec(t, `INSERT INTO final_grade(tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,score,max_score,source,status,created_by)
+SELECT tenant_id,exam_id,question_id,question_no,answer_segment_id,submission_id,anonymous_code,$3,max_score,source,$4,created_by
+FROM final_grade WHERE tenant_id=$1 AND answer_segment_id=$2::uuid ORDER BY grade_sequence DESC,created_at DESC,id DESC LIMIT 1`,
+			f.tenant, f.segmentIDs[0], revision.score, revision.status)
+	}
 	f.exec(t, `UPDATE submission_grade SET total_score=7 WHERE tenant_id=$1 AND exam_id=$2::uuid`, f.tenant, f.exam)
 	if _, err := releases.Create(ctx, f.tenant, f.exam, f.actor, scorerelease.CreateInput{Reason: "reject unexplained modification", IdempotencyKey: "old-pending-not-a-recovery-source"}); !errors.Is(err, scorerelease.ErrGateBlocked) {
 		t.Fatalf("historical pending final allowed unexplained total repair: %v", err)

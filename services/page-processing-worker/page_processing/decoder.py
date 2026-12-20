@@ -2,11 +2,23 @@ from __future__ import annotations
 
 import io
 import math
-import warnings
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
+from threading import Lock
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageOps, ImageSequence
+from edugrade_worker_runtime.images import (
+    ImageDimensionsError,
+    ImageHeaderError,
+    open_image_header,
+)
+from PIL import Image, ImageOps
+
+_IMAGE_FRAME_ERRORS = (EOFError, OSError, ValueError, Image.DecompressionBombError)
+# PDFium 不支持多个线程同时调用，即使各自使用不同文档；模板读取也用这把锁。
+PDFIUM_LOCK = Lock()
 
 
 class DecodeError(RuntimeError):
@@ -21,6 +33,22 @@ class DecodedPage:
     height: int
 
 
+@dataclass(frozen=True)
+class DecodedDocument:
+    pages: Iterator[DecodedPage]
+    page_count: int
+    content_type: str
+
+    def consume_page(self, page_index: int) -> DecodedPage | None:
+        # 配准与 OMR 只用一页，但保留整份文档的解码校验。其余页面编码后立即释放。
+        selected = None
+        for page in self.pages:
+            if page.index == page_index:
+                selected = page
+            del page
+        return selected
+
+
 def decode_document(
     data: bytes,
     content_type: str,
@@ -30,40 +58,50 @@ def decode_document(
     max_page_pixels: int = 50_000_000,
     max_total_pixels: int = 1_000_000_000,
 ) -> tuple[list[DecodedPage], str]:
-    if not data:
+    with open_decoded_document(
+        data, content_type, render_dpi=render_dpi, max_pages=max_pages,
+        max_page_pixels=max_page_pixels, max_total_pixels=max_total_pixels,
+    ) as document:
+        return list(document.pages), document.content_type
+
+
+@contextmanager
+def open_decoded_document(
+    data: bytes | Path,
+    content_type: str,
+    *,
+    render_dpi: int = 300,
+    max_pages: int = 500,
+    max_page_pixels: int = 50_000_000,
+    max_total_pixels: int = 1_000_000_000,
+) -> Iterator[DecodedDocument]:
+    # Worker 只读文件前缀来判型。PDFium 和 Pillow 直接打开路径，原件无需整体读入内存。
+    if isinstance(data, Path):
+        with data.open("rb") as source:
+            prefix = source.read(5)
+    else:
+        prefix = data[:5]
+    if not prefix:
         raise DecodeError("empty_document")
     _validate_limits(render_dpi, max_pages, max_page_pixels, max_total_pixels)
-    if data.startswith(b"%PDF-"):
-        images = _decode_pdf(data, render_dpi, max_pages, max_page_pixels, max_total_pixels)
-        detected = "application/pdf"
-    else:
-        images, detected = _decode_image(data, content_type, max_pages, max_page_pixels, max_total_pixels)
-    pages: list[DecodedPage] = []
-    total_pixels = 0
-    try:
-        for index, source_image in enumerate(images, start=1):
-            image = ImageOps.exif_transpose(source_image).convert("RGB")
-            try:
-                pixels = image.width * image.height
-                total_pixels += pixels
-                if pixels <= 0 or pixels > max_page_pixels:
-                    raise DecodeError("page_pixel_limit_exceeded")
-                if total_pixels > max_total_pixels:
-                    raise DecodeError("document_pixel_limit_exceeded")
-                output = io.BytesIO()
-                image.save(output, format="PNG", optimize=False)
-                pages.append(DecodedPage(index=index, png=output.getvalue(), width=image.width, height=image.height))
-            finally:
-                image.close()
-                source_image.close()
-    finally:
-        # 重复关闭 Pillow 图像不会造成问题，并能避免
-        # 因限制或编码失败而未处理的页面继续保留缓冲区。
-        for source_image in images:
-            source_image.close()
-    if not pages:
-        raise DecodeError("document_has_no_pages")
-    return pages, detected
+    if prefix.startswith(b"%PDF-"):
+        with _open_pdf(data, render_dpi, max_pages, max_page_pixels, max_total_pixels) as document:
+            yield document
+        return
+    with _open_image(data, prefix, content_type, max_pages, max_page_pixels, max_total_pixels) as document:
+        yield document
+
+
+def _encode_page(source: Image.Image, index: int, total_pixels: int, max_page_pixels: int, max_total_pixels: int) -> DecodedPage:
+    with closing(ImageOps.exif_transpose(source)) as oriented:
+        pixels = oriented.width * oriented.height
+        if pixels <= 0 or pixels > max_page_pixels:
+            raise DecodeError("page_pixel_limit_exceeded")
+        if total_pixels + pixels > max_total_pixels:
+            raise DecodeError("document_pixel_limit_exceeded")
+        with closing(oriented.convert("RGB")) as image, io.BytesIO() as output:
+            image.save(output, format="PNG", optimize=False)
+            return DecodedPage(index=index, png=output.getvalue(), width=image.width, height=image.height)
 
 
 def _validate_limits(render_dpi: int, max_pages: int, max_page_pixels: int, max_total_pixels: int) -> None:
@@ -77,109 +115,137 @@ def _validate_limits(render_dpi: int, max_pages: int, max_page_pixels: int, max_
         raise DecodeError("document_pixel_limit_invalid")
 
 
-def _decode_pdf(
-    data: bytes,
+@contextmanager
+def _open_pdf(
+    data: bytes | Path,
     render_dpi: int,
     max_pages: int,
     max_page_pixels: int,
     max_total_pixels: int,
-) -> list[Image.Image]:
+) -> Iterator[DecodedDocument]:
     try:
-        document = pdfium.PdfDocument(data)
+        with PDFIUM_LOCK:
+            document = pdfium.PdfDocument(data)
     except Exception as exc:
         raise DecodeError("invalid_pdf") from exc
     try:
-        if len(document) == 0 or len(document) > max_pages:
-            raise DecodeError("pdf_page_limit_exceeded")
         scale = render_dpi / 72.0
-        images: list[Image.Image] = []
-        estimated_total_pixels = 0
         try:
-            for page_index in range(len(document)):
-                page = document[page_index]
-                try:
-                    width_points, height_points = page.get_size()
-                    width = math.ceil(width_points * scale)
-                    height = math.ceil(height_points * scale)
-                    pixels = width * height
-                    if pixels <= 0 or pixels > max_page_pixels:
-                        raise DecodeError("page_pixel_limit_exceeded")
-                    estimated_total_pixels += pixels
-                    if estimated_total_pixels > max_total_pixels:
-                        raise DecodeError("document_pixel_limit_exceeded")
-                    # PDF 尺寸单位为 1/72 英寸；先按目标 DPI 估算像素，再分配渲染位图。
-                    bitmap = page.render(scale=scale, rotation=0, rev_byteorder=True)
-                    try:
-                        images.append(bitmap.to_pil().copy())
-                    finally:
-                        bitmap.close()
-                finally:
-                    page.close()
-            return images
+            with PDFIUM_LOCK:
+                count = len(document)
+                if count == 0 or count > max_pages:
+                    raise DecodeError("pdf_page_limit_exceeded")
+                _preflight_pdf(document, count, scale, max_page_pixels, max_total_pixels)
         except DecodeError:
-            for image in images:
-                image.close()
             raise
         except Exception as exc:
-            for image in images:
-                image.close()
             raise DecodeError("invalid_pdf") from exc
+        with closing(_render_pdf_pages(document, count, scale, max_page_pixels, max_total_pixels)) as pages:
+            yield DecodedDocument(pages, count, "application/pdf")
     finally:
-        document.close()
+        with PDFIUM_LOCK:
+            document.close()
 
 
-def _decode_image(
-    data: bytes,
+def _preflight_pdf(document: pdfium.PdfDocument, count: int, scale: float, max_page_pixels: int, max_total_pixels: int) -> None:
+    # 上传前先检查整份 PDF。尺寸单位是 1/72 英寸，这一轮只读取页面尺寸，不分配渲染位图。
+    total_pixels = 0
+    for index in range(count):
+        page = document[index]
+        try:
+            width_points, height_points = page.get_size()
+        finally:
+            page.close()
+        pixels = math.ceil(width_points * scale) * math.ceil(height_points * scale)
+        if pixels <= 0 or pixels > max_page_pixels:
+            raise DecodeError("page_pixel_limit_exceeded")
+        total_pixels += pixels
+        if total_pixels > max_total_pixels:
+            raise DecodeError("document_pixel_limit_exceeded")
+
+
+def _render_pdf_pages(
+    document: pdfium.PdfDocument, count: int, scale: float, max_page_pixels: int, max_total_pixels: int,
+) -> Iterator[DecodedPage]:
+    total_pixels = 0
+    for index in range(count):
+        try:
+            # Pillow 图像可能共享 PDFium 位图；释放每页资源后再解锁，随后可并行上传。
+            with (
+                PDFIUM_LOCK,
+                closing(document[index]) as page,
+                closing(page.render(scale=scale, rotation=0, rev_byteorder=True)) as bitmap,
+                closing(bitmap.to_pil()) as image,
+            ):
+                decoded = _encode_page(image, index + 1, total_pixels, max_page_pixels, max_total_pixels)
+        except DecodeError:
+            raise
+        except Exception as exc:
+            raise DecodeError("invalid_pdf") from exc
+        total_pixels += decoded.width * decoded.height
+        yield decoded
+        del decoded
+
+
+@contextmanager
+def _open_image(
+    data: bytes | Path,
+    prefix: bytes,
     content_type: str,
     max_pages: int,
     max_page_pixels: int,
     max_total_pixels: int,
-) -> tuple[list[Image.Image], str]:
-    tiff_expected = content_type in {"image/tiff", "image/tif"} or data.startswith((b"II*\x00", b"MM\x00*"))
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", UserWarning)
-            source = Image.open(io.BytesIO(data))
-    except (OSError, Image.DecompressionBombError, UserWarning) as exc:
-        raise DecodeError("invalid_tiff" if tiff_expected else "unsupported_or_invalid_image") from exc
-    try:
-        frame_count = getattr(source, "n_frames", 1)
-        if frame_count <= 0 or frame_count > max_pages:
-            raise DecodeError("image_frame_limit_exceeded")
+) -> Iterator[DecodedDocument]:
+    tiff_expected = content_type in {"image/tiff", "image/tif"} or prefix.startswith((b"II*\x00", b"MM\x00*"))
+    with ExitStack() as resources:
+        try:
+            source = resources.enter_context(open_image_header(data, max_pixels=max_page_pixels, strict_metadata=True))
+        except ImageDimensionsError as exc:
+            raise DecodeError("page_pixel_limit_exceeded") from exc
+        except (OSError, ImageHeaderError, UserWarning) as exc:
+            raise DecodeError("invalid_tiff" if tiff_expected else "unsupported_or_invalid_image") from exc
         is_tiff = (source.format or "").upper() == "TIFF"
-        images = _copy_image_frames(source, max_page_pixels, max_total_pixels, is_tiff, tiff_expected)
+        error_code = "invalid_tiff" if is_tiff or tiff_expected else "unsupported_or_invalid_image"
+        try:
+            frame_count = getattr(source, "n_frames", 1)
+            if frame_count <= 0 or frame_count > max_pages:
+                raise DecodeError("image_frame_limit_exceeded")
+            _preflight_image(source, frame_count, max_page_pixels, max_total_pixels)
+        except _IMAGE_FRAME_ERRORS as exc:
+            raise DecodeError(error_code) from exc
         detected = "image/tiff" if is_tiff else Image.MIME.get(source.format or "", "image/unknown")
-        return images, detected
-    finally:
-        # 成功返回的是副本，源图像在此关闭；副本由 decode_document 编码后关闭。
-        source.close()
+        with closing(_encode_image_pages(source, frame_count, max_page_pixels, max_total_pixels, error_code)) as pages:
+            yield DecodedDocument(pages, frame_count, detected)
 
 
-def _copy_image_frames(
-    source: Image.Image,
-    max_page_pixels: int,
-    max_total_pixels: int,
-    is_tiff: bool,
-    tiff_expected: bool,
-) -> list[Image.Image]:
-    images: list[Image.Image] = []
+def _preflight_image(source: Image.Image, frame_count: int, max_page_pixels: int, max_total_pixels: int) -> None:
     total_pixels = 0
-    try:
-        for frame in ImageSequence.Iterator(source):
-            pixels = frame.width * frame.height
-            total_pixels += pixels
-            # 先限制每帧和累计像素再复制；以下两个已知异常分支会关闭此前已复制的帧。
-            if pixels <= 0 or pixels > max_page_pixels:
-                raise DecodeError("page_pixel_limit_exceeded")
-            if total_pixels > max_total_pixels:
-                raise DecodeError("document_pixel_limit_exceeded")
-            images.append(frame.copy())
-    except DecodeError:
-        for image in images:
-            image.close()
-        raise
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        for image in images:
-            image.close()
-        raise DecodeError("invalid_tiff" if is_tiff or tiff_expected else "unsupported_or_invalid_image") from exc
-    return images
+    for index in range(frame_count):
+        source.seek(index)
+        pixels = source.width * source.height
+        if pixels <= 0 or pixels > max_page_pixels:
+            raise DecodeError("page_pixel_limit_exceeded")
+        total_pixels += pixels
+        if total_pixels > max_total_pixels:
+            raise DecodeError("document_pixel_limit_exceeded")
+    # 末帧损坏也要在上传前报错。用同一个 Pillow 对象逐帧验证，避免累计保留位图。
+    for index in range(frame_count):
+        source.seek(index)
+        source.load()
+
+
+def _encode_image_pages(
+    source: Image.Image, frame_count: int, max_page_pixels: int, max_total_pixels: int, error_code: str,
+) -> Iterator[DecodedPage]:
+    total_pixels = 0
+    for index in range(frame_count):
+        try:
+            source.seek(index)
+            source.load()
+        except _IMAGE_FRAME_ERRORS as exc:
+            raise DecodeError(error_code) from exc
+        # Pillow 将下一帧读入同一个对象。编码时只持有当前帧，上传后再定位下一帧。
+        page = _encode_page(source, index + 1, total_pixels, max_page_pixels, max_total_pixels)
+        total_pixels += page.width * page.height
+        yield page
+        del page

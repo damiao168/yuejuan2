@@ -1,66 +1,12 @@
 import math
 
-from .errors import AgentError
+from .errors import AgentError, InvalidServiceResponse
+from .grading_schemas import bundled_schemas
+from .grading_taxonomy_generated import MODEL_RISK_FLAG_MAP
 from .guardrails import normalize_evidence_text
 
 SCHEMA_VERSION = "grading-agent-v1"
 OCR_REVIEW_THRESHOLD = 0.85
-SUBJECTS = {
-    "chinese",
-    "mathematics",
-    "english",
-    "physics",
-    "chemistry",
-    "biology",
-    "history",
-    "ethics_politics",
-    "geography",
-}
-GRADE_LEVELS = {"junior", "senior"}
-QUESTION_TYPES = {"short_answer", "calculation", "essay", "discussion"}
-CANONICAL_RISK_FLAGS = {
-    "ocr_low_confidence",
-    "ocr_text_empty_review_required",
-    "ambiguous_answer",
-    "insufficient_evidence",
-    "possible_off_topic",
-    "score_needs_review",
-    "schema_repaired",
-    "prompt_injection_suspected",
-    "human_review_required",
-}
-MODEL_RISK_FLAGS = {
-    "OCR_LOW_CONFIDENCE": "ocr_low_confidence",
-    "OCR_TEXT_EMPTY_REVIEW_REQUIRED": "ocr_text_empty_review_required",
-    "AMBIGUOUS_ANSWER": "ambiguous_answer",
-    "INSUFFICIENT_EVIDENCE": "insufficient_evidence",
-    "POSSIBLE_OFF_TOPIC": "possible_off_topic",
-    "SCORE_NEEDS_REVIEW": "score_needs_review",
-    "SCHEMA_REPAIRED": "schema_repaired",
-    "PROMPT_INJECTION_SUSPECTED": "prompt_injection_suspected",
-    "HUMAN_REVIEW_REQUIRED": "human_review_required",
-}
-
-_REQUEST_FIELDS = {
-    "schema_version",
-    "request_id",
-    "subject",
-    "grade_level",
-    "agent_role",
-    "question_id",
-    "answer_segment_id",
-    "question_type",
-    "question_text",
-    "max_score",
-    "answer_text",
-    "ocr_confidence",
-    "rubric_version",
-    "prompt_version",
-    "rubric",
-    "model_policy",
-    "prompt_guard",
-    "output_constraint",
-}
 _FORBIDDEN_REQUEST_FIELDS = {
     "tenant_id",
     "student_id",
@@ -76,188 +22,77 @@ def _fail(message, request_id="", code="invalid_request", status=400):
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-
-def _string(value, field, request_id, minimum=1, maximum=128):
-    if not isinstance(value, str) or len(value.strip()) < minimum or len(value) > maximum:
-        _fail(f"{field} must be a string between {minimum} and {maximum} characters", request_id)
-
-
-def _number(value, field, request_id, minimum=0, maximum=1, exclusive_minimum=False):
-    if not _is_number(value):
-        operator = ">" if exclusive_minimum else ">="
-        _fail(f"{field} must be {operator} {minimum} and <= {maximum}", request_id)
-    invalid_minimum = value <= minimum if exclusive_minimum else value < minimum
-    if invalid_minimum or value > maximum:
-        operator = ">" if exclusive_minimum else ">="
-        _fail(f"{field} must be {operator} {minimum} and <= {maximum}", request_id)
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _exact_fields(value, expected, field, request_id):
     if not isinstance(value, dict):
         _fail(f"{field} must be an object", request_id)
-    actual = set(value)
-    if actual != expected:
-        missing = sorted(expected - actual)
-        unknown = sorted(actual - expected)
-        _fail(f"{field} fields are invalid; missing={missing}, unknown={unknown}", request_id)
+    if set(value) != expected:
+        _fail(f"{field} fields are invalid", request_id)
 
 
-def validate_request(payload):
+def validate_request(payload, *, schemas=None):
     if not isinstance(payload, dict):
         _fail("request body must be an object")
-    request_id = payload.get("request_id") if isinstance(payload.get("request_id"), str) else ""
-    leaked = sorted(set(payload) & _FORBIDDEN_REQUEST_FIELDS)
-    if leaked:
-        _fail(f"request contains forbidden identity or final-grade fields: {leaked}", request_id)
-    _exact_fields(payload, _REQUEST_FIELDS, "request", request_id)
-
-    if payload["schema_version"] != SCHEMA_VERSION:
-        _fail("schema_version is unsupported", request_id)
-    _string(payload["request_id"], "request_id", request_id, 8, 128)
-    if payload["subject"] not in SUBJECTS:
-        _fail("subject is unsupported", request_id)
-    if payload["grade_level"] not in GRADE_LEVELS:
-        _fail("grade_level is outside the approved profile", request_id)
-    if payload["agent_role"] not in {"single", "primary", "arbiter"}:
-        _fail("agent_role is outside the approved profile", request_id)
-    if payload["question_type"] not in QUESTION_TYPES:
-        _fail("question_type is unsupported", request_id)
-    _string(payload["question_id"], "question_id", request_id)
-    _string(payload["answer_segment_id"], "answer_segment_id", request_id)
-    _string(payload["question_text"], "question_text", request_id, 1, 12000)
-    _string(payload["answer_text"], "answer_text", request_id, 1, 20000)
-    _number(payload["max_score"], "max_score", request_id, 0, 1000, exclusive_minimum=True)
-    _number(payload["ocr_confidence"], "ocr_confidence", request_id, 0, 1)
-    _string(payload["rubric_version"], "rubric_version", request_id)
-    _string(payload["prompt_version"], "prompt_version", request_id)
-
-    _validate_model_policy(payload["model_policy"], request_id)
-    _validate_prompt_guard(payload["prompt_guard"], request_id)
-    _validate_output_constraint(payload["output_constraint"], request_id)
-    _validate_rubric(payload["rubric"], payload, request_id)
+    request_id = _request_id(payload)
+    if _FORBIDDEN_REQUEST_FIELDS.intersection(payload):
+        _fail("request contains forbidden identity or final-grade fields", request_id)
+    validator = (schemas if schemas is not None else bundled_schemas())["v1/request"]
+    if not validator.is_valid(payload):
+        constraint = payload.get("output_constraint")
+        if isinstance(constraint, dict) and constraint.get("allow_model_final_score") is True:
+            _fail("output_constraint must deny model final-score authority", request_id)
+        _fail("request fields are invalid", request_id)
+    validate_rubric_binding(payload, request_id)
     return payload
 
 
-def _validate_model_policy(policy, request_id):
-    expected = {"mode", "model_version", "min_confidence"}
-    _exact_fields(policy, expected, "model_policy", request_id)
-    if policy["mode"] != "shadow":
-        _fail("model_policy.mode must be shadow", request_id)
-    _string(policy["model_version"], "model_policy.model_version", request_id, 1, 256)
-    _number(policy["min_confidence"], "model_policy.min_confidence", request_id, 0, 1)
+def _request_id(payload):
+    value = payload.get("request_id")
+    return value if isinstance(value, str) and 8 <= len(value) <= 128 else ""
 
 
-def _validate_prompt_guard(guard, request_id):
-    expected = {"student_answer_is_untrusted", "suspected_injection", "signals"}
-    _exact_fields(guard, expected, "prompt_guard", request_id)
-    if guard["student_answer_is_untrusted"] is not True:
-        _fail("prompt_guard must mark the answer as untrusted", request_id)
-    if not isinstance(guard["suspected_injection"], bool):
-        _fail("prompt_guard.suspected_injection must be boolean", request_id)
-    if not isinstance(guard["signals"], list) or len(guard["signals"]) > 32:
-        _fail("prompt_guard.signals must be a bounded array", request_id)
-    for index, signal in enumerate(guard["signals"]):
-        _string(signal, f"prompt_guard.signals[{index}]", request_id)
-
-
-def _validate_output_constraint(constraint, request_id):
-    expected = {
-        "criteria_evidence_only",
-        "allow_model_final_score",
-        "final_score_authority",
-    }
-    _exact_fields(constraint, expected, "output_constraint", request_id)
-    if constraint["criteria_evidence_only"] is not True:
-        _fail("output_constraint must require criteria and evidence", request_id)
-    if constraint["allow_model_final_score"] is not False:
-        _fail("output_constraint must deny model final-score authority", request_id)
-    if constraint["final_score_authority"] not in {
-        "server_rubric_or_human_confirmation",
-        "server_rubric_and_deterministic_rule",
-        "human_review",
-    }:
-        _fail("output_constraint final score authority is unsupported", request_id)
-
-
-def _validate_rubric(rubric, request, request_id):
-    expected = {
-        "rubric_id",
-        "rubric_version",
-        "question_type",
-        "max_score",
-        "allow_partial_total",
-        "points",
-        "deductions",
-        "equivalent_answers",
-        "examples",
-        "scoring_notes",
-    }
-    _exact_fields(rubric, expected, "rubric", request_id)
-    _string(rubric["rubric_id"], "rubric.rubric_id", request_id)
-    _string(rubric["rubric_version"], "rubric.rubric_version", request_id)
+def validate_rubric_binding(request, request_id):
+    # 先由各版本契约校验字段，再检查去空白、冻结版本和跨字段约束。两版共用这些业务规则。
+    if len(request_id.strip()) < 8:
+        _fail("request_id is too short", request_id)
+    rubric = request["rubric"]
+    if (any(not request[key].strip() for key in ("question_id", "answer_segment_id", "question_text",
+                                                 "answer_text", "rubric_version", "prompt_version"))
+            or not rubric["rubric_id"].strip() or not request["model_policy"]["model_version"].strip()
+            or any(not signal.strip() for signal in request["prompt_guard"]["signals"])):
+        _fail("request contains a blank field", request_id)
     if rubric["rubric_version"] != request["rubric_version"]:
         _fail("rubric version does not match request", request_id)
     if rubric["question_type"] != request["question_type"]:
         _fail("rubric question type does not match request", request_id)
-    _number(rubric["max_score"], "rubric.max_score", request_id, 0, 1000, exclusive_minimum=True)
     if not math.isclose(rubric["max_score"], request["max_score"], abs_tol=1e-6):
         _fail("rubric max score does not match request", request_id)
-    if not isinstance(rubric["allow_partial_total"], bool):
-        _fail("rubric.allow_partial_total must be boolean", request_id)
-    if not isinstance(rubric["points"], list) or not 1 <= len(rubric["points"]) <= 100:
-        _fail("rubric.points must contain between 1 and 100 points", request_id)
 
-    total = _validate_rubric_points(rubric["points"], request_id)
-    if not rubric["allow_partial_total"] and not math.isclose(total, rubric["max_score"], abs_tol=1e-6):
-        _fail("rubric point total must equal max_score", request_id)
-    for field in ("deductions", "equivalent_answers", "examples", "scoring_notes"):
-        if not isinstance(rubric[field], list) or len(rubric[field]) > 100:
-            _fail(f"rubric.{field} must be a bounded array", request_id)
-
-
-def _validate_rubric_points(points, request_id):
     point_ids = set()
     aliases = set()
     total = 0.0
-    for index, point in enumerate(points):
-        _validate_rubric_point(point, index, point_ids, aliases, request_id)
+    for point in rubric["points"]:
+        if not point["id"].strip() or not point["description"].strip():
+            _fail("rubric point is blank", request_id)
+        if point["id"] in point_ids:
+            _fail("rubric point ids must be unique", request_id)
+        point_ids.add(point["id"])
         total += point["score"]
-    return total
+        # 别名按证据匹配的同一套规则归一化，不能由不同采分点共享。
+        for alias in point["aliases"]:
+            normalized = normalize_evidence_text(alias)
+            if not normalized or normalized in aliases:
+                _fail("rubric aliases must not be shared", request_id)
+            aliases.add(normalized)
+        if point["match_policy"] == "strict_alias" and not point["aliases"]:
+            _fail("strict_alias points must define aliases", request_id)
+    if not rubric["allow_partial_total"] and not math.isclose(total, rubric["max_score"], abs_tol=1e-6):
+        _fail("rubric point total must equal max_score", request_id)
 
 
-def _validate_rubric_point(point, index, point_ids, aliases, request_id):
-    point_fields = {"id", "description", "score", "required", "aliases", "evidence_required", "match_policy"}
-    _exact_fields(point, point_fields, f"rubric.points[{index}]", request_id)
-    _string(point["id"], f"rubric.points[{index}].id", request_id)
-    _string(point["description"], f"rubric.points[{index}].description", request_id, 1, 4000)
-    if point["id"] in point_ids:
-        _fail("rubric point ids must be unique", request_id)
-    point_ids.add(point["id"])
-    _number(point["score"], f"rubric.points[{index}].score", request_id, 0, 1000, exclusive_minimum=True)
-    if not isinstance(point["required"], bool) or not isinstance(point["evidence_required"], bool):
-        _fail("rubric point review fields must be boolean", request_id)
-    if point["match_policy"] not in {"semantic", "strict_alias"}:
-        _fail("rubric point match_policy is unsupported", request_id)
-    _validate_rubric_aliases(point, aliases, request_id)
-
-
-def _validate_rubric_aliases(point, aliases, request_id):
-    if not isinstance(point["aliases"], list) or len(point["aliases"]) > 100:
-        _fail("rubric point aliases must be a bounded array", request_id)
-    # 别名在整份标准内按统一文本归一化去重，不能由不同采分点共享。
-    for alias in point["aliases"]:
-        _string(alias, "rubric point alias", request_id, 1, 500)
-        normalized = normalize_evidence_text(alias)
-        if normalized in aliases:
-            _fail("rubric aliases must not be shared", request_id)
-        aliases.add(normalized)
-    if point["match_policy"] == "strict_alias" and not point["aliases"]:
-        _fail("strict_alias points must define aliases", request_id)
-
-
-def normalize_model_output(raw, request, route, model_version, prompt_version, profile_id, telemetry):
+def normalize_model_output(raw, request, route, model_version, prompt_version, profile_id, telemetry, *, schemas=None):
     request_id = request["request_id"]
     _validate_model_envelope(raw, request)
     # 分类先于证据校验；严格别名不命中的点降为缺失，并丢弃它引用的证据。
@@ -292,7 +127,7 @@ def normalize_model_output(raw, request, route, model_version, prompt_version, p
         "mock": False,
         "telemetry": telemetry,
     }
-    validate_suggestion(suggestion, request)
+    validate_suggestion(suggestion, request, schemas=schemas)
     return suggestion
 
 
@@ -464,7 +299,7 @@ def _model_risk_flags(raw, request, telemetry):
 
     risk_flags = []
     for flag in _model_array(raw, "risk_flags", request_id, 20):
-        mapped = MODEL_RISK_FLAGS.get(flag) if isinstance(flag, str) else None
+        mapped = MODEL_RISK_FLAG_MAP.get(flag) if isinstance(flag, str) else None
         if not mapped:
             _fail_model("model emitted an unsupported risk flag", request_id)
         _append_unique(risk_flags, mapped)
@@ -485,22 +320,31 @@ def _review_feedback(request, matched, missing):
     missing_labels = [point["label"] for point in missing]
     if uses_chinese:
         feedback = f"已识别采分点：{'、'.join(matched_labels) or '无'}；待教师核查或补充：{'、'.join(missing_labels) or '无'}。最终结果以教师复核为准。"
-        teacher_note = "本地模型置信度尚未校准；当前结果仅作影子建议，教师必须复核。"
+        teacher_note = "模型置信度尚未校准；当前结果仅作影子建议，教师必须复核。"
     else:
         feedback = f"Recognized rubric points: {', '.join(matched_labels) or 'none'}. Review or complete: {', '.join(missing_labels) or 'none'}. The teacher makes the final decision."
-        teacher_note = "Local model confidence is not calibrated. This shadow suggestion requires teacher review."
+        teacher_note = "Model confidence is not calibrated. This shadow suggestion requires teacher review."
 
     return feedback, teacher_note
 
 
-def validate_suggestion(suggestion, request):
+def _validate_response_fields(validator, suggestion, request_id, model_fields):
+    # 只有模型提供的内容才可能通过重发修复。若诊断或服务字段也有错，不能按首个错误决定再次付费。
+    invalid_content = False
+    for violation in validator.iter_errors(suggestion):
+        if not violation.path or violation.path[0] not in model_fields:
+            raise InvalidServiceResponse(request_id)
+        invalid_content = True
+    if invalid_content:
+        _fail_model("suggestion fields are invalid", request_id)
+
+
+def validate_suggestion(suggestion, request, *, schemas=None):
     request_id = request["request_id"]
-    if suggestion.get("request_id") != request_id:
+    validator = (schemas if schemas is not None else bundled_schemas())["v1/response"]
+    _validate_response_fields(validator, suggestion, request_id, {"matched_points", "missing_points", "evidence"})
+    if suggestion["request_id"] != request_id:
         _fail_model("suggestion request id mismatch", request_id)
-    if suggestion.get("needs_human_review") is not True or suggestion.get("mock") is not False:
-        _fail_model("suggestion governance flags are invalid", request_id)
-    if suggestion.get("delivery") not in {"teacher_suggestion", "shadow_only"}:
-        _fail_model("suggestion delivery is invalid", request_id)
     if suggestion.get("rubric_version") != request["rubric_version"] or suggestion.get("prompt_version") != request["prompt_version"]:
         _fail_model("suggestion version mismatch", request_id)
     score = sum(point["score"] for point in suggestion["matched_points"])
@@ -508,8 +352,6 @@ def validate_suggestion(suggestion, request):
         _fail_model("suggested score was not code-recomputed", request_id)
     if score > request["max_score"]:
         _fail_model("suggested score exceeds max score", request_id)
-    if not set(suggestion["risk_flags"]).issubset(CANONICAL_RISK_FLAGS):
-        _fail_model("suggestion contains an unsupported platform risk flag", request_id)
 
 
 def _model_array(raw, field, request_id, maximum):

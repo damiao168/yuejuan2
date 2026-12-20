@@ -74,6 +74,7 @@ func (s *PostgresStore) ReprocessCompletedObservation(ctx context.Context, tenan
 	if err != nil {
 		return workerruntime.Task{}, err
 	}
+	defer rows.Close()
 	untouched := true
 	for rows.Next() {
 		var pending bool

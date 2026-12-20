@@ -207,12 +207,16 @@ type CreateSessionInput struct {
 	AuthMethod          string
 	// SecurityEpoch 是登录时验证的凭据快照；创建会话时，正值仍须匹配。
 	SecurityEpoch int64
+	// 仅由微信领取结果提供，禁止从浏览器请求填充。
+	wechatBinding      string
+	wechatPasswordHash string
 }
 
 var ErrWechatIdentityUnbound = errors.New("wechat identity is not bound")
 
 type WechatLoginChallenge struct {
-	ID             string
+	ID string
+	// 内存存储只在内部保存两个哈希。回调与轮询的查询结果都不应带出凭据。
 	StateHash      string
 	PollTokenHash  string
 	TenantCode     string
@@ -225,6 +229,9 @@ type WechatLoginChallenge struct {
 	ExpiresAt      time.Time
 	AuthorizedAt   time.Time
 	ConsumedAt     time.Time
+	// 绑定或口令变更后，即使账号仍处于启用状态，旧扫码授权也不得创建会话。
+	authorizedEpoch   int64
+	authorizedBinding string
 }
 
 type CreateWechatLoginChallengeInput struct {
@@ -237,6 +244,13 @@ type CreateWechatLoginChallengeInput struct {
 	ExpiresAt      time.Time
 }
 
+// AuthorizeWechatLoginChallengeInput 只由服务端组装。微信标识来自换码结果，不能从浏览器接收目标账号。
+type AuthorizeWechatLoginChallengeInput struct {
+	ID, StateHash          string
+	TenantID, UserID       string
+	AppID, UnionID, OpenID string
+}
+
 // WechatLoginRepository 持久保存一次性浏览器挑战和租户范围内的开放平台绑定，使回调可落到任意 API 实例。
 type WechatLoginRepository interface {
 	CreateWechatLoginChallenge(context.Context, CreateWechatLoginChallengeInput) error
@@ -244,8 +258,8 @@ type WechatLoginRepository interface {
 	FindWechatLoginChallenge(context.Context, string, string, time.Time) (WechatLoginChallenge, error)
 	FindUserByWechatIdentity(context.Context, string, string, string, string) (UserWithPassword, error)
 	FindUserByID(context.Context, string, string) (UserWithPassword, error)
-	AuthorizeWechatLoginChallenge(context.Context, string, string, string, time.Time) error
-	FailWechatLoginChallenge(context.Context, string, string, time.Time) error
+	AuthorizeWechatLoginChallenge(context.Context, AuthorizeWechatLoginChallengeInput, time.Time) error
+	FailWechatLoginChallenge(context.Context, string, string, string, time.Time) error
 	ConsumeWechatLoginChallenge(context.Context, string, string, time.Time) (WechatLoginChallenge, error)
 }
 

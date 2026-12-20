@@ -12,13 +12,13 @@ export function AnswerSheetModelForm({ config, selection, busy, loading, error, 
     ? selection.model_config_id === config.id ? `使用 ${config.model_name}` : "已指定其他图像理解模型"
     : "尚未配置多模态模型";
   return <div className="platform-document-model-form">
-    <p>为当前学校独立设置答题卡识别模型，用于未知模板的题号理解与答题区域分析。</p>
+    <p>为当前学校独立设置答题卡识别模型，用于答卷文字和公式识别，以及答题卡模板分析。</p>
     <p>当前设置：{current}</p>
-    <Alert type="info" showIcon message="由管理员指定多模态模型"
+    <Alert type="info" showIcon title="由管理员指定多模态模型"
       description="模型将直接分析答题卡图像，识别结果仍需人工核对。实际调用失败会显示原因。" />
-    {error ? <Alert type="error" showIcon message={error} action={<Button disabled={busy || loading} onClick={onRefresh}>刷新设置</Button>} /> : null}
-    {!canSelect ? <Alert type="warning" showIcon message="此模型须先启用并配置密钥。" /> : null}
-    {!selection && !loading && !error ? <Alert type="warning" showIcon message="尚未读取到答题卡用途，请更新 API 服务后刷新设置。" /> : null}
+    {error ? <Alert type="error" showIcon title={error} action={<Button disabled={busy || loading} onClick={onRefresh}>刷新设置</Button>} /> : null}
+    {!canSelect ? <Alert type="warning" showIcon title="此模型须先启用并配置密钥。" /> : null}
+    {!selection && !loading && !error ? <Alert type="warning" showIcon title="尚未读取到答题卡用途，请更新 API 服务后刷新设置。" /> : null}
     <label><input type="radio" name="answer-sheet-selection-mode" checked={mode === "model"} disabled={busy || !canSelect}
       onChange={() => { setMode("model"); onDirtyChange(true); }} />使用 {config.model_name} 识别答题卡</label>
     <label><input type="radio" name="answer-sheet-selection-mode" checked={mode === "unconfigured"} disabled={busy}

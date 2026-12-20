@@ -29,6 +29,11 @@ func repairFixture(t *testing.T) (*sql.DB, http.Handler, string, story056Accepta
 	}
 	db := e2eOpenPostgresTestDB(t, dsn)
 	e2eApplyPostgresMigrations(t, db)
+	return seedReviewRepairFixture(t, db)
+}
+
+func seedReviewRepairFixture(t *testing.T, db *sql.DB) (*sql.DB, http.Handler, string, story056AcceptanceFixture, []repairAnswer, *files.MemoryObjectStorage) {
+	t.Helper()
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "grader"})
 	objects := files.NewMemoryObjectStorage()
 	router := e2ePostgresRouterWithObjects(db, objects)
@@ -41,6 +46,13 @@ func repairFixture(t *testing.T) (*sql.DB, http.Handler, string, story056Accepta
 	}), http.StatusCreated)
 	e2ePostJSON(t, router, http.MethodPost, "/api/v1/exams/"+f.ExamID+"/readiness/confirm", token, `{}`, http.StatusOK)
 	e2ePostJSON(t, router, http.MethodPost, "/api/v1/exams/"+f.ExamID+"/start-collection", token, `{}`, http.StatusOK)
+	answers := seedReviewRepairAnswers(t, db, f)
+	return db, router, token, f, answers, objects
+}
+
+// 完整库和升级前的收卷夹具共用评分检查，确保两名考生均有可确认的题分。
+func seedReviewRepairAnswers(t *testing.T, db *sql.DB, f story056AcceptanceFixture) []repairAnswer {
+	t.Helper()
 	rows, err := db.Query(`SELECT student_id::text FROM exam_candidate_snapshot WHERE tenant_id=$1 AND exam_id=$2 ORDER BY student_id`, f.TenantID, f.ExamID)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +109,7 @@ SELECT $1,$2,$3,$4,$5,'rule_confirmed','confirmed',0,1,$6,id FROM exam_question_
 	if _, err = store.ConfirmGrades(context.Background(), f.TenantID, f.ExamID, f.AdminID, score.ConfirmInput{Reason: "verified complete fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	return db, router, token, f, answers, objects
+	return answers
 }
 
 type repairQueryKey struct{}

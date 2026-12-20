@@ -140,19 +140,22 @@ test("教师核对完整冻结资料后直接采纳建议分，批注工具保�
   await page.getByRole("button", { name: "题目与答案", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "题目与评分细则", exact: true });
   const reference = drawer.getByRole("region", { name: "本任务题目与完整评分依据" });
+  const questionPanel = reference.getByRole("tabpanel", { name: "题目与参考解答", exact: true });
+  const rubricPanel = reference.getByRole("tabpanel", { name: "完整评分依据", exact: true });
   await expect(reference).toContainText("连续阅卷测试考试");
   await expect(reference).toContainText("冻结参考答案");
   await expect(reference).toContainText("冻结解答全文");
   await expect(reference).toContainText("冻结解答步骤");
-  await expect(reference.locator(".ant-tabs-tabpane-active .katex")).toHaveCount(2);
+  // 仅核对当前可访问面板里的公式，标签组件升级不影响这一约定。
+  await expect(questionPanel.locator(".katex")).toHaveCount(2);
   await reference.getByRole("tab", { name: "完整评分依据" }).click();
   await expect(reference).toContainText("单位遗漏");
   await expect(reference).toContainText("冻结评分样例");
-  await expect(reference.locator(".ant-tabs-tabpane-active .katex")).toHaveCount(1);
+  await expect(rubricPanel.locator(".katex")).toHaveCount(1);
   await drawer.locator(".ant-drawer-close").click();
   await page.getByRole("button", { name: "评分细则", exact: true }).click();
   await expect(drawer.getByRole("tab", { name: "完整评分依据" })).toHaveAttribute("aria-selected", "true");
-  await expect(drawer.locator(".ant-tabs-tabpane-active .katex")).toHaveCount(1);
+  await expect(rubricPanel.locator(".katex")).toHaveCount(1);
   await drawer.locator(".ant-drawer-close").click();
   const tools = page.getByRole("toolbar", { name: "批注工具" });
   await expect(tools).toBeVisible();

@@ -1,6 +1,6 @@
 import { Alert, Descriptions, Table, type TableColumnsType } from "antd";
 import type { Exam, ManagementExam } from "../../../api/exams";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { examSubjectLabel, examStatusLabels, examStatusTone } from "../../../constants/examStatus";
 import { formatExamTime, isManagementExamArchived } from "./managementPresentation";
 

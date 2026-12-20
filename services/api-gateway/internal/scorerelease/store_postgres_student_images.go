@@ -28,13 +28,7 @@ ORDER BY seg.question_id,seg.updated_at DESC,seg.id DESC
 		if err := rows.Scan(&id, &pageNo, &pageID, &raw); err != nil {
 			return nil, nil, err
 		}
-		var values map[string]float64
-		_ = json.Unmarshal(raw, &values)
-		var geometry *StudentImageGeometry
-		if values["width"] > 0 && values["height"] > 0 {
-			geometry = &StudentImageGeometry{X: values["x"], Y: values["y"], Width: values["width"], Height: values["height"]}
-		}
-		out[id] = studentQuestionPresentation{PageNo: pageNo, SubmissionPageID: pageID, Geometry: geometry}
+		out[id] = studentQuestionPresentation{PageNo: pageNo, SubmissionPageID: pageID, Geometry: studentAnswerGeometry(raw)}
 		if _, exists := pageByNo[pageNo]; !exists {
 			pageByNo[pageNo] = StudentPaperPage{PageNo: pageNo, QuestionID: id, SubmissionPageID: pageID}
 		}
@@ -45,6 +39,15 @@ ORDER BY seg.question_id,seg.updated_at DESC,seg.id DESC
 	}
 	sort.Slice(pages, func(i, j int) bool { return pages[i].PageNo < pages[j].PageNo })
 	return out, pages, rows.Err()
+}
+
+func studentAnswerGeometry(raw []byte) *StudentImageGeometry {
+	// 解码失败或没有有效宽高时省略批注位置，保留原页和冻结分数，避免用部分坐标指错位置。
+	var values map[string]float64
+	if err := json.Unmarshal(raw, &values); err != nil || values["width"] <= 0 || values["height"] <= 0 {
+		return nil
+	}
+	return &StudentImageGeometry{X: values["x"], Y: values["y"], Width: values["width"], Height: values["height"]}
 }
 
 func (s *PostgresStore) StudentQuestion(ctx context.Context, tenantID, examID, studentID, questionID string, expectedReleaseID ...string) (StudentQuestion, error) {

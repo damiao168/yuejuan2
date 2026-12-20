@@ -5,10 +5,13 @@ import time
 from unittest.mock import Mock
 
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from page_processing.api import APIError, Client
 from page_processing.config import Config
 from page_processing.runner import Runner, _Heartbeat, _LeaseHeartbeat, _NullHeartbeat
 from PIL import Image, ImageDraw
+
+LEASE = TaskLeaseContext("task-1", "lease-1", "page-processing", "worker-1")
 
 
 def _sheet(marked: str | None = "B") -> bytes:
@@ -50,7 +53,7 @@ class HeartbeatRecordingClient:
         self.image = image
         self.fail_after = fail_after
         self.failure = failure or APIError("api_request_failed:409", status_code=409)
-        self.heartbeats: list[tuple[str, int, float | None]] = []
+        self.heartbeats: list[tuple[TaskLeaseContext, int, float | None]] = []
         self.attempts = 0
         self.completed: tuple[str, dict] | None = None
         self.failed: tuple[str, dict] | None = None
@@ -58,22 +61,22 @@ class HeartbeatRecordingClient:
     def claim(self, worker_id: str, limit: int, lease_seconds: int) -> list[dict]:
         return [_omr_task()]
 
-    def heartbeat(self, task: dict, worker_id: str, lease_seconds: int, timeout: float | None = None, progress: dict | None = None) -> None:
+    def heartbeat(self, lease: TaskLeaseContext, lease_seconds: int, timeout: float | None = None, progress: dict | None = None) -> None:
         self.attempts += 1
         if self.fail_after is not None and self.attempts > self.fail_after:
             raise self.failure
-        self.heartbeats.append((str(task["id"]), lease_seconds, timeout))
+        self.heartbeats.append((lease, lease_seconds, timeout))
 
-    def download(self, path: str) -> bytes:
+    def download(self, path: str, *, lease: TaskLeaseContext) -> bytes:
         return self.image
 
-    def upload_asset(self, task: dict, owner_type: str, owner_id: str, filename: str, data: bytes) -> dict:
+    def upload_asset(self, task: dict, owner_type: str, owner_id: str, filename: str, data: bytes, *, lease: TaskLeaseContext) -> dict:
         return {"id": "overlay-1", "hash_sha256": "overlay-hash"}
 
-    def complete_omr(self, run_id: str, payload: dict) -> None:
+    def complete_omr(self, run_id: str, payload: dict, *, lease: TaskLeaseContext) -> None:
         self.completed = (run_id, payload)
 
-    def fail_omr(self, run_id: str, payload: dict) -> None:
+    def fail_omr(self, run_id: str, payload: dict, *, lease: TaskLeaseContext) -> None:
         self.failed = (run_id, payload)
 
 
@@ -96,9 +99,8 @@ def test_null_heartbeat_accepts_keywords_without_renewal_or_progress_mutation(mo
 
 def test_lease_heartbeat_progress_contract_keeps_deferred_and_immediate_sends() -> None:
     client = Mock(spec=Client)
-    task = _omr_task()
     heartbeat = _LeaseHeartbeat(
-        client=client, task=task, worker_id="worker-1",
+        client=client, lease=LEASE,
         interval=30.0, lease_seconds=600, request_timeout=1.0,
     )
     contract: _Heartbeat = heartbeat
@@ -109,18 +111,18 @@ def test_lease_heartbeat_progress_contract_keeps_deferred_and_immediate_sends() 
 
     # 延迟进度在首次续租时发送保存的副本；刷新则立即发送新进度。
     with heartbeat:
-        client.heartbeat.assert_called_once_with(task, "worker-1", 600, timeout=1.0, progress={
+        client.heartbeat.assert_called_once_with(LEASE, 600, timeout=1.0, progress={
             "stage": "page_decode", "completed": 1,
         })
         contract.set_progress(progress=progress, flush=True)
         assert client.heartbeat.call_count == 2
-        client.heartbeat.assert_called_with(task, "worker-1", 600, timeout=1.0, progress=progress)
+        client.heartbeat.assert_called_with(LEASE, 600, timeout=1.0, progress=progress)
 
 
 def test_lease_heartbeat_renews_in_background() -> None:
     client = HeartbeatRecordingClient(_sheet())
     with _LeaseHeartbeat(
-        client=client, task=_omr_task(), worker_id="worker-1",
+        client=client, lease=LEASE,
         interval=0.02, lease_seconds=600, request_timeout=1.0,
     ) as heartbeat:
         deadline = time.monotonic() + 2.0
@@ -128,13 +130,13 @@ def test_lease_heartbeat_renews_in_background() -> None:
             time.sleep(0.01)
         heartbeat.raise_if_failed()
     assert len(client.heartbeats) >= 3
-    assert client.heartbeats[0] == ("task-1", 600, 1.0)
+    assert client.heartbeats[0] == (LEASE, 600, 1.0)
 
 
 def test_lease_heartbeat_failure_surfaces_via_raise_if_failed() -> None:
     client = HeartbeatRecordingClient(_sheet(), fail_after=1)
     heartbeat = _LeaseHeartbeat(
-        client=client, task=_omr_task(), worker_id="worker-1",
+        client=client, lease=LEASE,
         interval=0.02, lease_seconds=600, request_timeout=1.0,
     )
     heartbeat.__enter__()
@@ -163,7 +165,7 @@ def test_run_once_keeps_lease_alive_and_completes_omr() -> None:
     assert len(client.heartbeats) >= 1
 
 
-def test_run_once_reports_failure_and_survives_lost_lease(capsys: pytest.CaptureFixture[str]) -> None:
+def test_run_once_reports_failure_and_survives_lost_lease() -> None:
     client = HeartbeatRecordingClient(_sheet(), fail_after=0)
     runner = Runner(client, Config("http://api", "demo", "worker", "secret", "worker-1", heartbeat_interval=0.02, heartbeat_timeout=1.0))
 
@@ -177,9 +179,9 @@ def test_run_once_reports_failure_and_survives_lost_lease(capsys: pytest.Capture
     assert payload["retryable"] is True
 
 
-def test_run_once_does_not_crash_when_fail_report_also_fails(capsys: pytest.CaptureFixture[str]) -> None:
+def test_run_once_does_not_crash_when_fail_report_also_fails(caplog: pytest.LogCaptureFixture) -> None:
     class BrokenFailClient(HeartbeatRecordingClient):
-        def fail_omr(self, run_id: str, payload: dict) -> None:
+        def fail_omr(self, run_id: str, payload: dict, *, lease: TaskLeaseContext) -> None:
             raise APIError("api_request_failed:409", status_code=409)
 
     client = BrokenFailClient(_sheet(), fail_after=0)
@@ -187,11 +189,12 @@ def test_run_once_does_not_crash_when_fail_report_also_fails(capsys: pytest.Capt
 
     assert runner.run_once() == 1
 
-    stderr = capsys.readouterr().err
-    # 原始失败和报告失败都必须能从日志中恢复查看，
-    # 因为两者都没有送达服务端。
-    assert "fail-report also failed" in stderr
-    assert "failed: APIError" in stderr
+    event = caplog.records[-1]
+    assert event.getMessage() == "page-processing task and failure report both failed"
+    assert event.task_id == _omr_task()["id"]
+    assert event.worker_id == "worker-1"
+    assert event.error_type == event.report_error_type == "APIError"
+    assert event.exc_info is not None and event.exc_info[0] is APIError
 
 
 def test_config_rejects_heartbeat_slower_than_lease() -> None:
@@ -215,7 +218,7 @@ def test_transient_heartbeat_failure_is_retried_not_fatal() -> None:
         _sheet(), fail_after=1, failure=APIError("api_request_failed:503", status_code=503)
     )
     with _LeaseHeartbeat(
-        client=client, task=_omr_task(), worker_id="worker-1",
+        client=client, lease=LEASE,
         interval=0.02, lease_seconds=600, request_timeout=1.0,
     ) as heartbeat:
         deadline = time.monotonic() + 2.0
@@ -232,7 +235,7 @@ def test_lost_lease_aborts_immediately() -> None:
             _sheet(), fail_after=1, failure=APIError(f"api_request_failed:{status}", status_code=status)
         )
         heartbeat = _LeaseHeartbeat(
-            client=client, task=_omr_task(), worker_id="worker-1",
+            client=client, lease=LEASE,
             interval=0.02, lease_seconds=600, request_timeout=1.0,
         )
         heartbeat.__enter__()
@@ -255,7 +258,7 @@ def test_stop_can_ignore_heartbeat_error_so_completion_still_reports() -> None:
         _sheet(), fail_after=1, failure=APIError("api_request_failed:409", status_code=409)
     )
     heartbeat = _LeaseHeartbeat(
-        client=client, task=_omr_task(), worker_id="worker-1",
+        client=client, lease=LEASE,
         interval=0.02, lease_seconds=600, request_timeout=1.0,
     )
     heartbeat.__enter__()

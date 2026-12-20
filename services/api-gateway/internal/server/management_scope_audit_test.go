@@ -32,7 +32,11 @@ func TestAuditManagementGuardsPreserveTeachingAndAssignedReview(t *testing.T) {
 	if _, err := store.CreateSession(t.Context(), auth.CreateSessionInput{TenantID: actor.TenantID, UserID: actor.ID, TokenHash: auth.HashToken(token), SessionType: auth.SessionTypeStandard, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	guards := buildRouterGuards(testConfig(), ApplicationModules{Identity: &IdentityModule{AuthStore: store}, Capture: &CaptureProcessingModule{}})
+	guards := buildRouterGuards(testConfig(), ApplicationModules{
+		Identity: &IdentityModule{AuthStore: store},
+		Capture:  &CaptureProcessingModule{},
+		Grading:  &GradingQualityModule{},
+	})
 	mux := http.NewServeMux()
 	accept := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.Handle("GET /api/v1/exams/{examId}/grading-ai-plan", guards.requireGradingAIPlanManage(accept))

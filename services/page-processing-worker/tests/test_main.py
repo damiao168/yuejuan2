@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import signal
+from unittest.mock import Mock
 
 import page_processing.__main__ as worker_main
 import pytest
@@ -24,11 +26,11 @@ class FakeRunner:
         self.forever_called = False
         self.once_called = False
 
-    def run_once(self) -> int:
+    def run_once(self, loop: worker_main.WorkerLoopRunner | None = None) -> int:
         self.once_called = True
         return 2
 
-    def run_forever(self) -> None:
+    def run_forever(self, loop: worker_main.WorkerLoopRunner | None = None) -> None:
         self.forever_called = True
 
 
@@ -132,6 +134,25 @@ def test_login_retry_honors_retry_after() -> None:
 
     assert client.login_calls == 2
     assert sleeps == [17.0]
+
+
+def test_stop_interrupts_startup_retry_without_claiming(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = SequencedLoginClient([APIError("rate-limited", status_code=429, retry_after=17.0)])
+    runner = Mock()
+
+    def stop_during_wait(_delay):
+        signal.raise_signal(signal.SIGTERM)
+
+    wait = Mock(side_effect=stop_during_wait)
+    monkeypatch.setattr(worker_main, "load_config", _config)
+    monkeypatch.setattr(worker_main, "Client", Mock(return_value=client))
+    monkeypatch.setattr(worker_main, "Runner", Mock(return_value=runner))
+    monkeypatch.setattr(worker_main.WorkerLoopRunner, "wait", wait)
+
+    assert worker_main.main(["--once"]) == 0
+    assert client.login_calls == 1
+    wait.assert_called_once_with(17.0)
+    runner.run_once.assert_not_called()
 
 
 def test_login_retry_stops_at_attempt_limit() -> None:

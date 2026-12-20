@@ -2,7 +2,7 @@ import { primitiveDisplayValue } from "../../utils/displayValue";
 import { Button, Space, Tooltip, type TableColumnsType } from "antd";
 import { FolderOpen, RotateCw, Trash2, Undo2 } from "lucide-react";
 import type { CaptureFile, CapturePage } from "../../api/capture";
-import { StatusTag } from "../../components/StatusTag";
+import { StatusTag } from "../../components/common/StatusTag";
 import { statusLabels, statusTone } from "./capturePresentation";
 
 export const errorLabels: Record<string, string> = {

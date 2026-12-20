@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 func (p *HTTPManagedAPIProber) client() *http.Client {
@@ -117,8 +119,18 @@ func (p *HTTPManagedAPIProber) doRequest(ctx context.Context, client *http.Clien
 		req.Header.Set("Anthropic-Version", "2023-06-01")
 	}
 	req.Header.Set("User-Agent", "EduGrade-API-Probe/2.0")
-	response, err := client.Do(req)
+	var response *http.Response
+	if method == http.MethodPost {
+		response, err = doManagedGeneration(client, req, connection.Config)
+	} else {
+		response, err = client.Do(req)
+	}
 	if result != nil {
+		if errors.Is(err, modelprovider.ErrCircuitOpen) {
+			// 拒绝发生在出站前，既不记网络尝试也不写生成用量。
+			result.GeneratedRequest = false
+			return nil, err
+		}
 		diagnostic, failureStage := timing.snapshot()
 		result.ConnectionDiagnostic.Attempts++
 		result.ConnectionDiagnostic.DNSMS += diagnostic.DNSMS

@@ -5,6 +5,18 @@
     "modelgovernance": 68,
     "scorerelease": 73,
     "releasegate": 90,
-    "capture": 40
+    "capture": 40,
+    "exam": 53,
+    "paper": 55,
+    "review": 52,
+    "grading": 24,
+    "schoolassistant": 83,
+    "files": 57,
+    "appeal": 42,
+    "workerruntime": 56,
+    "questionbank": 48
+  },
+  "postgres_packages": {
+    "capture": 50
   }
 }

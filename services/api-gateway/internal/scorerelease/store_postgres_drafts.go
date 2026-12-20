@@ -2,7 +2,6 @@ package scorerelease
 
 import (
 	"context"
-	"math"
 	"strings"
 )
 
@@ -159,11 +158,11 @@ func (s *PostgresStore) CreateFromRegrade(ctx context.Context, tenantID, examID,
 		if lookupErr != nil {
 			return Release{}, lookupErr
 		}
+		defer rows.Close()
 		candidates := []Release{}
 		for rows.Next() {
 			candidate, scanErr := scanRelease(rows)
 			if scanErr != nil {
-				rows.Close()
 				return Release{}, scanErr
 			}
 			candidates = append(candidates, candidate)
@@ -213,38 +212,4 @@ func (s *PostgresStore) CreateFromRegrade(ctx context.Context, tenantID, examID,
 		return Release{}, err
 	}
 	return release, nil
-}
-
-func applyRegradeChanges(facts []SubmissionFact, input CreateRegradeInput) bool {
-	changes := make(map[string]RegradeChange, len(input.Changes))
-	for _, change := range input.Changes {
-		changes[change.SubmissionID+"\x00"+change.QuestionID] = change
-	}
-	matched := 0
-	for factIndex := range facts {
-		fact := &facts[factIndex]
-		for questionIndex := range fact.Questions {
-			question := &fact.Questions[questionIndex]
-			change, found := changes[fact.SubmissionID+"\x00"+question.QuestionID]
-			if !found {
-				continue
-			}
-			if question.QuestionID != input.QuestionID || math.Abs(question.MaxScore-change.MaxScore) > 0.000001 {
-				return false
-			}
-			question.Score, question.SourceType, question.SourceID = change.Score, "single_review", change.ReviewedGradeID
-			// 已复核重评计划没有获批的学生反馈。来源发布的说明属于旧分数。
-			question.Explanation.Feedback = ""
-			question.Explanation.RubricSummary = nil
-			matched++
-		}
-		fact.TotalScore = 0
-		for _, question := range fact.Questions {
-			fact.TotalScore += question.Score
-		}
-		if fact.TotalScore > fact.MaxScore+0.000001 {
-			return false
-		}
-	}
-	return matched == len(changes)
 }

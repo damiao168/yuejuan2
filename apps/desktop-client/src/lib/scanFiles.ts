@@ -1,4 +1,4 @@
-import type { ScanQualityCheck, SyncQueueItem } from "../types";
+import type { DependencyStatus, ScanQualityCheck, SyncQueueItem } from "../types";
 
 const scanQueueStorageKey = "edugrade.desktop.scan_queue";
 const maxUploadBytes = 104857600;
@@ -10,16 +10,21 @@ export function formatDate(value?: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
 }
 
-export function dependencyTone(status: "ok" | "error" | "not_configured") {
-  if (status === "ok") return "success";
-  if (status === "not_configured") return "warning";
-  return "error";
+// AI 阅卷关闭或使用演示模式时，服务端仍能正常返回诊断，界面应与探测异常区分。
+const dependencyPresentation = {
+  ok: { tone: "success", label: "正常" },
+  error: { tone: "error", label: "异常" },
+  not_configured: { tone: "warning", label: "未配置/待接入" },
+  disabled: { tone: "default", label: "已关闭" },
+  mock: { tone: "processing", label: "演示模式" }
+} satisfies Record<DependencyStatus["status"], { tone: string; label: string }>;
+
+export function dependencyTone(status: DependencyStatus["status"]) {
+  return dependencyPresentation[status]?.tone ?? dependencyPresentation.error.tone;
 }
 
-export function dependencyLabel(status: "ok" | "error" | "not_configured") {
-  if (status === "ok") return "正常";
-  if (status === "not_configured") return "未配置/待接入";
-  return "异常";
+export function dependencyLabel(status: DependencyStatus["status"]) {
+  return dependencyPresentation[status]?.label ?? dependencyPresentation.error.label;
 }
 
 export function estimateLocalCacheBytes() {

@@ -1,0 +1,30 @@
+name: Verify release source
+description: Verify that the checked-out commit passed the main push CI Gate.
+runs:
+  using: composite
+  steps:
+    # 调用方须完整检出源码。发布门禁绑定标签指向的提交及该提交的 main 推送检查。
+    - name: Verify main ancestry and CI Gate for exact SHA
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        release_sha="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+        if [[ "$(git rev-parse HEAD)" != "${release_sha}" ]] ||
+          ! git merge-base --is-ancestor "${release_sha}" origin/main; then
+          echo "::error::Release commit ${release_sha} must be checked out and part of main."
+          exit 1
+        fi
+        ci_run_id="$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&head_sha=${release_sha}&event=push&status=success&per_page=100" \
+          | jq -r --arg sha "${release_sha}" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success") | .id][0] // empty')"
+        if [[ -z "${ci_run_id}" ]]; then
+          echo "::error::No successful main CI run found for release commit ${release_sha}."
+          exit 1
+        fi
+        if ! gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${ci_run_id}/jobs?per_page=100" \
+          | jq -se 'any(.[].jobs[]; .name == "CI Gate" and .conclusion == "success")' >/dev/null; then
+          echo "::error::CI run ${ci_run_id} has no successful CI Gate job."
+          exit 1
+        fi
+        echo "Release commit ${release_sha} passed main CI Gate in run ${ci_run_id}."

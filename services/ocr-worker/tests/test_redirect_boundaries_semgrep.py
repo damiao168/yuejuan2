@@ -1,30 +1,15 @@
 from __future__ import annotations
 
-import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib import error, request
+from urllib import error
 
 import pytest
-from ocr_worker.api import APIError, EduGradeClient, _RejectRedirects
+from edugrade_worker_runtime import TaskLeaseContext
+from ocr_worker.api import APIError, EduGradeClient
 from ocr_worker.math_runner import MathVerificationClient
-
-
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-def test_rejected_redirect_closes_original_response(status):
-    response = io.BytesIO(b"synthetic-response")
-    req = request.Request("http://127.0.0.1/synthetic")
-    headers = {"Location": "http://127.0.0.1/other", "Retry-After": "2"}
-    handler = getattr(_RejectRedirects(), f"http_error_{status}")
-    with pytest.raises(error.HTTPError) as caught:
-        handler(req, response, status, "redirect", headers)
-    assert response.closed
-    assert caught.value.code == status
-    assert caught.value.headers is headers
-    caught.value.close()
-
 
 RESPONSE = {"access_token": "synthetic-access-token", "file": {"id": "asset-1", "hash_sha256": "synthetic-sha256"}}
 ACTIONS = ['get', 'post', 'download', 'math', 'login']
@@ -96,13 +81,13 @@ def _call(action, base_url, lease="synthetic-lease"):
     if action == "math":
         return MathVerificationClient(base_url, "synthetic-internal-token").normalize("x=2")
     client = EduGradeClient(base_url, "synthetic-tenant", "synthetic-worker", "synthetic-password", token="synthetic-access-token")
-    client.activate_task({"id": "synthetic-task", "lease_token": lease}, "synthetic-instance")
+    context = TaskLeaseContext("synthetic-task", lease, "ocr-worker", "synthetic-instance")
     if action == "login":
         client.login()
         return client.token
     if action == "download":
-        return client.download("/asset")
-    return client._request("GET" if action == "get" else "POST", "/operation", {"synthetic": True})
+        return client.download("/asset", context)
+    return client._request("GET" if action == "get" else "POST", "/operation", {"synthetic": True}, lease=context)
 
 
 @pytest.mark.parametrize("action", ACTIONS)

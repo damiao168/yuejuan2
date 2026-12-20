@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from grading_agent.app import GradingAgentApplication
-from grading_agent.model import DashScopeNativeAdapter, LocalLlamaCppAdapter
+from grading_agent.errors import AgentError
+from grading_agent.model import DashScopeNativeAdapter, OpenAICompatibleAdapter
 from grading_agent.provider_adapter import (
     ProviderAdapter,
     ProviderAdapterRegistry,
@@ -37,12 +38,20 @@ class IncompleteAdapter:
 
 
 class ProviderAdapterRegistryTests(unittest.TestCase):
-    def test_default_build_enables_local_and_dashscope_native_adapters(self):
+    def test_default_build_enables_compatible_and_dashscope_native_adapters(self):
         registry = default_provider_adapter_registry()
-        self.assertEqual(registry.enabled_types(), ("dashscope_native", "local_llama_cpp"))
+        self.assertEqual(registry.enabled_types(), ("dashscope_native", "openai_compatible"))
         adapter = build_provider_adapter(settings(), registry)
-        self.assertIsInstance(adapter, LocalLlamaCppAdapter)
+        self.assertIsInstance(adapter, OpenAICompatibleAdapter)
         self.assertIsInstance(adapter, ProviderAdapter)
+
+    def test_without_global_api_the_default_adapter_does_not_dispatch(self):
+        adapter = build_provider_adapter(settings(model_base_url="", model_api_key="", model_name="", model_version=""))
+        self.assertFalse(adapter.ready())
+        with self.assertRaises(AgentError) as raised:
+            adapter.request(valid_request())
+        self.assertEqual(raised.exception.code, "model_api_not_configured")
+        self.assertEqual(adapter.last_execution_diagnostics()["provider_request_count"], 0)
 
     def test_registry_builds_dashscope_native_adapter(self):
         adapter = build_provider_adapter(

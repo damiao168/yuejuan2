@@ -1,0 +1,12 @@
+{
+  "schema_version": "grading-image-v3",
+  "request_id": "probe-contract-1",
+  "vision_probe_status": "not_checked",
+  "vision_probe_reason": "visual_model_probe_required",
+  "cache_hit": false,
+  "capability": {
+    "model_binding": "3725c6c44233dae5d8f9618905beff266ab89cfd341591bf0f276f324f1d900c",
+    "config_revision": "probe-selection-v1",
+    "visual_supported": false
+  }
+}

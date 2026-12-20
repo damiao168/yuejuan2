@@ -151,6 +151,22 @@ func (h *Handler) GetFailedBatchSegments(w http.ResponseWriter, r *http.Request)
 	httpx.JSON(w, http.StatusOK, map[string]any{"segment_ids": segments})
 }
 
+// AuthorizeBatchEnqueueReplay 核验匹配回执的批次是否仍获试评授权，调用方应先校验学校和操作权限。
+// 试评核验可能持久化失效和取消事实，因此仅在请求与已完成回执匹配后调用。
+func (h *Handler) AuthorizeBatchEnqueueReplay(w http.ResponseWriter, r *http.Request) bool {
+	return h.authorizeBatchEnqueueTrial(w, r, mustUser(r).TenantID, r.PathValue("batchId"))
+}
+
+func (h *Handler) authorizeBatchEnqueueTrial(w http.ResponseWriter, r *http.Request, tenantID, batchID string) bool {
+	if trials, ok := h.store.(TrialPersistence); ok {
+		if err := trials.AuthorizeTrialBatch(r.Context(), tenantID, batchID, h.trialPolicy()); err != nil {
+			writeTrialError(w, r, err)
+			return false
+		}
+	}
+	return true
+}
+
 // 入队计划先持久化再逐项创建任务；部分失败会保留计划，让客户端重试时沿用同一批运行身份。
 func (h *Handler) EnqueueBatch(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
@@ -170,11 +186,8 @@ func (h *Handler) EnqueueBatch(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, r, ErrBatchCancelled)
 		return
 	}
-	if trials, ok := h.store.(TrialPersistence); ok {
-		if err := trials.AuthorizeTrialBatch(r.Context(), user.TenantID, batch.ID, h.trialPolicy()); err != nil {
-			writeTrialError(w, r, err)
-			return
-		}
+	if !h.authorizeBatchEnqueueTrial(w, r, user.TenantID, batch.ID) {
+		return
 	}
 	plan, err := h.loadOrCreateBatchEnqueuePlan(r.Context(), user.TenantID, user.ID, batch)
 	if err != nil {

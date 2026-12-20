@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -19,20 +19,21 @@ import {
   Tag,
   Tooltip
 } from "antd";
-import type { AnswerGroup, AnswerGroupMetrics, TeacherReferenceCase } from "@edugrade/sdk";
+import type { AnswerGroup, AnswerGroupMetrics, AnswerGroupSummary, TeacherReferenceCase } from "@edugrade/sdk";
 import { ApiClientError, getUserErrorMessage } from "../../api/client";
 import { listQuestions, type Question } from "../../api/papers";
 import {
   buildAnswerGroups,
   confirmAnswerGroup,
+  getAnswerGroup,
   getAnswerGroupMetrics,
-  listAnswerGroups,
+  listAnswerGroupSummaries,
   reviewAnswerGroupSample,
   rollbackAnswerGroup,
   saveAnswerGroupDecision
 } from "../../api/answerGroups";
 import { confirmBlockReason } from "./answerGroupingPresentation";
-import "./answer-grouping.css";
+import styles from "./answer-grouping.module.css";
 import { AnswerGroupReviewWorkspace } from "./AnswerGroupReviewWorkspace";
 import type { AnswerGroupMemberContext } from "../../api/answerGroups";
 import { questionTypeOptions } from "../../constants/examCatalog";
@@ -55,6 +56,11 @@ const statusLabels: Record<string, string> = {
   rolled_back: "已回滚"
 };
 
+type GroupPage = { groups: AnswerGroupSummary[]; pageCursors: string[]; nextCursor: string };
+const firstGroupPage: GroupPage = { groups: [], pageCursors: [""], nextCursor: "" };
+type GroupSelection = { id: string; group?: AnswerGroup; loading: boolean; error: string };
+const emptyGroupSelection: GroupSelection = { id: "", loading: false, error: "" };
+
 export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", availableQuestions, canManage, canReadReview = false, onNavigate, onClose }: Readonly<{
   open: boolean;
   examId: string;
@@ -69,10 +75,10 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
   const [questions, setQuestions] = useState<Pick<Question,"id"|"question_no"|"question_type">[]>([]);
   const [sampleMaterials,setSampleMaterials]=useState<Record<string,AnswerGroupMemberContext>>({});
   const [questionId, setQuestionId] = useState(initialQuestionId);
-  const [groups, setGroups] = useState<AnswerGroup[]>([]);
+  const [{ groups, pageCursors, nextCursor }, setGroupPage] = useState(firstGroupPage);
   const [references, setReferences] = useState<TeacherReferenceCase[]>([]);
   const [metrics, setMetrics] = useState<AnswerGroupMetrics>();
-  const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [{ id: selectedGroupId, group: selectedGroup, loading: detailLoading, error: detailError }, setGroupSelection] = useState(emptyGroupSelection);
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -81,13 +87,14 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [rollbackReason, setRollbackReason] = useState("");
   const loadRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const selectedGroupIdRef = useRef("");
   const questionEpochRef = useRef(0);
   const rollbackDialogRef = useRef(0);
-  const contextRef = useRef({ examId, questionId, open, groups });
-  contextRef.current = { examId, questionId, open, groups };
+  const currentGroup = selectedGroup?.id === selectedGroupId && selectedGroup.exam_id === examId && selectedGroup.question_id === questionId ? selectedGroup : undefined;
+  const contextRef = useRef({ examId, questionId, open, currentGroup });
+  contextRef.current = { examId, questionId, open, currentGroup };
 
-  const selectedGroup = useMemo(() => groups.find((group) => group.id === selectedGroupId) ?? groups[0], [groups, selectedGroupId]);
-  const currentGroup = selectedGroup?.exam_id === examId && selectedGroup.question_id === questionId ? selectedGroup : undefined;
   const blockReason = confirmBlockReason(currentGroup);
   // 刷新后组 ID 可能不变；只有仍属于当前成员表示的已读材料才能提供候选评分约束。
   const readMaterialFor = (group: AnswerGroup) => Object.values(sampleMaterials).find(value => value.group_id === group.id
@@ -96,10 +103,12 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
 
   const clearQuestionState = useCallback(() => {
     rollbackDialogRef.current += 1;
-    setGroups([]);
+    detailRequestRef.current += 1;
+    selectedGroupIdRef.current = "";
+    setGroupPage(firstGroupPage);
     setReferences([]);
     setMetrics(undefined);
-    setSelectedGroupId("");
+    setGroupSelection(emptyGroupSelection);
     setSampleMaterials({});
     setScore(null);
     setRubricPoints([]);
@@ -112,13 +121,41 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
 
   const beginQuestionContext = useCallback((nextQuestionId: string) => {
     questionEpochRef.current += 1;
-    contextRef.current = { examId, questionId: nextQuestionId, open, groups: [] };
+    contextRef.current = { examId, questionId: nextQuestionId, open, currentGroup: undefined };
     loadRequestRef.current += 1;
     clearQuestionState();
     setQuestionId(nextQuestionId);
   }, [examId, open, clearQuestionState]);
 
-  const load = useCallback(async (nextQuestionId: string) => {
+  const loadGroup = useCallback(async (groupId: string, targetExamId: string, targetQuestionId: string) => {
+    const requestId = ++detailRequestRef.current;
+    const targetEpoch = questionEpochRef.current;
+    if (groupId !== selectedGroupIdRef.current) {
+      rollbackDialogRef.current += 1;
+      setRollbackOpen(false);
+      setRollbackReason("");
+    }
+    selectedGroupIdRef.current = groupId;
+    // 同组刷新继续显示已读样本，直到返回新状态。换组时不能再使用上组的材料和决定。
+    setGroupSelection(current => ({ id: groupId, group: current.id === groupId ? current.group : undefined, loading: Boolean(groupId), error: "" }));
+    if (!groupId) return;
+    // 快速切组、翻页或切题时，旧详情不能替换正在阅看的样本。
+    const isCurrent = () => requestId === detailRequestRef.current && targetEpoch === questionEpochRef.current
+      && contextRef.current.open && contextRef.current.examId === targetExamId && contextRef.current.questionId === targetQuestionId;
+    try {
+      const { answer_group: group } = await getAnswerGroup(groupId);
+      if (!isCurrent()) return;
+      if (group.id !== groupId || group.exam_id !== targetExamId || group.question_id !== targetQuestionId) {
+        throw new Error("答案组详情与当前题目不匹配");
+      }
+      setGroupSelection({ id: groupId, group, loading: false, error: "" });
+    } catch (error) {
+      if (!isCurrent()) return;
+      setGroupSelection({ id: groupId, loading: false, error: errorMessage(error) });
+    }
+  }, []);
+
+  const load = useCallback(async (nextQuestionId: string, cursors = [""], refreshMetrics = true) => {
     const requestId = ++loadRequestRef.current;
     const targetExamId = examId;
     const targetQuestionId = nextQuestionId;
@@ -137,23 +174,28 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
     setLoadError("");
     try {
       const [groupResponse, metricResponse] = await Promise.all([
-        listAnswerGroups(examId, nextQuestionId),
-        getAnswerGroupMetrics(examId, nextQuestionId)
+        listAnswerGroupSummaries(examId, nextQuestionId, cursors[cursors.length - 1]),
+        refreshMetrics ? getAnswerGroupMetrics(examId, nextQuestionId) : undefined
       ]);
       if (!isCurrentRequest()) return;
-      setGroups(groupResponse.answer_groups);
+      setGroupPage({ groups: groupResponse.answer_group_summaries, pageCursors: cursors,
+        nextCursor: groupResponse.has_more ? groupResponse.next_cursor : "" });
       setReferences(groupResponse.teacher_reference_cases);
-      setMetrics(metricResponse.metrics);
-      setSelectedGroupId((current) => groupResponse.answer_groups.some((group) => group.id === current) ? current : groupResponse.answer_groups[0]?.id ?? "");
+      if (metricResponse) setMetrics(metricResponse.metrics);
+      const selectedId = groupResponse.answer_group_summaries.some((group) => group.id === selectedGroupIdRef.current)
+        ? selectedGroupIdRef.current : groupResponse.answer_group_summaries[0]?.id ?? "";
+      void loadGroup(selectedId, targetExamId, targetQuestionId);
     } catch (error) {
       if (!isCurrentRequest()) return;
       const text = errorMessage(error);
       setLoadError(text);
-      setGroups([]); setReferences([]); setMetrics(undefined);
+      setGroupPage(current => ({ ...current, groups: [], nextCursor: "" }));
+      setReferences([]); setMetrics(undefined);
+      void loadGroup("", targetExamId, targetQuestionId);
     } finally {
       if (isCurrentRequest()) setLoading(false);
     }
-  }, [examId, clearQuestionState]);
+  }, [examId, clearQuestionState, loadGroup]);
 
   useEffect(() => {
     if (!open || !examId) {
@@ -183,13 +225,13 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切组或决策修订必须重新载入候选；即使两组分数相同也不能沿用上组的本地选择。
   useEffect(() => {
-    const decisionScore = selectedGroup?.decision?.score_candidate.score;
+    const decisionScore = currentGroup?.decision?.score_candidate.score;
     setScore(typeof decisionScore === "number" ? decisionScore : null);
-    const selection = selectedGroup?.decision?.rubric_selection.rubric_points;
+    const selection = currentGroup?.decision?.rubric_selection.rubric_points;
     setRubricPoints(Array.isArray(selection) ? selection.filter((item): item is string => typeof item === "string") : []);
-  }, [selectedGroup?.id, selectedGroup?.decision?.revision, selectedGroup?.decision?.score_candidate.score, selectedGroup?.decision?.rubric_selection.rubric_points]);
+  }, [currentGroup?.id, currentGroup?.decision?.revision, currentGroup?.decision?.score_candidate.score, currentGroup?.decision?.rubric_selection.rubric_points]);
 
-  const run = async (action: () => Promise<unknown>, success: string, targetQuestionId = questionId, targetExamId = examId, targetEpoch = questionEpochRef.current) => {
+  const run = async (action: () => Promise<unknown>, success: string, targetQuestionId = questionId, targetExamId = examId, targetEpoch = questionEpochRef.current, cursors = pageCursors) => {
     // 用户可能在写操作返回前切题；旧操作不能刷新新题、显示成功或覆盖新题的忙碌状态。
     const isCurrentOperation = () => contextRef.current.examId === targetExamId
       && contextRef.current.questionId === targetQuestionId
@@ -201,7 +243,7 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
       await action();
       if (!isCurrentOperation()) return false;
       message.success(success);
-      await load(targetQuestionId);
+      await load(targetQuestionId, cursors);
       return isCurrentOperation();
     } catch (error) {
       if (!isCurrentOperation()) return false;
@@ -214,7 +256,7 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
 
   const build = () => {
     const targetEpoch = questionEpochRef.current;
-    return run(() => buildAnswerGroups(examId, questionId), "答案分组候选已生成", questionId, examId, targetEpoch);
+    return run(() => buildAnswerGroups(examId, questionId), "答案分组候选已生成", questionId, examId, targetEpoch, [""]);
   };
   const reviewSample = (segmentId: string, outcome: "accepted" | "rejected") => {
     const group = currentGroup;
@@ -289,6 +331,7 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
     const readMaterial = readMaterialFor(group);
     // 已确认或已回滚的组不再显示抽检和候选编辑入口；这里只控制界面展示。
     const canReview = canManage && group.status !== "confirmed" && group.status !== "rolled_back";
+    const actionBusy = acting || detailLoading;
     return (
       <section>
         <Space direction="vertical" style={{ width: "100%" }} size="middle">
@@ -298,26 +341,27 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
             </Space>
             <Progress percent={group.minimum_sample ? Math.min(100, Math.round(group.reviewed_sample_count / group.minimum_sample * 100)) : 100} status={group.can_confirm ? "success" : "active"} />
           </div>
-          <AnswerGroupReviewWorkspace key={`${group.id}:${group.exam_question_snapshot_id}`} group={group} canReview={canReview} acting={acting} canReadReview={canReadReview} onNavigate={onNavigate} onReview={reviewSample} onRead={(value) => {
+          <AnswerGroupReviewWorkspace key={`${group.id}:${group.exam_question_snapshot_id}`} group={group} canReview={canReview} acting={actionBusy} canReadReview={canReadReview} onNavigate={onNavigate} onReview={reviewSample} onRead={(value) => {
                     // 图片显示回调也可能迟到；切题并再次返回同一题后，旧代次材料仍不能登记为已读。
                     if (!contextRef.current.open || contextRef.current.examId !== group.exam_id
                       || contextRef.current.questionId !== group.question_id || questionEpochRef.current !== targetEpoch) return;
                     if (value.group_id !== group.id || value.question.id !== group.question_id || value.question.exam_id !== group.exam_id) return;
-                    const currentMember = contextRef.current.groups.find(current => current.id === group.id)?.members.find(current => current.segment_id === value.member.segment_id);
+                    const activeGroup = contextRef.current.currentGroup;
+                    const currentMember = activeGroup?.id === group.id ? activeGroup.members.find(current => current.segment_id === value.member.segment_id) : undefined;
                     if (currentMember?.representation_hash !== value.member.representation_hash) return;
                     setSampleMaterials(current => ({ ...current, [`${group.id}:${value.member.segment_id}`]: value }));
                   }}/>
           {canReview ? (
             <section>
-              <Divider orientation="left">组评分候选</Divider>
+              <Divider titlePlacement="left">组评分候选</Divider>
               <Space wrap>
                 <InputNumber min={0} value={score} onChange={(value) => setScore(value === null ? null : Number(value))} placeholder="候选分数" />
                 <Select mode="multiple" style={{ minWidth: 320 }} value={rubricPoints} onChange={setRubricPoints} options={(readMaterial?.question.rubric?.points??[]).map(point=>({value:point.id,label:`${point.description} · ${point.score}分`}))} placeholder="先读取样本材料，再选择实际评分点" />
-                <Button loading={acting} disabled={!readMaterial} onClick={saveDecision}>保存候选</Button>
+                <Button loading={actionBusy} disabled={!readMaterial} onClick={saveDecision}>保存候选</Button>
                 <Tooltip title={blockReason ?? "抽检策略已满足"}>
                   <span>
                     <Popconfirm title="确认生成整组评分候选？" description="系统只写入可追溯候选，不会写最终成绩。" onConfirm={() => void confirm()}>
-                      <Button type="primary" disabled={Boolean(blockReason)} loading={acting}>确认组候选</Button>
+                      <Button type="primary" disabled={Boolean(blockReason)} loading={actionBusy}>确认组候选</Button>
                     </Popconfirm>
                   </span>
                 </Tooltip>
@@ -338,7 +382,7 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
 
   return (
     <>
-      <Drawer title="相似答案分组" width={1040} open={open} onClose={onClose} extra={<Button loading={loading} onClick={() => void load(questionId)}>刷新</Button>}>
+      <Drawer title="相似答案分组" width={1040} open={open} onClose={onClose} extra={<Button loading={loading} disabled={acting} onClick={() => void load(questionId, pageCursors)}>刷新</Button>}>
         <Alert
           type="info"
           showIcon
@@ -374,20 +418,30 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
                 bordered
                 dataSource={groups}
                 renderItem={(group) => (
-                  <List.Item className="answer-group-choice-item">
-                    <button type="button" className="answer-group-choice" aria-pressed={group.id === selectedGroup?.id} onClick={() => setSelectedGroupId(group.id)}>
-                      <span className="answer-group-choice-title"><span>{group.member_count} 份答案</span><Tag>{statusLabels[group.status] ?? "未知状态"}</Tag></span>
-                      <span className="answer-group-choice-description">同质性 {(group.homogeneity * 100).toFixed(1)}% · 抽检 {group.reviewed_sample_count}/{group.minimum_sample}</span>
+                  <List.Item className={styles.choiceItem}>
+                    <button type="button" className={styles.choice} aria-pressed={group.id === selectedGroupId} disabled={acting} onClick={() => {
+                      if (group.id !== selectedGroupId || detailError) void loadGroup(group.id, examId, questionId);
+                    }}>
+                      <span className={styles.choiceTitle}><span>{group.member_count} 份答案</span><Tag>{statusLabels[group.status] ?? "未知状态"}</Tag></span>
+                      <span className={styles.choiceDescription}>同质性 {(group.homogeneity * 100).toFixed(1)}% · 抽检 {group.reviewed_sample_count}/{group.minimum_sample}</span>
                     </button>
                   </List.Item>
                 )}
               />
-              {currentGroup ? renderSelectedGroup(currentGroup) : null}
+              <div>
+                {detailError ? <Alert type="error" showIcon message="答案组详情加载失败" description={detailError} /> : null}
+                {detailLoading && !currentGroup ? <span role="status">正在加载答案组详情</span> : null}
+                {currentGroup ? renderSelectedGroup(currentGroup) : null}
+              </div>
             </div>
           )}
+          {pageCursors.length > 1 || nextCursor ? <Space style={{ marginTop: 8 }}>
+            <Button disabled={pageCursors.length === 1 || loading || acting} onClick={() => void load(questionId, pageCursors.slice(0, -1), false)}>上一页</Button>
+            <Button disabled={!nextCursor || loading || acting} onClick={() => void load(questionId, [...pageCursors, nextCursor], false)}>下一页</Button>
+          </Space> : null}
         </Spin>
 
-        <Divider orientation="left">教师参考案例（仅已批准标准卷）</Divider>
+        <Divider titlePlacement="left">教师参考案例（仅已批准标准卷）</Divider>
         <List
           size="small"
           bordered
@@ -396,7 +450,7 @@ export function AnswerGroupingDrawer({ open, examId, initialQuestionId = "", ava
           renderItem={(item) => <List.Item><List.Item.Meta title={`${item.reference_score} / ${item.max_score} 分 · 标准卷 v${item.version}`} description={<Space direction="vertical" size={2}><span>{item.explanation}</span>{item.error_tags.length ? <><span>{item.error_tags.map((tag) => <Tag key={tag}>{typicalErrorLabel(tag)}</Tag>)}</span><details><summary>错误标签诊断</summary>{item.error_tags.join("、")}</details></> : null}</Space>} /></List.Item>}
         />
       </Drawer>
-      <Modal title={`回滚${questionLabel}的 ${currentGroup?.member_count ?? 0} 份候选`} open={rollbackOpen && Boolean(currentGroup)} confirmLoading={acting} okButtonProps={{ danger: true }} onOk={rollback} onCancel={() => { rollbackDialogRef.current += 1; setRollbackOpen(false); }}>
+      <Modal title={`回滚${questionLabel}的 ${currentGroup?.member_count ?? 0} 份候选`} open={rollbackOpen && Boolean(currentGroup)} confirmLoading={acting || detailLoading} okButtonProps={{ danger: true }} onOk={rollback} onCancel={() => { rollbackDialogRef.current += 1; setRollbackOpen(false); }}>
         <Alert type="warning" showIcon message={`当前为${questionLabel}，共 ${currentGroup?.member_count ?? 0} 份答案。回滚只撤销本次组候选，不会覆盖已形成的最终成绩事实。`} style={{ marginBottom: 12 }} />
         <Input.TextArea rows={3} value={rollbackReason} onChange={(event) => setRollbackReason(event.target.value)} placeholder="填写回滚原因，便于审计追溯" />
       </Modal>

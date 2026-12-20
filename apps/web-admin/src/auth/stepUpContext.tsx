@@ -188,14 +188,14 @@ export function StepUpDialog({ accountLabel, hidden = false }: Readonly<{ accoun
   return (
     <>
     {stepUp.feedback && !hidden ? <Alert type="info" showIcon closable message={stepUp.feedback} /> : null}
-    {/* 验证窗口必须高于发起操作的业务弹窗，避免等待一个被遮挡的密码框。 */}
+    {/* 验证窗口必须高于发起操作的业务弹窗。点击遮罩时仍保留待验证的操作。 */}
     <Modal
       open={stepUp.open && !hidden}
       zIndex={2000}
       title="确认你的身份"
       closable={!stepUp.loading}
       keyboard={!stepUp.loading}
-      maskClosable={false}
+      mask={{ closable: false }}
       footer={null}
       width={420}
       onCancel={stepUp.cancel}

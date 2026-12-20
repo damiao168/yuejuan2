@@ -264,8 +264,13 @@ FROM seed_observation o
 JOIN seed_task t ON t.tenant_id=o.tenant_id AND t.id=o.seed_task_id
 WHERE o.tenant_id=$1::uuid
  AND ($2='' OR o.exam_id::text=$2) AND ($3='' OR o.question_id::text=$3) AND ($4='' OR o.grader_id::text=$4)
- AND ` + auth.ExamCollectionPredicate("o.exam_id", 6) + `
-ORDER BY o.observed_at DESC,o.id DESC LIMIT $5`
+ AND ` + auth.ExamCollectionPredicate("o.exam_id", 6)
+	// 观察记录只追加；时间相同时用 ID 定序，权限与筛选条件继续约束每一页。
+	if filter.After.ID != "" {
+		query += ` AND (o.observed_at,o.id) < ($10::timestamptz,$11::uuid)`
+		args = append(args, filter.After.CreatedAt, filter.After.ID)
+	}
+	query += ` ORDER BY o.observed_at DESC,o.id DESC LIMIT $5`
 	rows, err := db.ReadQueryer(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

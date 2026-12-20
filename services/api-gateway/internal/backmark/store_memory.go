@@ -6,6 +6,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/org"
 )
 
 // MemoryStore 用于处理器和单元测试；来源事实经 SeedSource 注入，并在创建批次时复制到批次中。
@@ -32,11 +34,29 @@ func (s *MemoryStore) SeedSource(source SourceTask) {
 	s.sources[source.ReviewTaskID] = source
 }
 
+func (s *MemoryStore) TenantTimezone(context.Context, string) (string, error) {
+	return org.DefaultTenantTimezone, nil
+}
+
 func (s *MemoryStore) SelectSourceTasks(_ context.Context, _ string, _, _ string, selector Selector, limit int) ([]SourceTask, error) {
+	var location *time.Location
+	if selector.SchoolDateRange != nil {
+		var err error
+		location, err = time.LoadLocation(selector.SchoolDateRange.Timezone)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	selected := make([]SourceTask, 0, len(s.sources))
 	for _, source := range s.sources {
+		if dates := selector.SchoolDateRange; dates != nil {
+			date := source.GradedAt.In(location).Format(time.DateOnly)
+			if date < dates.From || date > dates.To {
+				continue
+			}
+		}
 		if matchesSource(source, selector) {
 			selected = append(selected, source)
 		}
@@ -418,6 +438,10 @@ func cloneItem(value Item) Item {
 }
 func cloneBatch(value Batch) Batch {
 	value.Selector.TaskIDs = append([]string(nil), value.Selector.TaskIDs...)
+	if value.Selector.SchoolDateRange != nil {
+		dates := *value.Selector.SchoolDateRange
+		value.Selector.SchoolDateRange = &dates
+	}
 	return value
 }
 func cloneGrade(value Grade) Grade {

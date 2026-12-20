@@ -7,7 +7,7 @@ import type { School } from "../../../api/org";
 
 afterEach(cleanup);
 it("真实教师表单要求初始密码及一致确认，管理员邀请不出现密码字段", async () => {
-  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addListener: vi.fn(), removeListener: vi.fn() });
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() });
   const submit = vi.fn();
   const invalid = vi.fn();
   let form!: FormInstance;

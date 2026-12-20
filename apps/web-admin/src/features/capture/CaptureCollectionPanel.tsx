@@ -3,8 +3,8 @@ import { Alert, App, Button, Empty, Input, Modal, Segmented, Space, type TableCo
 import { completeCaptureCollection, excludeCaptureFile, type CaptureCollectionEntry, type CaptureCollectionIssue, type CaptureCollectionSummary, type CompleteCaptureCollectionInput } from "../../api/captureCollection";
 import { cancelCaptureBatch, processCaptureBatch } from "../../api/capture";
 import { ApiClientError, getUserErrorMessage } from "../../api/client";
-import { ResponsiveTable } from "../../components/ResponsiveTable";
-import { StatusTag } from "../../components/StatusTag";
+import { ResponsiveTable } from "../../components/common/ResponsiveTable";
+import { StatusTag } from "../../components/common/StatusTag";
 
 const entryLabels: Record<CaptureCollectionEntry["status"], string> = {
   missing: "缺考", processing: "已交卷，处理中", needs_attention: "已交卷，待处理", ready: "已交卷", absent: "缺考",

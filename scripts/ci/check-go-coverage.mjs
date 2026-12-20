@@ -8,11 +8,14 @@ import { resolveTrustedExecutable } from "./trusted-executable.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const floors = JSON.parse(readFileSync(join(root, "contracts", "testing", "coverage-floor.json"), "utf8")).packages;
 
-export function parseCoverage(output) {
+export function parseCoverage(output, { scoped = false } = {}) {
   const coverage = new Map();
   const packagePrefix = /^ok\s+(\S+)\s+/gm;
   const lineBreak = /[\r\n\u2028\u2029]/g;
-  const coverageSuffix = /\bcoverage:\s+(\d+(?:\.\d+)?)% of statements\s*$/my;
+  // 只有显式按包插桩的 PostgreSQL 门禁接受 Go 输出的覆盖范围后缀。
+  const coverageSuffix = scoped
+    ? /\bcoverage:\s+(\d+(?:\.\d+)?)% of statements in \S+\s*$/my
+    : /\bcoverage:\s+(\d+(?:\.\d+)?)% of statements\s*$/my;
   let match;
   while ((match = packagePrefix.exec(output)) !== null) {
     // 原规则允许包名两侧与覆盖率后的空白跨行，任意说明文本只能位于当前行。

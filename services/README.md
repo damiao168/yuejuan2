@@ -10,12 +10,12 @@
 
 ## 独立计算 Worker
 
-以下目录是当前真实存在的独立 Worker：
+以下入口运行独立计算任务。
 
+- `api-gateway/cmd/edugrade-worker` 直接领取主观题任务，复用领域评分与事务结算，并与网关使用同一发布镜像。
 - `ocr-worker`：文字、手写内容与公式识别任务。
 - `page-processing-worker`：页面解码、配准、条码、切题和 OMR 处理。
 - `image-quality-worker`：答卷图像质量检测。
-- `subjective-grading-worker`：主观题评分任务执行。
 - `math-verification-worker`：数学表达式解析与验证。
 
 这些 Worker 独立运行，是因为它们具有不同语言或运行时、资源隔离、长时间异步任务、模型与图像计算、独立扩缩容等实际需求，而不是为了增加微服务数量。

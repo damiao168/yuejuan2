@@ -3,8 +3,8 @@ import { App, Button, Input, InputNumber, Pagination, Select, Tag } from "antd";
 import { Check, Pencil } from "lucide-react";
 import { getUserErrorMessage } from "../../api/client";
 import { generatePaperImportRubricDraft, type PaperImportDraftQuestion, type PaperImportJob, type PaperImportSourceRef, type Question, type RubricCandidate, type RubricPayload, type SuggestedRubricCandidate } from "../../api/papers";
-import { MathMarkdown } from "../../components/MathMarkdown";
-import { StructuredAnswerEditor } from "../../components/StructuredTeacherFields";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
+import { StructuredAnswerEditor } from "../shared/StructuredTeacherFields";
 import { questionTypeOptions } from "../../constants/examCatalog";
 import { RubricReviewEditor } from "./RubricReviewEditor";
 

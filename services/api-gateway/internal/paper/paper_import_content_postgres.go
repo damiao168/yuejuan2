@@ -95,6 +95,7 @@ func lockPaperImportContentQuestionsTx(ctx context.Context, tx *sql.Tx, tenantID
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var questionID string
 		if err = rows.Scan(&questionID); err != nil {

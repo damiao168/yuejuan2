@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 type MemoryStore struct {
@@ -172,6 +174,13 @@ func (s *MemoryStore) CreateScoringEvidence(_ context.Context, tenantID string, 
 	if tenantID == "" || ValidateScoringEvidence(input) != nil {
 		return ScoringEvidence{}, ErrInvalidInput
 	}
+	_, payload, err := prepareScoringEvidencePayload(input.Payload)
+	if err != nil {
+		return ScoringEvidence{}, err
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var snapshot ExamQuestionSnapshot
@@ -190,7 +199,7 @@ func (s *MemoryStore) CreateScoringEvidence(_ context.Context, tenantID string, 
 		ID: s.id("scoring-evidence"), TenantID: tenantID, SubmissionID: input.SubmissionID,
 		QuestionID: input.QuestionID, ExamQuestionSnapshotID: input.ExamQuestionSnapshotID,
 		EvidenceType: input.EvidenceType, SourceArtifactID: input.SourceArtifactID,
-		RubricCriterionKey: input.RubricCriterionKey, Payload: cloneMap(input.Payload),
+		RubricCriterionKey: input.RubricCriterionKey, Payload: payload,
 		BoundingBox: cloneBoundingBox(input.BoundingBox), Quality: cloneFloat(input.Quality), CreatedAt: time.Now().UTC(),
 	}
 	key := evidenceKey(tenantID, input.SubmissionID, input.QuestionID)
@@ -198,16 +207,31 @@ func (s *MemoryStore) CreateScoringEvidence(_ context.Context, tenantID string, 
 	return cloneScoringEvidence(item), nil
 }
 
-func (s *MemoryStore) ListScoringEvidence(_ context.Context, tenantID string, submissionID string, questionID string) ([]ScoringEvidence, error) {
+func (s *MemoryStore) ListScoringEvidence(_ context.Context, tenantID string, submissionID string, questionID string, after pagination.Cursor, requestedLimit int) (ScoringEvidencePage, error) {
+	if after.ID != "" && after.CreatedAt.IsZero() {
+		return ScoringEvidencePage{}, pagination.ErrInvalidCursor
+	}
+	limit := evidencePageLimit(requestedLimit)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	items := s.evidence[evidenceKey(tenantID, submissionID, questionID)]
-	out := make([]ScoringEvidence, len(items))
-	for index, item := range items {
-		out[index] = cloneScoringEvidence(item)
+	items := append([]ScoringEvidence(nil), s.evidence[evidenceKey(tenantID, submissionID, questionID)]...)
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID < items[j].ID
+		}
+		return items[i].CreatedAt.Before(items[j].CreatedAt)
+	})
+	out := make([]ScoringEvidence, 0, min(limit+1, len(items)))
+	for _, item := range items {
+		if after.ID != "" && (item.CreatedAt.Before(after.CreatedAt) || (item.CreatedAt.Equal(after.CreatedAt) && item.ID <= after.ID)) {
+			continue
+		}
+		out = append(out, cloneScoringEvidence(item))
+		if len(out) > limit {
+			break
+		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	return out, nil
+	return finishEvidencePage(out, limit), nil
 }
 
 func (s *MemoryStore) ensureProfiles(tenantID string) {

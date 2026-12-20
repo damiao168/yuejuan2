@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { login } from "./auth";
 import { ApiClientError, DesktopApiClient, normalizeBaseUrl } from "./client";
 
 describe("desktop API origin validation", () => {
@@ -61,4 +62,16 @@ describe("desktop API origin validation", () => {
       traceId: "trace-contract-001"
     });
   });
+});
+
+it("sends desktop device metadata with the access token request", async () => {
+  const client = new DesktopApiClient({ baseUrl: "https://grading.example.edu" });
+  const response = { access_token: "test-access-token" };
+  const request = vi.spyOn(client, "request").mockResolvedValue(response);
+  const payload = { tenant_code: "school", username: "teacher", password: "synthetic-password" };
+  expect(await login(client, payload)).toBe(response);
+  expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/token", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ ...payload, client_type: "desktop", device_name: "EduGrade Desktop" }),
+  }));
 });

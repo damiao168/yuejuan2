@@ -6,10 +6,81 @@ x-default-logging: &default-logging
     max-size: ${EDUGRADE_CONTAINER_LOG_MAX_SIZE:-10m}
     max-file: ${EDUGRADE_CONTAINER_LOG_MAX_FILES:-5}
 
+# 主观题执行默认可等待 810 秒。Docker 的强制结束时限还需留出结果上报时间。
+x-python-worker-stop-grace-period: &python-worker-stop-grace-period ${EDUGRADE_PYTHON_WORKER_STOP_GRACE_PERIOD:-15m}
+
+# 网关和 Go Worker 共用数据库、对象存储和模型配置，认证与监听凭据只给网关。
+x-go-job-environment: &go-job-environment
+  EDUGRADE_ENV: ${EDUGRADE_ENV}
+  EDUGRADE_OUTBOX_LOG_DISPATCH_ENABLED: ${EDUGRADE_OUTBOX_LOG_DISPATCH_ENABLED:-true}
+  EDUGRADE_LOG_LEVEL: ${EDUGRADE_LOG_LEVEL}
+  EDUGRADE_SHUTDOWN_TIMEOUT: ${EDUGRADE_SHUTDOWN_TIMEOUT}
+  EDUGRADE_WECHAT_LOGIN_ENABLED: ${EDUGRADE_WECHAT_LOGIN_ENABLED:-false}
+  SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+  EDUGRADE_POSTGRES_DSN: ${EDUGRADE_POSTGRES_DSN}
+  EDUGRADE_POSTGRES_DSN_FILE: ${EDUGRADE_POSTGRES_DSN_FILE:-}
+  EDUGRADE_POSTGRES_TENANT_RLS: ${EDUGRADE_POSTGRES_TENANT_RLS:-true}
+  EDUGRADE_POSTGRES_MAX_OPEN_CONNS: ${EDUGRADE_POSTGRES_MAX_OPEN_CONNS:-10}
+  # 未配置空闲数时交给网关按连接上限取最多 5，兼容只降低连接上限的部署。
+  EDUGRADE_POSTGRES_MAX_IDLE_CONNS: ${EDUGRADE_POSTGRES_MAX_IDLE_CONNS:-}
+  EDUGRADE_POSTGRES_CONN_MAX_LIFETIME: ${EDUGRADE_POSTGRES_CONN_MAX_LIFETIME:-30m}
+  EDUGRADE_POSTGRES_CONN_MAX_IDLE_TIME: ${EDUGRADE_POSTGRES_CONN_MAX_IDLE_TIME:-5m}
+  EDUGRADE_POSTGRES_STATEMENT_TIMEOUT: ${EDUGRADE_POSTGRES_STATEMENT_TIMEOUT:-60s}
+  EDUGRADE_POSTGRES_LOCK_TIMEOUT: ${EDUGRADE_POSTGRES_LOCK_TIMEOUT:-5s}
+  EDUGRADE_MINIO_ENDPOINT: minio:9000
+  EDUGRADE_MINIO_APP_ACCESS_KEY: ${EDUGRADE_MINIO_APP_ACCESS_KEY}
+  EDUGRADE_MINIO_APP_SECRET_KEY: ${EDUGRADE_MINIO_APP_SECRET_KEY}
+  EDUGRADE_MINIO_APP_ACCESS_KEY_FILE: ${EDUGRADE_MINIO_APP_ACCESS_KEY_FILE:-}
+  EDUGRADE_MINIO_APP_SECRET_KEY_FILE: ${EDUGRADE_MINIO_APP_SECRET_KEY_FILE:-}
+  EDUGRADE_MINIO_USE_SSL: ${EDUGRADE_MINIO_USE_SSL:-false}
+  EDUGRADE_MINIO_TLS_CA_FILE: ${EDUGRADE_MINIO_TLS_CA_FILE:-}
+  EDUGRADE_MINIO_TLS_SERVER_NAME: ${EDUGRADE_MINIO_TLS_SERVER_NAME:-}
+  EDUGRADE_FILE_BUCKET: ${EDUGRADE_FILE_BUCKET}
+  EDUGRADE_FILE_MAX_UPLOAD_BYTES: ${EDUGRADE_FILE_MAX_UPLOAD_BYTES}
+  EDUGRADE_CAPTURE_NATIVE_MULTIPART: ${EDUGRADE_CAPTURE_NATIVE_MULTIPART:-false}
+  EDUGRADE_FILE_ALLOWED_EXTENSIONS: ${EDUGRADE_FILE_ALLOWED_EXTENSIONS}
+  EDUGRADE_FILE_RECONCILIATION_INTERVAL: ${EDUGRADE_FILE_RECONCILIATION_INTERVAL:-24h}
+  EDUGRADE_FILE_RECONCILIATION_STALE_AFTER: ${EDUGRADE_FILE_RECONCILIATION_STALE_AFTER:-1h}
+  EDUGRADE_FILE_RECONCILIATION_BATCH_SIZE: ${EDUGRADE_FILE_RECONCILIATION_BATCH_SIZE:-200}
+  EDUGRADE_FILE_RECONCILIATION_OBJECT_LIMIT: ${EDUGRADE_FILE_RECONCILIATION_OBJECT_LIMIT:-1000}
+  EDUGRADE_BARCODE_ACTIVE_KEY_ID: ${EDUGRADE_BARCODE_ACTIVE_KEY_ID}
+  EDUGRADE_BARCODE_HMAC_KEYS: ${EDUGRADE_BARCODE_HMAC_KEYS}
+  EDUGRADE_BARCODE_HMAC_KEYS_FILE: ${EDUGRADE_BARCODE_HMAC_KEYS_FILE:-}
+  EDUGRADE_AI_GRADING_ENABLED: ${EDUGRADE_AI_GRADING_ENABLED:-false}
+  EDUGRADE_MATH_GRADING_V2_ENABLED: ${EDUGRADE_MATH_GRADING_V2_ENABLED:-false}
+  EDUGRADE_AI_IMAGE_PREFIX_CACHE_ENABLED: ${EDUGRADE_AI_IMAGE_PREFIX_CACHE_ENABLED:-false}
+  EDUGRADE_ALLOW_MOCK_AI: ${EDUGRADE_ALLOW_MOCK_AI:-false}
+  EDUGRADE_AI_SERVICE_URL: ${EDUGRADE_AI_SERVICE_URL}
+  EDUGRADE_DOCUMENT_AI_SERVICE_URL: ${EDUGRADE_DOCUMENT_AI_SERVICE_URL:-}
+  EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_GRADING_AGENT_TOKEN}
+  EDUGRADE_GRADING_AGENT_TOKEN_FILE: ${EDUGRADE_GRADING_AGENT_TOKEN_FILE:-}
+  EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY: ${EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY:-}
+  EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY_FILE: ${EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY_FILE:-}
+  EDUGRADE_MODEL_CREDENTIAL_KEYS: ${EDUGRADE_MODEL_CREDENTIAL_KEYS:-}
+  EDUGRADE_MODEL_CREDENTIAL_KEYS_FILE: ${EDUGRADE_MODEL_CREDENTIAL_KEYS_FILE:-}
+  # 文件模式由覆盖文件添加挂载，凭据的必填和独立性在预检及应用启动时校验。
+  EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY: ${EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY:-}
+  EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY_FILE: ${EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY_FILE:-}
+  EDUGRADE_AI_SERVICE_TIMEOUT: ${EDUGRADE_AI_SERVICE_TIMEOUT:-750s}
+  EDUGRADE_AI_SERVICE_MAX_RETRIES: ${EDUGRADE_AI_SERVICE_MAX_RETRIES:-0}
+  EDUGRADE_AI_MODEL_VERSION: ${EDUGRADE_AI_MODEL_VERSION:-}
+  EDUGRADE_AI_PROMPT_VERSION: ${EDUGRADE_AI_PROMPT_VERSION}
+  EDUGRADE_AI_MIN_CONFIDENCE: ${EDUGRADE_AI_MIN_CONFIDENCE:-0.8}
+  EDUGRADE_AI_PROVIDER_KEY: ${EDUGRADE_AI_PROVIDER_KEY:-openai_compatible}
+  EDUGRADE_AI_DEPLOYMENT_KEY: ${EDUGRADE_AI_DEPLOYMENT_KEY:-api-default}
+  EDUGRADE_AI_ADAPTER_TYPE: ${EDUGRADE_AI_ADAPTER_TYPE:-openai_compatible}
+  EDUGRADE_AI_DEPLOYMENT_REGION: ${EDUGRADE_AI_DEPLOYMENT_REGION:-external}
+  EDUGRADE_AI_CAPABILITY_PROFILE: ${EDUGRADE_AI_CAPABILITY_PROFILE:-local-pilot-v1}
+  EDUGRADE_SLOW_REQUEST_THRESHOLD: ${EDUGRADE_SLOW_REQUEST_THRESHOLD}
+
+# 容器名称由 Compose 项目生成。旧名称只作为项目默认网络的 DNS 别名，证书继续使用服务名。
+# 资源上限按容器实例计算，增加副本时需要同时核对主机总预算。
 services:
   postgres:
     image: ${EDUGRADE_POSTGRES_IMAGE:-postgres:16-alpine}
-    container_name: edugrade-postgres
+    networks:
+      default:
+        aliases: [edugrade-postgres]
     environment:
       POSTGRES_DB: ${EDUGRADE_POSTGRES_DB}
       POSTGRES_USER: ${EDUGRADE_POSTGRES_USER}
@@ -22,8 +93,10 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     mem_limit: ${EDUGRADE_POSTGRES_MEM_LIMIT:-2g}
+    cpus: ${EDUGRADE_POSTGRES_CPU_LIMIT:-2.0}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      # 客户端通过 TCP 连接。首次初始化的临时 Unix 套接字不能作为依赖服务启动条件。
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -32,30 +105,10 @@ services:
 
   redis:
     image: ${EDUGRADE_REDIS_IMAGE:-redis:7-alpine}
-    container_name: edugrade-redis
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ -z "$${EDUGRADE_REDIS_USERNAME}" ] || [ -z "$${EDUGRADE_REDIS_PASSWORD}" ]; then
-          echo "Redis ACL username and password are required; refusing to start unauthenticated" >&2
-          exit 1
-        fi
-        case "$${EDUGRADE_REDIS_USERNAME}" in
-          *[!A-Za-z0-9._-]*) echo "Redis ACL username contains unsupported characters" >&2; exit 1 ;;
-        esac
-        password_hash="$$(printf '%s' "$${EDUGRADE_REDIS_PASSWORD}" | sha256sum | cut -d ' ' -f 1)"
-        printf 'user default off\nuser %s on #%s ~* +@all -@admin -@dangerous\n' \
-          "$${EDUGRADE_REDIS_USERNAME}" "$${password_hash}" > /tmp/users.acl
-        chmod 600 /tmp/users.acl
-        if [ "$${EDUGRADE_REDIS_TLS_ENABLED}" = "true" ]; then
-          exec redis-server --appendonly yes --aclfile /tmp/users.acl --port 0 --tls-port 6379 \
-            --tls-cert-file /run/secrets/redis/server.crt \
-            --tls-key-file /run/secrets/redis/server.key \
-            --tls-ca-cert-file /run/secrets/redis/ca.crt \
-            --tls-auth-clients no
-        fi
-        exec redis-server --appendonly yes --aclfile /tmp/users.acl
+    networks:
+      default:
+        aliases: [edugrade-redis]
+    command: ["/bin/sh", "/usr/local/bin/edugrade-redis-runtime.sh", "serve"]
     environment:
       EDUGRADE_REDIS_USERNAME: ${EDUGRADE_REDIS_USERNAME:-edugrade-api}
       EDUGRADE_REDIS_PASSWORD: ${EDUGRADE_REDIS_PASSWORD}
@@ -66,9 +119,16 @@ services:
     volumes:
       - redis_data:/data
       - ${EDUGRADE_REDIS_CERTS_DIR:-./certs/redis}:/run/secrets/redis:ro
+      - type: bind
+        source: ./redis/redis-runtime.sh
+        target: /usr/local/bin/edugrade-redis-runtime.sh
+        read_only: true
+        bind:
+          create_host_path: false
     mem_limit: ${EDUGRADE_REDIS_MEM_LIMIT:-512m}
+    cpus: ${EDUGRADE_REDIS_CPU_LIMIT:-1.0}
     healthcheck:
-      test: ["CMD-SHELL", "if [ \"$${EDUGRADE_REDIS_TLS_ENABLED}\" = \"true\" ]; then redis-cli --tls --cacert /run/secrets/redis/ca.crt --sni \"$${EDUGRADE_REDIS_TLS_SERVER_NAME}\" -h redis --user \"$${EDUGRADE_REDIS_USERNAME}\" -a \"$${EDUGRADE_REDIS_PASSWORD}\" ping; else redis-cli --user \"$${EDUGRADE_REDIS_USERNAME}\" -a \"$${EDUGRADE_REDIS_PASSWORD}\" ping; fi | grep -q PONG"]
+      test: ["CMD", "/bin/sh", "/usr/local/bin/edugrade-redis-runtime.sh", "health"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -77,11 +137,16 @@ services:
 
   minio:
     image: ${EDUGRADE_MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z}
-    container_name: edugrade-minio
+    networks:
+      default:
+        aliases: [edugrade-minio]
     command: server --certs-dir /root/.minio/certs /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${EDUGRADE_MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${EDUGRADE_MINIO_ROOT_PASSWORD}
+      # 按上传创建时间回收没有登记的分片。已登记会话另由后台任务协调取消。
+      MINIO_API_STALE_UPLOADS_EXPIRY: 168h
+      MINIO_API_STALE_UPLOADS_CLEANUP_INTERVAL: 6h
       EDUGRADE_MINIO_USE_SSL: ${EDUGRADE_MINIO_USE_SSL:-false}
     ports:
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_MINIO_API_PORT:-9000}:9000"
@@ -91,6 +156,7 @@ services:
       - ${EDUGRADE_MINIO_CERTS_DIR:-./certs/minio}:/root/.minio/certs:ro
       - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/root/.mc/certs/CAs:ro
     mem_limit: ${EDUGRADE_MINIO_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_MINIO_CPU_LIMIT:-2.0}
     healthcheck:
       test: ["CMD-SHELL", "scheme=http; if [ \"$${EDUGRADE_MINIO_USE_SSL}\" = \"true\" ]; then scheme=https; fi; mc alias set health \"$${scheme}://minio:9000\" \"$${MINIO_ROOT_USER}\" \"$${MINIO_ROOT_PASSWORD}\" >/dev/null && mc ready health"]
       interval: 10s
@@ -100,16 +166,30 @@ services:
     restart: unless-stopped
 
   qdrant:
+    profiles: ["vector-search"]
     image: ${EDUGRADE_QDRANT_IMAGE:-qdrant/qdrant:v1.14.1}
-    container_name: edugrade-qdrant
+    networks:
+      default:
+        aliases: [edugrade-qdrant]
     environment:
-      QDRANT__SERVICE__API_KEY: ${EDUGRADE_QDRANT_API_KEY:?EDUGRADE_QDRANT_API_KEY is required; see infra/docker-compose/README.md upgrade notes}
+      QDRANT__SERVICE__API_KEY: ${EDUGRADE_QDRANT_API_KEY:-}
+    # Compose 也会插值未启用的 profile；密钥检查放在容器启动时，默认核心配置不要求向量服务凭据。
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ "$${#QDRANT__SERVICE__API_KEY}" -lt 32 ]; then
+          echo "EDUGRADE_QDRANT_API_KEY must contain at least 32 characters for vector-search" >&2
+          exit 1
+        fi
+        exec ./entrypoint.sh
     ports:
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_QDRANT_HTTP_PORT:-6333}:6333"
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_QDRANT_GRPC_PORT:-6334}:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     mem_limit: ${EDUGRADE_QDRANT_MEM_LIMIT:-2g}
+    cpus: ${EDUGRADE_QDRANT_CPU_LIMIT:-2.0}
     healthcheck:
       test: ["CMD-SHELL", "grep -qi ':18BD' /proc/net/tcp"]
       interval: 10s
@@ -120,118 +200,35 @@ services:
 
   # 迁移任务用数据库锁串行执行，并把每份 SQL 与其校验记录放在同一事务；历史文件不得改写。
   db-migrate:
-    image: ${EDUGRADE_POSTGRES_IMAGE:-postgres:16-alpine}
-    container_name: edugrade-db-migrate
+    build:
+      context: ../..
+      dockerfile: services/api-gateway/Dockerfile
+      target: db-migrate
+      args:
+        GO_BUILD_IMAGE: ${EDUGRADE_GO_BUILD_IMAGE:-golang:1.26.11-alpine}
+        API_RUNTIME_IMAGE: ${EDUGRADE_API_RUNTIME_IMAGE:-alpine:3.22}
+        GOPROXY: ${EDUGRADE_GO_PROXY:-}
+    image: ${EDUGRADE_DB_MIGRATE_IMAGE:-edugrade/db-migrate:local}
     profiles: ["tools"]
     environment:
-      EDUGRADE_POSTGRES_ADMIN_DSN: ${EDUGRADE_POSTGRES_ADMIN_DSN}
+      EDUGRADE_POSTGRES_ADMIN_DSN: ${EDUGRADE_POSTGRES_ADMIN_DSN:-}
+      EDUGRADE_POSTGRES_ADMIN_DSN_FILE: ${EDUGRADE_POSTGRES_ADMIN_DSN_FILE:-}
       EDUGRADE_POSTGRES_APP_USER: ${EDUGRADE_POSTGRES_APP_USER}
-      EDUGRADE_POSTGRES_APP_PASSWORD: ${EDUGRADE_POSTGRES_APP_PASSWORD}
+      EDUGRADE_POSTGRES_APP_PASSWORD: ${EDUGRADE_POSTGRES_APP_PASSWORD:-}
+      EDUGRADE_POSTGRES_APP_PASSWORD_FILE: ${EDUGRADE_POSTGRES_APP_PASSWORD_FILE:-}
       EDUGRADE_MIGRATION_BASELINE_VERSION: ${EDUGRADE_MIGRATION_BASELINE_VERSION:-}
-    volumes:
-      - ../../services/api-gateway/migrations:/migrations:ro
     depends_on:
       postgres:
         condition: service_healthy
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        lock_log="$$(mktemp)"
-        lock_app="edugrade-migrate-$${HOSTNAME}"
-        case "$${EDUGRADE_POSTGRES_APP_USER}" in
-          ''|*[!A-Za-z0-9_]*) echo "EDUGRADE_POSTGRES_APP_USER has an invalid role name" >&2; exit 45;;
-        esac
-        if [ "$${#EDUGRADE_POSTGRES_APP_USER}" -gt 63 ] || [ "$${#EDUGRADE_POSTGRES_APP_PASSWORD}" -lt 32 ]; then
-          echo "PostgreSQL application identity does not meet deployment requirements" >&2
-          exit 45
-        fi
-        PGAPPNAME="$${lock_app}" psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT pg_advisory_lock(19770428061); SELECT pg_sleep(86400)" >"$${lock_log}" 2>&1 &
-        lock_pid="$$!"
-        cleanup_lock() {
-          PGAPPNAME=edugrade-migrate-cleanup psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$${lock_app}' AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
-          kill "$${lock_pid}" 2>/dev/null || true
-          wait "$${lock_pid}" 2>/dev/null || true
-          rm -f "$${lock_log}"
-        }
-        trap cleanup_lock EXIT INT TERM
-        acquired=false
-        for attempt in $$(seq 1 120); do
-          if ! kill -0 "$${lock_pid}" 2>/dev/null; then cat "$${lock_log}" >&2; exit 44; fi
-          lock_granted="$$(PGAPPNAME=edugrade-migrate-probe psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND a.application_name = '$${lock_app}')")"
-          if [ "$${lock_granted}" = "t" ]; then acquired=true; break; fi
-          sleep 1
-        done
-        if [ "$${acquired}" != "true" ]; then echo "timed out acquiring migration advisory lock" >&2; exit 44; fi
-        psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -v ON_ERROR_STOP=1 -c "
-          CREATE TABLE IF NOT EXISTS schema_migration (
-            filename TEXT PRIMARY KEY,
-            checksum TEXT NOT NULL,
-            applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-          )"
-        tracked_count="$$(psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT count(*) FROM schema_migration")"
-        legacy_schema="$$(psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT CASE WHEN to_regclass('public.tenant') IS NULL THEN 0 ELSE 1 END")"
-        if [ "$${tracked_count}" = "0" ] && [ "$${legacy_schema}" = "1" ]; then
-          if [ -z "$${EDUGRADE_MIGRATION_BASELINE_VERSION}" ]; then
-            echo "existing schema has no migration history; set an explicit EDUGRADE_MIGRATION_BASELINE_VERSION after verifying the schema" >&2
-            exit 42
-          fi
-          if [ "$${EDUGRADE_MIGRATION_BASELINE_VERSION}" != "000020" ]; then
-            echo "unsupported baseline version; this release has a verified fingerprint only for 000020" >&2
-            exit 42
-          fi
-          psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -v ON_ERROR_STOP=1 -f /migrations/baseline/000020_fingerprint.sql
-          found_baseline=false
-          for file in /migrations/*.sql; do
-            filename="$$(basename "$${file}")"
-            checksum="$$(sha256sum "$${file}" | awk '{print $$1}')"
-            psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -v ON_ERROR_STOP=1 -c "INSERT INTO schema_migration (filename, checksum) VALUES ('$${filename}', '$${checksum}') ON CONFLICT (filename) DO NOTHING"
-            echo "baselined $${filename}"
-            case "$${filename}" in "$${EDUGRADE_MIGRATION_BASELINE_VERSION}"_*) found_baseline=true; break;; esac
-          done
-          if [ "$${found_baseline}" != "true" ]; then echo "baseline migration file not found" >&2; exit 42; fi
-        fi
-        for file in /migrations/*.sql; do
-          filename="$$(basename "$${file}")"
-          checksum="$$(sha256sum "$${file}" | awk '{print $$1}')"
-          stored="$$(psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -Atc "SELECT checksum FROM schema_migration WHERE filename = '$${filename}'")"
-          if [ -n "$${stored}" ]; then
-            if [ "$${stored}" != "$${checksum}" ]; then
-              # One deployed 000155 draft has a known checksum. Keep its true
-              # history intact; 000162 adds the guards missing from that draft.
-              if [ "$${filename}" = "000155_subjective_multi_agent_panel.sql" ] &&
-                 [ "$${stored}" = "dfca807d099fe84d1f12d522c232c4120a617d31e2b659cc9e4426ae15c60c23" ] &&
-                 [ "$${checksum}" = "82db290ede117015fe4dbd7d5d3c6a7ec1328f2713c9eb4ba2425e66ac82a146" ] &&
-                 [ -f /migrations/000162_subjective_panel_legacy_hardening.sql ]; then
-                echo "recognized historical 000155 panel schema; preserving checksum until 000162 hardening"
-                continue
-              fi
-              echo "checksum mismatch for applied migration $${filename}" >&2
-              exit 43
-            fi
-            echo "skipping $${filename}"
-            continue
-          fi
-          echo "applying $${filename}"
-          { cat "$${file}"; printf "\nINSERT INTO schema_migration (filename, checksum) VALUES ('%s', '%s');\n" "$${filename}" "$${checksum}"; } |
-            psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -v ON_ERROR_STOP=1 -1
-        done
-        psql "$${EDUGRADE_POSTGRES_ADMIN_DSN}" -v ON_ERROR_STOP=1 \
-          --set=app_user="$${EDUGRADE_POSTGRES_APP_USER}" \
-          --set=app_password="$${EDUGRADE_POSTGRES_APP_PASSWORD}" <<'SQL'
-        SELECT format(
-          'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
-          :'app_user', :'app_password'
-        ) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_user') \gexec
-        SELECT format(
-          'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L',
-          :'app_user', :'app_password'
-        ) \gexec
-        SELECT format('GRANT edugrade_tenant_runtime TO %I', :'app_user') \gexec
-        SQL
+    mem_limit: ${EDUGRADE_DB_MIGRATE_MEM_LIMIT:-256m}
+    cpus: ${EDUGRADE_DB_MIGRATE_CPUS:-1.0}
+    restart: "no"
 
   minio-init:
     image: ${EDUGRADE_MINIO_MC_IMAGE:-quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z}
-    container_name: edugrade-minio-init
+    networks:
+      default:
+        aliases: [edugrade-minio-init]
     profiles: ["tools"]
     environment:
       EDUGRADE_MINIO_ROOT_USER: ${EDUGRADE_MINIO_ROOT_USER}
@@ -246,6 +243,8 @@ services:
       minio:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-ec"]
+    mem_limit: ${EDUGRADE_MINIO_INIT_MEM_LIMIT:-128m}
+    cpus: ${EDUGRADE_MINIO_INIT_CPU_LIMIT:-1.0}
     command:
       - |
         scheme=http
@@ -254,7 +253,7 @@ services:
         mc mb --ignore-existing "edugrade/$${EDUGRADE_FILE_BUCKET}"
         mc anonymous set none "edugrade/$${EDUGRADE_FILE_BUCKET}"
         cat >/tmp/edugrade-app-policy.json <<EOF
-        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::$${EDUGRADE_FILE_BUCKET}"]},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::$${EDUGRADE_FILE_BUCKET}/*"]}]}
+        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::$${EDUGRADE_FILE_BUCKET}"]},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::$${EDUGRADE_FILE_BUCKET}/*"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload"],"Resource":["arn:aws:s3:::$${EDUGRADE_FILE_BUCKET}/tenant/*/files/*"]}]}
         EOF
         mc admin policy create edugrade edugrade-app /tmp/edugrade-app-policy.json
         mc admin user add edugrade "$${EDUGRADE_MINIO_APP_ACCESS_KEY}" "$${EDUGRADE_MINIO_APP_SECRET_KEY}"
@@ -262,7 +261,7 @@ services:
         mc ls "edugrade/$${EDUGRADE_FILE_BUCKET}"
 
   api-gateway:
-    build:
+    build: &api-build
       context: ../..
       dockerfile: services/api-gateway/Dockerfile
       args:
@@ -273,19 +272,24 @@ services:
         BUILD_TIME: ${EDUGRADE_BUILD_TIME:-unknown}
         IMAGE_DIGEST: ${EDUGRADE_IMAGE_DIGEST:-unknown}
         RELEASE_ID: ${EDUGRADE_RELEASE_ID:-local}
-        SCHEMA_VERSION: ${EDUGRADE_SCHEMA_VERSION:-000233}
+        SCHEMA_VERSION: ${EDUGRADE_SCHEMA_VERSION:-000321}
         GOPROXY: ${EDUGRADE_GO_PROXY:-}
-    image: ${EDUGRADE_API_GATEWAY_IMAGE:-edugrade/api-gateway:local}
-    container_name: edugrade-api-gateway
-    environment:
-      EDUGRADE_ENV: ${EDUGRADE_ENV}
+    image: &api-image ${EDUGRADE_API_GATEWAY_IMAGE:-edugrade/api-gateway:local}
+    networks:
+      default:
+        aliases: [edugrade-api-gateway]
+    environment: &api-gateway-environment
+      <<: *go-job-environment
+      EDUGRADE_ENABLE_EMBEDDED_WORKERS: "false"
       EDUGRADE_SERVICE_NAME: api-gateway
       EDUGRADE_HTTP_HOST: 0.0.0.0
       EDUGRADE_HTTP_PORT: 8080
+      EDUGRADE_ROUTINE_IMAGE_ACCESS_LOG: ${EDUGRADE_ROUTINE_IMAGE_ACCESS_LOG:-false}
+      # 指标仅供容器内网抓取；固定端口与 Prometheus 配置一起维护，不映射宿主机。
+      EDUGRADE_METRICS_HOST: 0.0.0.0
+      EDUGRADE_METRICS_PORT: 9091
       EDUGRADE_TRUSTED_PROXY_CIDRS: ${EDUGRADE_TRUSTED_PROXY_CIDRS:?Configure the nginx proxy address}
-      EDUGRADE_LOG_LEVEL: ${EDUGRADE_LOG_LEVEL}
       EDUGRADE_READINESS_TIMEOUT: ${EDUGRADE_READINESS_TIMEOUT}
-      EDUGRADE_SHUTDOWN_TIMEOUT: ${EDUGRADE_SHUTDOWN_TIMEOUT}
       EDUGRADE_SESSION_TTL: ${EDUGRADE_SESSION_TTL}
       EDUGRADE_REMEMBERED_SESSION_TTL: ${EDUGRADE_REMEMBERED_SESSION_TTL:-720h}
       EDUGRADE_PUBLIC_SESSION_TTL: ${EDUGRADE_PUBLIC_SESSION_TTL:-4h}
@@ -297,7 +301,6 @@ services:
       EDUGRADE_SESSION_COOKIE_SECURE: ${EDUGRADE_SESSION_COOKIE_SECURE}
       EDUGRADE_AUTH_RISK_MODE: ${EDUGRADE_AUTH_RISK_MODE:-shadow}
       EDUGRADE_DEVICE_BINDING_TTL: ${EDUGRADE_DEVICE_BINDING_TTL:-4320h}
-      EDUGRADE_WECHAT_LOGIN_ENABLED: ${EDUGRADE_WECHAT_LOGIN_ENABLED:-false}
       EDUGRADE_WECHAT_APP_ID: ${EDUGRADE_WECHAT_APP_ID:-}
       EDUGRADE_WECHAT_APP_SECRET: ${EDUGRADE_WECHAT_APP_SECRET:-}
       EDUGRADE_WECHAT_APP_SECRET_FILE: ${EDUGRADE_WECHAT_APP_SECRET_FILE:-}
@@ -305,26 +308,17 @@ services:
       EDUGRADE_WECHAT_CHALLENGE_TTL: ${EDUGRADE_WECHAT_CHALLENGE_TTL:-5m}
       EDUGRADE_HTTP_MAX_HEADER_BYTES: ${EDUGRADE_HTTP_MAX_HEADER_BYTES}
       EDUGRADE_MAX_REQUEST_BODY_BYTES: ${EDUGRADE_MAX_REQUEST_BODY_BYTES}
+      EDUGRADE_IDEMPOTENCY_RESOURCE_HASH_V2: ${EDUGRADE_IDEMPOTENCY_RESOURCE_HASH_V2:-false}
       EDUGRADE_HTTP_READ_HEADER_TIMEOUT: ${EDUGRADE_HTTP_READ_HEADER_TIMEOUT:-5s}
       EDUGRADE_HTTP_READ_TIMEOUT: ${EDUGRADE_HTTP_READ_TIMEOUT:-15s}
-      EDUGRADE_HTTP_WRITE_TIMEOUT: ${EDUGRADE_HTTP_WRITE_TIMEOUT:-780s}
+      EDUGRADE_HTTP_WRITE_TIMEOUT: ${EDUGRADE_HTTP_WRITE_TIMEOUT:-60s}
       EDUGRADE_HTTP_IDLE_TIMEOUT: ${EDUGRADE_HTTP_IDLE_TIMEOUT:-60s}
       EDUGRADE_INTERNAL_TLS_PORT: ${EDUGRADE_INTERNAL_TLS_PORT:-0}
       EDUGRADE_INTERNAL_TLS_CERT_FILE: ${EDUGRADE_INTERNAL_TLS_CERT_FILE:-}
       EDUGRADE_INTERNAL_TLS_KEY_FILE: ${EDUGRADE_INTERNAL_TLS_KEY_FILE:-}
-      SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
       EDUGRADE_CORS_ALLOWED_ORIGINS: ${EDUGRADE_CORS_ALLOWED_ORIGINS}
       EDUGRADE_CORS_ALLOWED_METHODS: ${EDUGRADE_CORS_ALLOWED_METHODS}
       EDUGRADE_CORS_ALLOWED_HEADERS: ${EDUGRADE_CORS_ALLOWED_HEADERS}
-      EDUGRADE_POSTGRES_DSN: ${EDUGRADE_POSTGRES_DSN}
-      EDUGRADE_POSTGRES_DSN_FILE: ${EDUGRADE_POSTGRES_DSN_FILE:-}
-      EDUGRADE_POSTGRES_TENANT_RLS: ${EDUGRADE_POSTGRES_TENANT_RLS:-true}
-      EDUGRADE_POSTGRES_MAX_OPEN_CONNS: ${EDUGRADE_POSTGRES_MAX_OPEN_CONNS:-10}
-      EDUGRADE_POSTGRES_MAX_IDLE_CONNS: ${EDUGRADE_POSTGRES_MAX_IDLE_CONNS:-5}
-      EDUGRADE_POSTGRES_CONN_MAX_LIFETIME: ${EDUGRADE_POSTGRES_CONN_MAX_LIFETIME:-30m}
-      EDUGRADE_POSTGRES_CONN_MAX_IDLE_TIME: ${EDUGRADE_POSTGRES_CONN_MAX_IDLE_TIME:-5m}
-      EDUGRADE_POSTGRES_STATEMENT_TIMEOUT: ${EDUGRADE_POSTGRES_STATEMENT_TIMEOUT:-60s}
-      EDUGRADE_POSTGRES_LOCK_TIMEOUT: ${EDUGRADE_POSTGRES_LOCK_TIMEOUT:-5s}
       EDUGRADE_REDIS_ADDR: redis:6379
       EDUGRADE_REDIS_USERNAME: ${EDUGRADE_REDIS_USERNAME:-edugrade-api}
       EDUGRADE_REDIS_PASSWORD: ${EDUGRADE_REDIS_PASSWORD}
@@ -334,59 +328,23 @@ services:
       EDUGRADE_REDIS_TLS_CA_FILE: ${EDUGRADE_REDIS_TLS_CA_FILE:-}
       EDUGRADE_REDIS_TLS_SERVER_NAME: ${EDUGRADE_REDIS_TLS_SERVER_NAME:-}
       EDUGRADE_AUTH_LIMITER_FAIL_CLOSED: ${EDUGRADE_AUTH_LIMITER_FAIL_CLOSED:-false}
-      EDUGRADE_MINIO_ENDPOINT: minio:9000
-      EDUGRADE_MINIO_APP_ACCESS_KEY: ${EDUGRADE_MINIO_APP_ACCESS_KEY}
-      EDUGRADE_MINIO_APP_SECRET_KEY: ${EDUGRADE_MINIO_APP_SECRET_KEY}
-      EDUGRADE_MINIO_APP_ACCESS_KEY_FILE: ${EDUGRADE_MINIO_APP_ACCESS_KEY_FILE:-}
-      EDUGRADE_MINIO_APP_SECRET_KEY_FILE: ${EDUGRADE_MINIO_APP_SECRET_KEY_FILE:-}
-      EDUGRADE_MINIO_USE_SSL: ${EDUGRADE_MINIO_USE_SSL:-false}
-      EDUGRADE_MINIO_TLS_CA_FILE: ${EDUGRADE_MINIO_TLS_CA_FILE:-}
-      EDUGRADE_MINIO_TLS_SERVER_NAME: ${EDUGRADE_MINIO_TLS_SERVER_NAME:-}
-      EDUGRADE_FILE_BUCKET: ${EDUGRADE_FILE_BUCKET}
-      EDUGRADE_FILE_MAX_UPLOAD_BYTES: ${EDUGRADE_FILE_MAX_UPLOAD_BYTES}
-      EDUGRADE_FILE_ALLOWED_EXTENSIONS: ${EDUGRADE_FILE_ALLOWED_EXTENSIONS}
-      EDUGRADE_FILE_RECONCILIATION_INTERVAL: ${EDUGRADE_FILE_RECONCILIATION_INTERVAL:-24h}
-      EDUGRADE_FILE_RECONCILIATION_STALE_AFTER: ${EDUGRADE_FILE_RECONCILIATION_STALE_AFTER:-1h}
-      EDUGRADE_FILE_RECONCILIATION_BATCH_SIZE: ${EDUGRADE_FILE_RECONCILIATION_BATCH_SIZE:-200}
-      EDUGRADE_FILE_RECONCILIATION_OBJECT_LIMIT: ${EDUGRADE_FILE_RECONCILIATION_OBJECT_LIMIT:-1000}
-      EDUGRADE_BARCODE_ACTIVE_KEY_ID: ${EDUGRADE_BARCODE_ACTIVE_KEY_ID}
-      EDUGRADE_BARCODE_HMAC_KEYS: ${EDUGRADE_BARCODE_HMAC_KEYS}
-      EDUGRADE_BARCODE_HMAC_KEYS_FILE: ${EDUGRADE_BARCODE_HMAC_KEYS_FILE:-}
-      EDUGRADE_QDRANT_URL: ${EDUGRADE_QDRANT_URL}
-      EDUGRADE_QDRANT_API_KEY: ${EDUGRADE_QDRANT_API_KEY}
+      EDUGRADE_AUTH_SESSION_GRANT_CACHE_ENABLED: ${EDUGRADE_AUTH_SESSION_GRANT_CACHE_ENABLED:-false}
+      EDUGRADE_QDRANT_URL: ${EDUGRADE_QDRANT_URL:-}
+      EDUGRADE_QDRANT_API_KEY: ${EDUGRADE_QDRANT_API_KEY:-}
       EDUGRADE_QDRANT_API_KEY_FILE: ${EDUGRADE_QDRANT_API_KEY_FILE:-}
-      EDUGRADE_AI_GRADING_ENABLED: ${EDUGRADE_AI_GRADING_ENABLED:-false}
-      EDUGRADE_MATH_GRADING_V2_ENABLED: ${EDUGRADE_MATH_GRADING_V2_ENABLED:-false}
-      EDUGRADE_AI_IMAGE_PREFIX_CACHE_ENABLED: ${EDUGRADE_AI_IMAGE_PREFIX_CACHE_ENABLED:-false}
-      EDUGRADE_ALLOW_MOCK_AI: ${EDUGRADE_ALLOW_MOCK_AI:-false}
-      EDUGRADE_AI_SERVICE_URL: ${EDUGRADE_AI_SERVICE_URL}
       EDUGRADE_SCHOOL_ASSISTANT_SEARCH_URL: ${EDUGRADE_SCHOOL_ASSISTANT_SEARCH_URL:-}
+      EDUGRADE_ASSISTANT_REQUESTS_PER_MINUTE: ${EDUGRADE_ASSISTANT_REQUESTS_PER_MINUTE:-0}
+      EDUGRADE_MANAGED_CHAT_REQUESTS_PER_MINUTE: ${EDUGRADE_MANAGED_CHAT_REQUESTS_PER_MINUTE:-0}
       EDUGRADE_ASSISTANT_DIRECT_ANSWER_ENABLED: ${EDUGRADE_ASSISTANT_DIRECT_ANSWER_ENABLED:-false}
       EDUGRADE_ASSISTANT_MEMORY_DISABLED: ${EDUGRADE_ASSISTANT_MEMORY_DISABLED:-false}
       EDUGRADE_ASSISTANT_CACHE_COALESCING_DISABLED: ${EDUGRADE_ASSISTANT_CACHE_COALESCING_DISABLED:-false}
-      EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_GRADING_AGENT_TOKEN}
-      EDUGRADE_GRADING_AGENT_TOKEN_FILE: ${EDUGRADE_GRADING_AGENT_TOKEN_FILE:-}
-      EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY: ${EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY:?Generate a unique model credential key}
-      EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY_FILE: ${EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY_FILE:-}
-      EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY: ${EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY:?Generate an independent review evidence key}
-      EDUGRADE_AI_SERVICE_TIMEOUT: ${EDUGRADE_AI_SERVICE_TIMEOUT:-750s}
-      EDUGRADE_AI_SERVICE_MAX_RETRIES: ${EDUGRADE_AI_SERVICE_MAX_RETRIES:-0}
-      EDUGRADE_AI_MODEL_VERSION: ${EDUGRADE_AI_MODEL_VERSION}
-      EDUGRADE_AI_PROMPT_VERSION: ${EDUGRADE_AI_PROMPT_VERSION}
-      EDUGRADE_AI_MIN_CONFIDENCE: ${EDUGRADE_AI_MIN_CONFIDENCE:-0.8}
-      EDUGRADE_AI_PROVIDER_KEY: ${EDUGRADE_AI_PROVIDER_KEY:-local}
-      EDUGRADE_AI_DEPLOYMENT_KEY: ${EDUGRADE_AI_DEPLOYMENT_KEY:-local-qwen3-4b-q4-k-m}
-      EDUGRADE_AI_ADAPTER_TYPE: ${EDUGRADE_AI_ADAPTER_TYPE:-local_llama_cpp}
-      EDUGRADE_AI_DEPLOYMENT_REGION: ${EDUGRADE_AI_DEPLOYMENT_REGION:-on_premise}
-      EDUGRADE_AI_CAPABILITY_PROFILE: ${EDUGRADE_AI_CAPABILITY_PROFILE:-local-pilot-v1}
-      EDUGRADE_SLOW_REQUEST_THRESHOLD: ${EDUGRADE_SLOW_REQUEST_THRESHOLD}
       EDUGRADE_WORKER_HEARTBEAT_STALE_AFTER: ${EDUGRADE_WORKER_HEARTBEAT_STALE_AFTER:-30s}
       EDUGRADE_BOOTSTRAP_TENANT_CODE: ${EDUGRADE_BOOTSTRAP_TENANT_CODE:-platform}
       EDUGRADE_BOOTSTRAP_ROLE_CODE: ${EDUGRADE_BOOTSTRAP_ROLE_CODE:-platform_admin}
       EDUGRADE_BOOTSTRAP_USERNAME: ${EDUGRADE_BOOTSTRAP_USERNAME:-platform_admin}
       EDUGRADE_BOOTSTRAP_DISPLAY_NAME: ${EDUGRADE_BOOTSTRAP_DISPLAY_NAME:-Platform Admin}
       EDUGRADE_BOOTSTRAP_PASSWORD: ${EDUGRADE_BOOTSTRAP_PASSWORD:-}
-    volumes:
+    volumes: &api-gateway-volumes
       - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
       - ${EDUGRADE_REDIS_CA_DIR:-./certs/redis-ca}:/run/secrets/redis-ca:ro
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
@@ -394,18 +352,53 @@ services:
     ports:
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_API_PORT:-8080}:8080"
     mem_limit: ${EDUGRADE_API_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_API_CPU_LIMIT:-2.0}
     depends_on:
+      edugrade-worker:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       minio:
         condition: service_healthy
-    healthcheck:
+    healthcheck: &api-gateway-health
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/health/ready | grep -q '\"status\":\"ready\"'"]
       interval: 10s
       timeout: 5s
       retries: 18
+    logging: *default-logging
+    restart: unless-stopped
+
+  edugrade-worker:
+    # 后台与网关共用已签名的镜像；入口不同，消耗的数据库连接池独立。
+    # 使用 Compose 项目分配容器名，以便副本共享服务名并独立探活。
+    build: *api-build
+    image: *api-image
+    entrypoint: ["edugrade-worker"]
+    environment:
+      <<: *go-job-environment
+      EDUGRADE_WORKER_ATTEMPT_RETENTION_ENABLED: ${EDUGRADE_WORKER_ATTEMPT_RETENTION_ENABLED:-false}
+      EDUGRADE_POSTGRES_MAX_OPEN_CONNS: ${EDUGRADE_WORKER_POSTGRES_MAX_OPEN_CONNS:-5}
+      EDUGRADE_POSTGRES_MAX_IDLE_CONNS: ${EDUGRADE_WORKER_POSTGRES_MAX_IDLE_CONNS:-2}
+      EDUGRADE_METRICS_HOST: 0.0.0.0
+      EDUGRADE_METRICS_PORT: 9091
+    volumes:
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
+      - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9091/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+    mem_limit: ${EDUGRADE_GO_WORKER_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_GO_WORKER_CPU_LIMIT:-2.0}
+    stop_grace_period: ${EDUGRADE_GO_WORKER_STOP_GRACE_PERIOD:-30s}
     logging: *default-logging
     restart: unless-stopped
 
@@ -417,46 +410,128 @@ services:
         VITE_API_BASE_URL: ${EDUGRADE_WEB_API_BASE_URL:-}
         VITE_RELEASE_ID: ${EDUGRADE_RELEASE_ID:-local}
         NODE_BUILD_IMAGE: ${EDUGRADE_NODE_BUILD_IMAGE:-node:24-alpine}
-        WEB_RUNTIME_IMAGE: ${EDUGRADE_WEB_RUNTIME_IMAGE:-nginx:1.29-alpine}
+        WEB_RUNTIME_IMAGE: ${EDUGRADE_WEB_RUNTIME_IMAGE:-nginxinc/nginx-unprivileged:1.29-alpine}
     image: ${EDUGRADE_WEB_ADMIN_IMAGE:-edugrade/web-admin:local}
-    container_name: edugrade-web-admin
+    networks:
+      default:
+        aliases: [edugrade-web-admin]
+    mem_limit: ${EDUGRADE_WEB_ADMIN_MEM_LIMIT:-256m}
+    cpus: ${EDUGRADE_WEB_ADMIN_CPU_LIMIT:-1.0}
     depends_on:
       api-gateway:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/health | grep -q web-admin"]
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/health | grep -q web-admin"]
       interval: 10s
       timeout: 5s
       retries: 12
     logging: *default-logging
     restart: unless-stopped
 
-  grading-agent:
+  student-portal:
+    profiles: [student-portal]
+    build:
+      context: ../..
+      dockerfile: apps/student-portal/Dockerfile
+      target: runtime
+      args:
+        NODE_BUILD_IMAGE: ${EDUGRADE_NODE_BUILD_IMAGE:-node:24-alpine}
+        WEB_RUNTIME_IMAGE: ${EDUGRADE_WEB_RUNTIME_IMAGE:-nginxinc/nginx-unprivileged:1.29-alpine}
+    image: ${EDUGRADE_STUDENT_PORTAL_IMAGE:-edugrade/student-portal:local}
+    # 独立学生域由部署方的边缘代理接入，静态容器不直接暴露到宿主机。
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: ${EDUGRADE_WEB_ADMIN_MEM_LIMIT:-256m}
+    cpus: ${EDUGRADE_WEB_ADMIN_CPU_LIMIT:-1.0}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/health | grep -q student-portal"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+    restart: unless-stopped
+
+  student-api-gateway:
+    profiles: [student-portal]
+    # 与管理网关共用发布镜像和存储，入口的会话 Cookie 与跨域策略独立。
+    image: *api-image
+    environment:
+      <<: *api-gateway-environment
+      EDUGRADE_SERVICE_NAME: student-api-gateway
+      EDUGRADE_SESSION_COOKIE_NAME: ${EDUGRADE_STUDENT_SESSION_COOKIE_NAME:-edugrade_student_session}
+      EDUGRADE_DEVICE_COOKIE_NAME: ${EDUGRADE_STUDENT_DEVICE_COOKIE_NAME:-edugrade_student_device}
+      EDUGRADE_SESSION_COOKIE_SECURE: "true"
+      EDUGRADE_CORS_ALLOWED_ORIGINS: ""
+      EDUGRADE_TRUSTED_PROXY_CIDRS: ${EDUGRADE_STUDENT_PROXY_IP:-172.30.24.11}/32
+      EDUGRADE_WECHAT_LOGIN_ENABLED: "false"
+      EDUGRADE_BOOTSTRAP_PASSWORD: ""
+      EDUGRADE_METRICS_PORT: 0
+    volumes: *api-gateway-volumes
+    mem_limit: ${EDUGRADE_API_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_API_CPU_LIMIT:-2.0}
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    healthcheck: *api-gateway-health
+    logging: *default-logging
+    restart: unless-stopped
+
+  student-edge:
+    profiles: [student-portal]
+    image: ${EDUGRADE_NGINX_IMAGE:-nginx:1.29-alpine}
+    networks:
+      default:
+        ipv4_address: ${EDUGRADE_STUDENT_PROXY_IP:-172.30.24.11}
+    volumes:
+      - ./nginx/student-origin.example.conf:/etc/nginx/conf.d/default.conf:ro
+    # 宿主机的 HTTPS 终止层使用这个回源端口，静态站和网关都留在项目私网。
+    ports:
+      - "127.0.0.1:${EDUGRADE_STUDENT_EDGE_PORT:-8092}:80"
+    mem_limit: ${EDUGRADE_NGINX_MEM_LIMIT:-256m}
+    cpus: ${EDUGRADE_NGINX_CPU_LIMIT:-1.0}
+    depends_on:
+      student-portal:
+        condition: service_healthy
+      student-api-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/health | grep -q student-portal"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+    restart: unless-stopped
+
+  grading-agent: &agent-runtime
+    # 未分离时保留现有入口。显式分离后不允许文档请求占用评分进程。
+    command: ["python", "-m", "grading_agent${EDUGRADE_DOCUMENT_AI_SERVICE_URL:+.grading_service}"]
     build:
       context: ../..
       dockerfile: ai-services/Dockerfile
       args:
         AI_PYTHON_IMAGE: ${EDUGRADE_AI_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
     image: ${EDUGRADE_GRADING_AGENT_IMAGE:-edugrade/grading-agent:local}
-    container_name: edugrade-grading-agent
-    environment:
+    networks:
+      default:
+        aliases: [edugrade-grading-agent]
+    environment: &agent-environment
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_GRADING_AGENT_HOST: 0.0.0.0
       EDUGRADE_GRADING_AGENT_PORT: 8100
+      EDUGRADE_GRADING_AGENT_WORKERS: ${EDUGRADE_GRADING_AGENT_WORKERS:-1}
       EDUGRADE_GRADING_AGENT_TOKEN: ${EDUGRADE_GRADING_AGENT_TOKEN}
-      EDUGRADE_GRADING_MODEL_BASE_URL: ${EDUGRADE_GRADING_MODEL_BASE_URL}
-      EDUGRADE_GRADING_MODEL_API_KEY: ${EDUGRADE_GRADING_MODEL_API_KEY}
-      EDUGRADE_GRADING_MODEL_NAME: ${EDUGRADE_GRADING_MODEL_NAME:-qwen3-4b-q4-k-m}
-      EDUGRADE_GRADING_MODEL_VERSION: ${EDUGRADE_AI_MODEL_VERSION}
-      EDUGRADE_GRADING_PROVIDER_KEY: ${EDUGRADE_AI_PROVIDER_KEY:-local}
-      EDUGRADE_GRADING_DEPLOYMENT_KEY: ${EDUGRADE_AI_DEPLOYMENT_KEY:-local-qwen3-4b-q4-k-m}
-      EDUGRADE_GRADING_ADAPTER_TYPE: ${EDUGRADE_AI_ADAPTER_TYPE:-local_llama_cpp}
-      EDUGRADE_GRADING_DEPLOYMENT_REGION: ${EDUGRADE_AI_DEPLOYMENT_REGION:-on_premise}
+      EDUGRADE_GRADING_MODEL_BASE_URL: ${EDUGRADE_GRADING_MODEL_BASE_URL:-}
+      EDUGRADE_GRADING_MODEL_API_KEY: ${EDUGRADE_GRADING_MODEL_API_KEY:-}
+      EDUGRADE_GRADING_MODEL_NAME: ${EDUGRADE_GRADING_MODEL_NAME:-}
+      EDUGRADE_GRADING_MODEL_VERSION: ${EDUGRADE_AI_MODEL_VERSION:-}
+      EDUGRADE_GRADING_PROVIDER_KEY: ${EDUGRADE_AI_PROVIDER_KEY:-openai_compatible}
+      EDUGRADE_GRADING_DEPLOYMENT_KEY: ${EDUGRADE_AI_DEPLOYMENT_KEY:-api-default}
+      EDUGRADE_GRADING_ADAPTER_TYPE: ${EDUGRADE_AI_ADAPTER_TYPE:-openai_compatible}
+      EDUGRADE_GRADING_DEPLOYMENT_REGION: ${EDUGRADE_AI_DEPLOYMENT_REGION:-external}
       EDUGRADE_GRADING_CAPABILITY_PROFILE: ${EDUGRADE_AI_CAPABILITY_PROFILE:-local-pilot-v1}
       EDUGRADE_GRADING_PROMPT_VERSION: ${EDUGRADE_AI_PROMPT_VERSION}
       EDUGRADE_GRADING_MODEL_TIMEOUT_SECONDS: ${EDUGRADE_GRADING_MODEL_TIMEOUT_SECONDS:-600}
-      # 留空时不接受参考图调用；显式配置的是许可回调 Gateway 根地址，生产需 HTTPS。
-      EDUGRADE_GRADING_MATERIAL_CALLBACK_BASE_URL: ${EDUGRADE_GRADING_MATERIAL_CALLBACK_BASE_URL:-}
+      EDUGRADE_GRADING_MODEL_CONTEXT_TOKENS: "${EDUGRADE_GRADING_MODEL_CONTEXT_TOKENS:-4096}"
       EDUGRADE_GRADING_MODEL_MAX_OUTPUT_TOKENS: ${EDUGRADE_GRADING_MODEL_MAX_OUTPUT_TOKENS:-512}
       EDUGRADE_GRADING_MODEL_READY_TIMEOUT_SECONDS: ${EDUGRADE_GRADING_MODEL_READY_TIMEOUT_SECONDS:-3}
       EDUGRADE_GRADING_MODEL_READINESS_CACHE_SECONDS: ${EDUGRADE_GRADING_MODEL_READINESS_CACHE_SECONDS:-10}
@@ -471,49 +546,66 @@ services:
       EDUGRADE_TEMPLATE_ANALYSIS_RETENTION_SECONDS: ${EDUGRADE_TEMPLATE_ANALYSIS_RETENTION_SECONDS:-604800}
       EDUGRADE_TEMPLATE_ANALYSIS_MAX_FILES: ${EDUGRADE_TEMPLATE_ANALYSIS_MAX_FILES:-1000}
       EDUGRADE_TEMPLATE_ANALYSIS_MAX_BYTES: ${EDUGRADE_TEMPLATE_ANALYSIS_MAX_BYTES:-268435456}
-      # 仅带隔离 OCR 层的镜像可以启用；预热或识别失败时保留候选供人工核对。
-      EDUGRADE_TEMPLATE_LOCAL_OCR_ENABLED: ${EDUGRADE_TEMPLATE_LOCAL_OCR_ENABLED:-false}
       EDUGRADE_GRADING_AGENT_TLS_CERT_FILE: ${EDUGRADE_GRADING_AGENT_TLS_CERT_FILE:-/run/secrets/grading-agent-tls/server.crt}
       EDUGRADE_GRADING_AGENT_TLS_KEY_FILE: ${EDUGRADE_GRADING_AGENT_TLS_KEY_FILE:-/run/secrets/grading-agent-tls/server.key}
-      EDUGRADE_GRADING_AGENT_HEALTH_URL: ${EDUGRADE_GRADING_AGENT_HEALTH_URL:-https://grading-agent:8100/health}
+      EDUGRADE_GRADING_AGENT_HEALTH_URL: ${EDUGRADE_GRADING_AGENT_HEALTH_URL:-https://grading-agent:8100/ready}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
     volumes:
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
       - ${EDUGRADE_GRADING_AGENT_TLS_CERTS_DIR:-./certs/grading-agent}:/run/secrets/grading-agent-tls:ro
       - template_analysis_diagnostics:/app/diagnostics/template-analysis
-      - ${EDUGRADE_TEMPLATE_LOCAL_OCR_MODELS_DIR:-../../.cache/ocr-models/official_models}:/opt/template-ocr/models:ro
     mem_limit: ${EDUGRADE_GRADING_AGENT_MEM_LIMIT:-2g}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    cpus: ${EDUGRADE_GRADING_AGENT_CPU_LIMIT:-2.0}
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os,urllib.request; urllib.request.urlopen(os.environ['EDUGRADE_GRADING_AGENT_HEALTH_URL'],timeout=3).read()\""]
+      # 旧环境变量可能仍指向 /health。容器就绪还需检查已配置的模型和回执存储。
+      test: ["CMD", "python", "-c", "import os,urllib.parse,urllib.request; urllib.request.urlopen(urllib.parse.urljoin(os.environ['EDUGRADE_GRADING_AGENT_HEALTH_URL'],'/ready'),timeout=3).read()"]
       interval: 10s
       timeout: 5s
       retries: 12
     logging: *default-logging
     restart: unless-stopped
 
+  document-ai-service:
+    <<: *agent-runtime
+    profiles: [document-ai]
+    command: ["python", "-m", "grading_agent.document_ai_service"]
+    networks:
+      default:
+        aliases: [edugrade-document-ai-service]
+    environment:
+      <<: *agent-environment
+      EDUGRADE_GRADING_AGENT_WORKERS: ${EDUGRADE_DOCUMENT_AI_WORKERS:-1}
+      EDUGRADE_GRADING_AGENT_TLS_CERT_FILE: /run/secrets/document-ai-tls/server.crt
+      EDUGRADE_GRADING_AGENT_TLS_KEY_FILE: /run/secrets/document-ai-tls/server.key
+      EDUGRADE_GRADING_AGENT_HEALTH_URL: https://document-ai-service:8100/ready
+    # 文档进程使用独立证书，不挂载评分回执密钥或 Redis 口令。
+    volumes:
+      - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+      - ${EDUGRADE_DOCUMENT_AI_TLS_CERTS_DIR:-./certs/document-ai-service}:/run/secrets/document-ai-tls:ro
+      - template_analysis_diagnostics:/app/diagnostics/template-analysis
+    mem_limit: ${EDUGRADE_DOCUMENT_AI_MEM_LIMIT:-2g}
+    cpus: ${EDUGRADE_DOCUMENT_AI_CPU_LIMIT:-2.0}
+
   ocr-worker:
     build:
       context: ../..
       dockerfile: services/ocr-worker/Dockerfile
       args:
-        INSTALL_PADDLEOCR: ${EDUGRADE_OCR_INSTALL_PADDLEOCR:-true}
-        INSTALL_PADDLEOCR_HPI: ${EDUGRADE_OCR_INSTALL_PADDLEOCR_HPI:-false}
         OCR_PYTHON_IMAGE: ${EDUGRADE_OCR_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
         PIP_INDEX_URL: ${EDUGRADE_PYPI_INDEX_URL:-https://pypi.org/simple}
-        DEBIAN_MIRROR: ${EDUGRADE_DEBIAN_MIRROR:-http://deb.debian.org/debian}
-        DEBIAN_SECURITY_MIRROR: ${EDUGRADE_DEBIAN_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
     image: ${EDUGRADE_OCR_WORKER_IMAGE:-edugrade/ocr-worker:local}
-    container_name: edugrade-ocr-worker
     profiles: ["ocr"]
+    stop_grace_period: *python-worker-stop-grace-period
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+      EDUGRADE_WORKER_OBJECT_ORIGIN: ${EDUGRADE_WORKER_OBJECT_ORIGIN:-}
+      EDUGRADE_WORKER_OBJECT_CA_FILE: ${EDUGRADE_WORKER_OBJECT_CA_FILE:-/run/secrets/minio-ca/ca.crt}
       EDUGRADE_OCR_WORKER_TENANT_CODE: ${EDUGRADE_OCR_WORKER_TENANT_CODE}
       EDUGRADE_OCR_WORKER_USERNAME: ${EDUGRADE_OCR_WORKER_USERNAME}
       EDUGRADE_OCR_WORKER_PASSWORD: ${EDUGRADE_OCR_WORKER_PASSWORD}
+      EDUGRADE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_WORKER_HEALTH_MAX_AGE:-120}
       EDUGRADE_OCR_ENGINE: ${EDUGRADE_OCR_ENGINE}
       EDUGRADE_OCR_ENGINE_VERSION: ${EDUGRADE_OCR_ENGINE_VERSION}
       EDUGRADE_OCR_MODEL_VERSION: ${EDUGRADE_OCR_MODEL_VERSION}
@@ -522,14 +614,8 @@ services:
       EDUGRADE_OCR_BATCH_SIZE: ${EDUGRADE_OCR_BATCH_SIZE}
       EDUGRADE_OCR_DEVICE: ${EDUGRADE_OCR_DEVICE}
       EDUGRADE_OCR_PREPROCESS_PROFILE: ${EDUGRADE_OCR_PREPROCESS_PROFILE}
-      EDUGRADE_OCR_CPU_THREADS: ${EDUGRADE_OCR_CPU_THREADS:-4}
-      EDUGRADE_OCR_ENABLE_MKLDNN: ${EDUGRADE_OCR_ENABLE_MKLDNN:-auto}
-      EDUGRADE_OCR_ENABLE_HPI: ${EDUGRADE_OCR_ENABLE_HPI:-false}
-      EDUGRADE_OCR_USE_TEXTLINE_ORIENTATION: ${EDUGRADE_OCR_USE_TEXTLINE_ORIENTATION:-true}
-      EDUGRADE_OCR_TEXT_DET_LIMIT_TYPE: ${EDUGRADE_OCR_TEXT_DET_LIMIT_TYPE:-min}
-      EDUGRADE_OCR_TEXT_DET_LIMIT_SIDE_LEN: ${EDUGRADE_OCR_TEXT_DET_LIMIT_SIDE_LEN:-64}
-      EDUGRADE_OCR_TEXT_RECOGNITION_BATCH_SIZE: ${EDUGRADE_OCR_TEXT_RECOGNITION_BATCH_SIZE:-1}
-      EDUGRADE_OCR_WORKER_ID: ${EDUGRADE_OCR_WORKER_ID}
+      EDUGRADE_OCR_WORKER_ID: ${EDUGRADE_OCR_WORKER_ID:-ocr-worker}
+      EDUGRADE_WORKER_REPLICA_IDENTITY: "true"
       EDUGRADE_OCR_LEASE_SECONDS: ${EDUGRADE_OCR_LEASE_SECONDS:-300}
       EDUGRADE_OCR_HEARTBEAT_INTERVAL: ${EDUGRADE_OCR_HEARTBEAT_INTERVAL:-10}
       EDUGRADE_OCR_HEARTBEAT_TIMEOUT: ${EDUGRADE_OCR_HEARTBEAT_TIMEOUT:-3}
@@ -541,8 +627,8 @@ services:
     mem_limit: ${EDUGRADE_OCR_WORKER_MEM_LIMIT:-4g}
     cpus: ${EDUGRADE_OCR_WORKER_CPU_LIMIT:-4.0}
     volumes:
-      - ${EDUGRADE_OCR_MODEL_CACHE_DIR:-../../.cache/ocr-models}:/home/ocr-worker/.paddlex
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
     depends_on:
       api-gateway:
         condition: service_healthy
@@ -551,18 +637,21 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  # 与普通 OCR 共用镜像，但只领取数学识别任务；缓存目录相同，进程和资源额度独立。
+  # 与普通 OCR 共用镜像，但只领取数学识别任务；独立设置进程和资源额度。
   math-recognition-worker:
     image: ${EDUGRADE_OCR_WORKER_IMAGE:-edugrade/ocr-worker:local}
-    container_name: edugrade-math-recognition-worker
     profiles: ["ocr"]
+    stop_grace_period: *python-worker-stop-grace-period
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+      EDUGRADE_WORKER_OBJECT_ORIGIN: ${EDUGRADE_WORKER_OBJECT_ORIGIN:-}
+      EDUGRADE_WORKER_OBJECT_CA_FILE: ${EDUGRADE_WORKER_OBJECT_CA_FILE:-/run/secrets/minio-ca/ca.crt}
       EDUGRADE_OCR_WORKER_TENANT_CODE: ${EDUGRADE_OCR_WORKER_TENANT_CODE}
       EDUGRADE_OCR_WORKER_USERNAME: ${EDUGRADE_OCR_WORKER_USERNAME}
       EDUGRADE_OCR_WORKER_PASSWORD: ${EDUGRADE_OCR_WORKER_PASSWORD}
+      EDUGRADE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_WORKER_HEALTH_MAX_AGE:-120}
       EDUGRADE_OCR_ENGINE: ${EDUGRADE_OCR_ENGINE}
       EDUGRADE_OCR_ENGINE_VERSION: ${EDUGRADE_OCR_ENGINE_VERSION}
       EDUGRADE_OCR_MODEL_VERSION: ${EDUGRADE_OCR_MODEL_VERSION}
@@ -572,6 +661,7 @@ services:
       EDUGRADE_OCR_DEVICE: ${EDUGRADE_OCR_DEVICE}
       EDUGRADE_OCR_PREPROCESS_PROFILE: ${EDUGRADE_OCR_PREPROCESS_PROFILE}
       EDUGRADE_OCR_WORKER_ID: math-recognition-worker-1
+      EDUGRADE_WORKER_REPLICA_IDENTITY: "true"
       EDUGRADE_OCR_LEASE_SECONDS: ${EDUGRADE_OCR_LEASE_SECONDS:-300}
       EDUGRADE_OCR_HEARTBEAT_INTERVAL: ${EDUGRADE_OCR_HEARTBEAT_INTERVAL:-10}
       EDUGRADE_OCR_HEARTBEAT_TIMEOUT: ${EDUGRADE_OCR_HEARTBEAT_TIMEOUT:-3}
@@ -583,8 +673,8 @@ services:
     mem_limit: ${EDUGRADE_MATH_RECOGNITION_WORKER_MEM_LIMIT:-4g}
     cpus: ${EDUGRADE_MATH_RECOGNITION_WORKER_CPU_LIMIT:-4.0}
     volumes:
-      - ${EDUGRADE_OCR_MODEL_CACHE_DIR:-../../.cache/ocr-models}:/home/ocr-worker/.paddlex
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
     depends_on:
       api-gateway:
         condition: service_healthy
@@ -593,18 +683,21 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  # 试卷公式单独消费任务并使用更长租约；主模型与回退模型都可能占用本容器内存。
+  # 试卷公式单独消费任务并使用更长租约；用于完成升级前已排队的公式任务。
   paper-formula-worker:
     image: ${EDUGRADE_PAPER_FORMULA_WORKER_IMAGE:-${EDUGRADE_OCR_WORKER_IMAGE:-edugrade/ocr-worker:local}}
-    container_name: edugrade-paper-formula-worker
     profiles: ["ocr"]
+    stop_grace_period: *python-worker-stop-grace-period
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+      EDUGRADE_WORKER_OBJECT_ORIGIN: ${EDUGRADE_WORKER_OBJECT_ORIGIN:-}
+      EDUGRADE_WORKER_OBJECT_CA_FILE: ${EDUGRADE_WORKER_OBJECT_CA_FILE:-/run/secrets/minio-ca/ca.crt}
       EDUGRADE_OCR_WORKER_TENANT_CODE: ${EDUGRADE_OCR_WORKER_TENANT_CODE}
       EDUGRADE_OCR_WORKER_USERNAME: ${EDUGRADE_OCR_WORKER_USERNAME}
       EDUGRADE_OCR_WORKER_PASSWORD: ${EDUGRADE_OCR_WORKER_PASSWORD}
+      EDUGRADE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_WORKER_HEALTH_MAX_AGE:-120}
       EDUGRADE_OCR_ENGINE: ${EDUGRADE_OCR_ENGINE}
       EDUGRADE_OCR_ENGINE_VERSION: ${EDUGRADE_OCR_ENGINE_VERSION}
       EDUGRADE_OCR_MODEL_VERSION: ${EDUGRADE_OCR_MODEL_VERSION}
@@ -614,6 +707,7 @@ services:
       EDUGRADE_OCR_DEVICE: ${EDUGRADE_OCR_DEVICE}
       EDUGRADE_OCR_PREPROCESS_PROFILE: ${EDUGRADE_OCR_PREPROCESS_PROFILE}
       EDUGRADE_OCR_WORKER_ID: paper-formula-worker-1
+      EDUGRADE_WORKER_REPLICA_IDENTITY: "true"
       EDUGRADE_OCR_LEASE_SECONDS: ${EDUGRADE_PAPER_FORMULA_LEASE_SECONDS:-900}
       EDUGRADE_OCR_HEARTBEAT_INTERVAL: ${EDUGRADE_OCR_HEARTBEAT_INTERVAL:-10}
       EDUGRADE_OCR_HEARTBEAT_TIMEOUT: ${EDUGRADE_OCR_HEARTBEAT_TIMEOUT:-3}
@@ -628,14 +722,11 @@ services:
       EDUGRADE_FORMULA_MAX_PADDING_PIXELS: ${EDUGRADE_FORMULA_MAX_PADDING_PIXELS:-96}
       EDUGRADE_FORMULA_MAX_PADDING_HEIGHT_RATIO: ${EDUGRADE_FORMULA_MAX_PADDING_HEIGHT_RATIO:-0.75}
       EDUGRADE_FORMULA_RENDER_SIMILARITY_THRESHOLD: ${EDUGRADE_FORMULA_RENDER_SIMILARITY_THRESHOLD:-0.34}
-      EDUGRADE_FORMULA_MODEL_LIFECYCLE: ${EDUGRADE_FORMULA_MODEL_LIFECYCLE:-auto}
-      EDUGRADE_FORMULA_DEPLOYMENT_PROFILE_PATH: ${EDUGRADE_FORMULA_DEPLOYMENT_PROFILE_PATH:-/home/ocr-worker/.paddlex/edugrade/formula-deployment-profile.json}
-      EDUGRADE_FORMULA_PREWARM_FALLBACK: ${EDUGRADE_FORMULA_PREWARM_FALLBACK:-false}
     mem_limit: ${EDUGRADE_PAPER_FORMULA_WORKER_MEM_LIMIT:-8g}
     cpus: ${EDUGRADE_PAPER_FORMULA_WORKER_CPU_LIMIT:-4.0}
     volumes:
-      - ${EDUGRADE_OCR_MODEL_CACHE_DIR:-../../.cache/ocr-models}:/home/ocr-worker/.paddlex
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
     depends_on:
       api-gateway:
         condition: service_healthy
@@ -649,54 +740,29 @@ services:
       args:
         QUALITY_PYTHON_IMAGE: ${EDUGRADE_QUALITY_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
     image: ${EDUGRADE_IMAGE_QUALITY_WORKER_IMAGE:-edugrade/image-quality-worker:local}
-    container_name: edugrade-image-quality-worker
     profiles: ["quality"]
+    stop_grace_period: *python-worker-stop-grace-period
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+      EDUGRADE_WORKER_OBJECT_ORIGIN: ${EDUGRADE_WORKER_OBJECT_ORIGIN:-}
+      EDUGRADE_WORKER_OBJECT_CA_FILE: ${EDUGRADE_WORKER_OBJECT_CA_FILE:-/run/secrets/minio-ca/ca.crt}
       EDUGRADE_IMAGE_QUALITY_TENANT_CODE: ${EDUGRADE_IMAGE_QUALITY_TENANT_CODE}
       EDUGRADE_IMAGE_QUALITY_USERNAME: ${EDUGRADE_IMAGE_QUALITY_USERNAME}
       EDUGRADE_IMAGE_QUALITY_PASSWORD: ${EDUGRADE_IMAGE_QUALITY_PASSWORD}
-      EDUGRADE_IMAGE_QUALITY_BATCH_SIZE: ${EDUGRADE_IMAGE_QUALITY_BATCH_SIZE:-1}
+      EDUGRADE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_WORKER_HEALTH_MAX_AGE:-120}
+      EDUGRADE_IMAGE_QUALITY_CONCURRENCY: ${EDUGRADE_IMAGE_QUALITY_CONCURRENCY:-1}
+      EDUGRADE_IMAGE_QUALITY_BATCH_SIZE: ${EDUGRADE_IMAGE_QUALITY_BATCH_SIZE:-}
       EDUGRADE_IMAGE_QUALITY_LEASE_SECONDS: ${EDUGRADE_IMAGE_QUALITY_LEASE_SECONDS}
       EDUGRADE_IMAGE_QUALITY_POLL_INTERVAL: ${EDUGRADE_IMAGE_QUALITY_POLL_INTERVAL}
-      EDUGRADE_IMAGE_QUALITY_WORKER_ID: ${EDUGRADE_IMAGE_QUALITY_WORKER_ID}
+      EDUGRADE_IMAGE_QUALITY_WORKER_ID: ${EDUGRADE_IMAGE_QUALITY_WORKER_ID:-image-quality-worker}
+      EDUGRADE_WORKER_REPLICA_IDENTITY: "true"
     volumes:
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
     mem_limit: ${EDUGRADE_IMAGE_QUALITY_MEM_LIMIT:-2g}
-    depends_on:
-      api-gateway:
-        condition: service_healthy
-    logging: *default-logging
-    restart: unless-stopped
-
-  subjective-grading-worker:
-    build:
-      context: ../..
-      dockerfile: services/subjective-grading-worker/Dockerfile
-      args:
-        SUBJECTIVE_PYTHON_IMAGE: ${EDUGRADE_SUBJECTIVE_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
-    image: ${EDUGRADE_SUBJECTIVE_GRADING_WORKER_IMAGE:-edugrade/subjective-grading-worker:local}
-    container_name: edugrade-subjective-grading-worker
-    profiles: ["subjective-grading"]
-    environment:
-      EDUGRADE_ENV: ${EDUGRADE_ENV}
-      EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
-      SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
-      EDUGRADE_SUBJECTIVE_WORKER_TENANT_CODE: ${EDUGRADE_SUBJECTIVE_WORKER_TENANT_CODE}
-      EDUGRADE_SUBJECTIVE_WORKER_USERNAME: ${EDUGRADE_SUBJECTIVE_WORKER_USERNAME}
-      EDUGRADE_SUBJECTIVE_WORKER_PASSWORD: ${EDUGRADE_SUBJECTIVE_WORKER_PASSWORD}
-      EDUGRADE_SUBJECTIVE_WORKER_ID: ${EDUGRADE_SUBJECTIVE_WORKER_ID:-compose-subjective-1}
-      EDUGRADE_SUBJECTIVE_WORKER_POLL_INTERVAL: ${EDUGRADE_SUBJECTIVE_WORKER_POLL_INTERVAL:-5}
-      EDUGRADE_SUBJECTIVE_WORKER_LEASE_SECONDS: ${EDUGRADE_SUBJECTIVE_WORKER_LEASE_SECONDS:-300}
-      EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_INTERVAL: ${EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_INTERVAL:-10}
-      EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_TIMEOUT: ${EDUGRADE_SUBJECTIVE_WORKER_HEARTBEAT_TIMEOUT:-3}
-      EDUGRADE_SUBJECTIVE_WORKER_EXECUTE_TIMEOUT: ${EDUGRADE_SUBJECTIVE_WORKER_EXECUTE_TIMEOUT:-810}
-      EDUGRADE_SUBJECTIVE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_SUBJECTIVE_WORKER_HEALTH_MAX_AGE:-120}
-    volumes:
-      - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
-    mem_limit: ${EDUGRADE_SUBJECTIVE_WORKER_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_IMAGE_QUALITY_CPU_LIMIT:-2.0}
     depends_on:
       api-gateway:
         condition: service_healthy
@@ -710,7 +776,9 @@ services:
       args:
         MATH_PYTHON_IMAGE: ${EDUGRADE_MATH_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
     image: ${EDUGRADE_MATH_VERIFICATION_WORKER_IMAGE:-edugrade/math-verification-worker:local}
-    container_name: edugrade-math-verification-worker
+    networks:
+      default:
+        aliases: [edugrade-math-verification-worker]
     profiles: ["math", "ocr"]
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
@@ -726,6 +794,7 @@ services:
       - ${EDUGRADE_MATH_VERIFY_TLS_CERTS_DIR:-./certs/math-verifier}:/run/secrets/math-verifier-tls:ro
     expose: ["8092"]
     mem_limit: ${EDUGRADE_MATH_VERIFY_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_MATH_VERIFY_CPU_LIMIT:-2.0}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os,urllib.request; urllib.request.urlopen(os.environ['EDUGRADE_MATH_VERIFY_HEALTH_URL'],timeout=2).read()\""]
       interval: 15s
@@ -742,27 +811,35 @@ services:
       args:
         PAGE_PROCESSING_PYTHON_IMAGE: ${EDUGRADE_PAGE_PROCESSING_PYTHON_IMAGE:-python:3.11.15-slim-trixie}
     image: ${EDUGRADE_PAGE_PROCESSING_WORKER_IMAGE:-edugrade/page-processing-worker:local}
-    container_name: edugrade-page-processing-worker
     profiles: ["processing"]
+    stop_grace_period: *python-worker-stop-grace-period
     environment:
       EDUGRADE_ENV: ${EDUGRADE_ENV}
       EDUGRADE_API_BASE_URL: ${EDUGRADE_INTERNAL_API_BASE_URL:-http://api-gateway:8080}
       SSL_CERT_FILE: ${EDUGRADE_INTERNAL_CA_FILE:-}
+      EDUGRADE_WORKER_OBJECT_ORIGIN: ${EDUGRADE_WORKER_OBJECT_ORIGIN:-}
+      EDUGRADE_WORKER_OBJECT_CA_FILE: ${EDUGRADE_WORKER_OBJECT_CA_FILE:-/run/secrets/minio-ca/ca.crt}
       EDUGRADE_PAGE_PROCESSING_TENANT_CODE: ${EDUGRADE_PAGE_PROCESSING_TENANT_CODE}
       EDUGRADE_PAGE_PROCESSING_USERNAME: ${EDUGRADE_PAGE_PROCESSING_USERNAME}
       EDUGRADE_PAGE_PROCESSING_PASSWORD: ${EDUGRADE_PAGE_PROCESSING_PASSWORD}
-      EDUGRADE_PAGE_PROCESSING_BATCH_SIZE: ${EDUGRADE_PAGE_PROCESSING_BATCH_SIZE:-1}
+      EDUGRADE_WORKER_HEALTH_MAX_AGE: ${EDUGRADE_WORKER_HEALTH_MAX_AGE:-120}
+      EDUGRADE_PAGE_PROCESSING_CONCURRENCY: ${EDUGRADE_PAGE_PROCESSING_CONCURRENCY:-1}
+      EDUGRADE_PAGE_PROCESSING_BATCH_SIZE: ${EDUGRADE_PAGE_PROCESSING_BATCH_SIZE:-}
       EDUGRADE_PAGE_PROCESSING_LEASE_SECONDS: ${EDUGRADE_PAGE_PROCESSING_LEASE_SECONDS:-600}
       EDUGRADE_PAGE_PROCESSING_POLL_INTERVAL: ${EDUGRADE_PAGE_PROCESSING_POLL_INTERVAL:-4}
       EDUGRADE_PAGE_PROCESSING_MAX_PAGES: ${EDUGRADE_PAGE_PROCESSING_MAX_PAGES:-500}
       EDUGRADE_PAGE_PROCESSING_MAX_PAGE_PIXELS: ${EDUGRADE_PAGE_PROCESSING_MAX_PAGE_PIXELS:-50000000}
       EDUGRADE_PAGE_PROCESSING_MAX_TOTAL_PIXELS: ${EDUGRADE_PAGE_PROCESSING_MAX_TOTAL_PIXELS:-1000000000}
+      EDUGRADE_PAGE_PROCESSING_CAPTURE_PDF_OUTPUT_MODE: ${EDUGRADE_PAGE_PROCESSING_CAPTURE_PDF_OUTPUT_MODE:-auto}
       EDUGRADE_PAGE_PROCESSING_WORKER_ID: ${EDUGRADE_PAGE_PROCESSING_WORKER_ID:-compose-page-processing-1}
+      EDUGRADE_WORKER_REPLICA_IDENTITY: "true"
       EDUGRADE_PAGE_PROCESSING_HEARTBEAT_INTERVAL: ${EDUGRADE_PAGE_PROCESSING_HEARTBEAT_INTERVAL:-30}
       EDUGRADE_PAGE_PROCESSING_HEARTBEAT_TIMEOUT: ${EDUGRADE_PAGE_PROCESSING_HEARTBEAT_TIMEOUT:-10}
     volumes:
       - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}:/run/secrets/internal-ca:ro
-    mem_limit: ${EDUGRADE_PAGE_PROCESSING_MEM_LIMIT:-8g}
+      - ${EDUGRADE_MINIO_CA_DIR:-./certs/minio-ca}:/run/secrets/minio-ca:ro
+    mem_limit: ${EDUGRADE_PAGE_PROCESSING_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_PAGE_PROCESSING_CPU_LIMIT:-2.0}
     depends_on:
       api-gateway:
         condition: service_healthy
@@ -774,11 +851,13 @@ services:
     networks:
       default:
         ipv4_address: ${EDUGRADE_PROXY_IP:-172.30.24.10}
-    container_name: edugrade-nginx
+        aliases: [edugrade-nginx]
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "${EDUGRADE_NGINX_HTTP_PORT:-8088}:80"
+    mem_limit: ${EDUGRADE_NGINX_MEM_LIMIT:-256m}
+    cpus: ${EDUGRADE_NGINX_CPU_LIMIT:-1.0}
     depends_on:
       web-admin:
         condition: service_healthy
@@ -794,7 +873,9 @@ services:
 
   prometheus:
     image: ${EDUGRADE_PROMETHEUS_IMAGE:-prom/prometheus:v3.4.2}
-    container_name: edugrade-prometheus
+    networks:
+      default:
+        aliases: [edugrade-prometheus]
     profiles: ["observability"]
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -802,9 +883,12 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ${EDUGRADE_INTERNAL_CA_DIR:-./certs/internal-ca}/ca.crt:/run/secrets/internal-ca/ca.crt:ro
       - prometheus_data:/prometheus
     ports:
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_PROMETHEUS_PORT:-9090}:9090"
+    mem_limit: ${EDUGRADE_PROMETHEUS_MEM_LIMIT:-1g}
+    cpus: ${EDUGRADE_PROMETHEUS_CPU_LIMIT:-1.0}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:9090/-/healthy | grep -q Prometheus"]
       interval: 10s
@@ -815,7 +899,9 @@ services:
 
   grafana:
     image: ${EDUGRADE_GRAFANA_IMAGE:-grafana/grafana:12.0.2}
-    container_name: edugrade-grafana
+    networks:
+      default:
+        aliases: [edugrade-grafana]
     profiles: ["observability"]
     environment:
       GF_SECURITY_ADMIN_USER: ${EDUGRADE_GRAFANA_ADMIN_USER}
@@ -825,6 +911,8 @@ services:
       - grafana_data:/var/lib/grafana
     ports:
       - "${EDUGRADE_INTERNAL_BIND_HOST:-127.0.0.1}:${EDUGRADE_GRAFANA_PORT:-3000}:3000"
+    mem_limit: ${EDUGRADE_GRAFANA_MEM_LIMIT:-512m}
+    cpus: ${EDUGRADE_GRAFANA_CPU_LIMIT:-1.0}
     depends_on:
       prometheus:
         condition: service_healthy
@@ -847,6 +935,14 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
       - searxng_cache:/var/cache/searxng
     mem_limit: ${EDUGRADE_SEARXNG_MEM_LIMIT:-512m}
+    cpus: ${EDUGRADE_SEARXNG_CPU_LIMIT:-1.0}
+    healthcheck:
+      # 本地 HTTP 端点检查搜索进程，外部搜索引擎故障不会使容器失去健康状态。
+      test: ["CMD", "/usr/local/searxng/.venv/bin/python", "-c", "import http.client; conn = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3); conn.request('GET', '/healthz'); raise SystemExit(conn.getresponse().status != 200)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     logging: *default-logging
     restart: unless-stopped
 

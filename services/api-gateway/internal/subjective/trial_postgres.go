@@ -74,22 +74,20 @@ ORDER BY seg.id`, r.tenantID, runID, questionID)
 	if err != nil {
 		return scope, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var examID, segmentID string
 		var maxScore float64
 		var exposedToAI bool
 		var versionRaw, answerRaw []byte
 		if err := rows.Scan(&examID, &segmentID, &maxScore, &versionRaw, &answerRaw, &exposedToAI); err != nil {
-			rows.Close()
 			return scope, err
 		}
 		var version, answer any
 		if err := json.Unmarshal(versionRaw, &version); err != nil {
-			rows.Close()
 			return scope, err
 		}
 		if err := json.Unmarshal(answerRaw, &answer); err != nil {
-			rows.Close()
 			return scope, err
 		}
 		scope.ExamID, scope.Version = examID, version

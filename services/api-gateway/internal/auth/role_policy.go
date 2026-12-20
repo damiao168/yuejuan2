@@ -2,6 +2,14 @@ package auth
 
 import "strings"
 
+const (
+	RolePageProcessingWorker    = "page_processing_worker"
+	RoleOCRWorker               = "ocr_worker"
+	RoleImageQualityWorker      = "image_quality_worker"
+	RoleSubjectiveGradingWorker = "subjective_grading_worker"
+	PermissionWorkerExecute     = "worker:execute"
+)
+
 type RoleAssignmentPolicy struct {
 	Code              string
 	Human             bool
@@ -21,8 +29,22 @@ var roleAssignmentPolicies = map[string]RoleAssignmentPolicy{
 	"arbitrator":                {Code: "arbitrator", Human: true, ManagedAssignable: true, CanonicalScope: "exam_task", SchoolRequired: true, AssignableBy: []string{"tenant_admin", "school_admin"}},
 	"auditor":                   {Code: "auditor", Human: true, ManagedAssignable: true, CanonicalScope: "tenant", AssignableBy: []string{"tenant_admin"}},
 	"student":                   {Code: "student", Human: true, CanonicalScope: "self"},
-	"page_processing_worker":    {Code: "page_processing_worker", Service: true, CanonicalScope: "service"},
-	"subjective_grading_worker": {Code: "subjective_grading_worker", Service: true, CanonicalScope: "service"},
+	RolePageProcessingWorker:    {Code: RolePageProcessingWorker, Service: true, CanonicalScope: "service"},
+	RoleOCRWorker:               {Code: RoleOCRWorker, Service: true, CanonicalScope: "service"},
+	RoleImageQualityWorker:      {Code: RoleImageQualityWorker, Service: true, CanonicalScope: "service"},
+	RoleSubjectiveGradingWorker: {Code: RoleSubjectiveGradingWorker, Service: true, CanonicalScope: "service"},
+}
+
+// WorkerRole 只接受单一、已登记的 Worker 角色，避免混合职责扩大队列权限。
+func WorkerRole(user User) string {
+	if len(user.Roles) != 1 {
+		return ""
+	}
+	role := user.Roles[0]
+	if policy, ok := roleAssignmentPolicies[role]; ok && policy.Service {
+		return role
+	}
+	return ""
 }
 
 func RolePolicy(code string) RoleAssignmentPolicy {

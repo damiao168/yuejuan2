@@ -50,11 +50,11 @@ func TestCredentialCipherUsesTenantAndConfigBoundAuthenticatedEncryption(t *test
 	if strings.Contains(string(ciphertext), "sk-secret") || len(nonce) != 12 {
 		t.Fatal("credential was not encrypted with an independent GCM nonce")
 	}
-	plaintext, err := cipher.Decrypt(ciphertext, nonce, "tenant-a", "config-a")
+	plaintext, err := cipher.Decrypt(cipher.activeID, ciphertext, nonce, "tenant-a", "config-a")
 	if err != nil || plaintext != "sk-secret-value-at-least-16" {
 		t.Fatalf("decrypt failed: %q %v", plaintext, err)
 	}
-	if _, err := cipher.Decrypt(ciphertext, nonce, "tenant-b", "config-a"); err == nil {
+	if _, err := cipher.Decrypt(cipher.activeID, ciphertext, nonce, "tenant-b", "config-a"); err == nil {
 		t.Fatal("ciphertext must not decrypt in another tenant")
 	}
 }
@@ -62,7 +62,7 @@ func TestCredentialCipherUsesTenantAndConfigBoundAuthenticatedEncryption(t *test
 func TestManagedAPIHandlersAssignPerTenantWithoutEchoingKey(t *testing.T) {
 	store := NewMemoryStore()
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(staticManagedProber{result: ManagedAPIProbeResult{OK: true, StatusCode: 200, LatencyMS: 12, Message: "连接成功，密钥可用"}})
 	user := auth.User{
 		ID: "00000000-0000-0000-0000-000000000010", TenantID: auth.PlatformTenantID,
@@ -108,7 +108,7 @@ func TestManagedAPIHandlersAssignPerTenantWithoutEchoingKey(t *testing.T) {
 }
 
 func TestManagedAPIHandlersRejectCrossTenantSchoolAdmin(t *testing.T) {
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "school-admin", TenantID: "00000000-0000-0000-0000-000000000020", Permissions: []string{"model:provider:manage"}}
 	response := performHandlerRequest(t, user, http.MethodGet,
 		"/api/v1/platform/model-api-configs?tenant_id=00000000-0000-0000-0000-000000000030", "", handler.ListManagedAPIConfigs)
@@ -134,7 +134,7 @@ func TestManagedAPIProbeDefaultsToZeroGenerationQuickMode(t *testing.T) {
 	}
 	quickCalls, capabilityCalls := 0, 0
 	prober := splitManagedProber{quickCalls: &quickCalls, capabilityCalls: &capabilityCalls}
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(prober)
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(prober)
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/platform/model-api-configs/"+item.ID+"/probe?tenant_id="+tenantID, nil)
@@ -189,7 +189,7 @@ func TestFailedCapabilityProbeKeepsConfigAndPersistsOnlySafeDiagnostic(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(diagnosticFailingProber{})
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(diagnosticFailingProber{})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/platform/model-api-configs/"+item.ID+"/probe?tenant_id="+tenantID+"&mode=capability&force=true", nil)
 	request.SetPathValue("id", item.ID)

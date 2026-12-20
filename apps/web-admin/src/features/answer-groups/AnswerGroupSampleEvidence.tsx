@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "antd";
 import { getAnswerGroupMemberContext, getAnswerGroupMemberImage, type AnswerGroupMemberContext } from "../../api/answerGroups";
 import { getUserErrorMessage } from "../../api/client";
-import { TaskScoringReference } from "../../components/TaskScoringReference";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { TaskScoringReference } from "../shared/TaskScoringReference";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 
 function renderSampleMaterial(value: AnswerGroupMemberContext | undefined, error: string, showReference: boolean) {
  if (value) {

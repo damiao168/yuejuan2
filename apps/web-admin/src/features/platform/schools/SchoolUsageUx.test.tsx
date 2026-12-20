@@ -7,7 +7,7 @@ import { SchoolUsageTab } from "./SchoolUsageTab";
 
 const api = vi.hoisted(() => ({ usage: vi.fn() }));
 vi.mock("../../../api/platformSchools", () => ({ getPlatformSchoolUsage: api.usage }));
-vi.mock("../../../components/ResponsiveTable", () => ({ ResponsiveTable: () => null }));
+vi.mock("../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: () => null }));
 vi.mock("recharts", () => ({ CartesianGrid: () => null, Line: () => null, LineChart: () => null, ResponsiveContainer: () => null, Tooltip: () => null, XAxis: () => null, YAxis: () => null }));
 vi.mock("antd", () => ({
   Alert: ({ message, action }: { message: ReactNode; action?: ReactNode }) => <div>{message}{action}</div>,
@@ -24,13 +24,16 @@ beforeEach(() => { vi.clearAllMocks(); api.usage.mockResolvedValue(usage(1234567
 afterEach(cleanup);
 
 describe("平台学校期间成本", () => {
-  it("美元换算使用账本微美元，日期不齐时不把上一期间成本当作自定义期间", async () => {
+  it("按 UTC 账本日期显示成本，所选日期不齐时清除上一期间结果", async () => {
     render(<SchoolUsageTab tenantId="school-a" />);
     await screen.findByText("US$1.234567");
+    expect(screen.getByText("统计期间（UTC）")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "今天（UTC）" })).toBeTruthy();
     expect(screen.getByText("2026-10-01 — 2026-10-08")).toBeTruthy();
     expect(screen.getByText(/单题与整场考试上限不能作为本期用量比例的分母/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("统计期间"), { target: { value: "custom" } });
     expect(screen.queryByText("US$1.234567")).toBeNull();
+    expect(screen.getByText("日期按 UTC 自然日统计")).toBeTruthy();
     expect(screen.getByText(/请选择完整的开始与结束日期/)).toBeTruthy();
     expect(api.usage).toHaveBeenCalledTimes(1);
   });

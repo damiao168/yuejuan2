@@ -34,3 +34,74 @@ groups:
         annotations:
           summary: Managed model connectivity is degraded for {{ $labels.provider }}
           description: More than half of managed model probes failed with network errors in the last 10 minutes (at least three failures). Check provider health and outbound DNS/TCP/TLS connectivity.
+
+      # 熔断可能在两个采集点之间解除，因此同时检查近期的熔断计数和当前状态。
+      - alert: EduGradeModelProviderCircuitOpened
+        expr: |
+          (edugrade_model_provider_circuits_open > 0)
+          or
+          (increase(edugrade_model_provider_circuit_opened_total[2m]) > 0)
+        labels:
+          severity: warning
+        annotations:
+          summary: A model provider circuit opened on {{ $labels.job }}
+          description: Check application logs for the affected provider and review grading tasks routed to manual review.
+
+  - name: edugrade-worker-runtime
+    rules:
+      # 队列快照失效时单独告警，旧积压数值不能代替当前状态。
+      - alert: EduGradeWorkerQueueSnapshotStale
+        expr: |
+          (up{job="edugrade-api-gateway"} == 1)
+          unless on (job, instance)
+          (time() - edugrade_worker_queue_snapshot_timestamp_seconds < 90)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Worker queue observations have stopped
+          description: Check the gateway logs and database connectivity for failed queue sampling.
+
+      - alert: EduGradeWorkerDeadLetterIncreased
+        expr: |
+          delta(edugrade_worker_queue_depth{status="dead_letter"}[10m]) > 0
+          and on (job, instance)
+          (time() - edugrade_worker_queue_snapshot_timestamp_seconds < 90)
+        labels:
+          severity: warning
+        annotations:
+          summary: Worker queue {{ $labels.queue }} has more dead-letter tasks
+          description: Check exhausted tasks and their failure codes before retrying.
+
+      - alert: EduGradeWorkerQueueStalled
+        expr: |
+          edugrade_worker_oldest_queued_seconds > 300
+          and on (job, instance)
+          (time() - edugrade_worker_queue_snapshot_timestamp_seconds < 90)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: A ready task in {{ $labels.queue }} has waited more than five minutes
+          description: Check the Worker replicas, claims and processing capacity for this queue.
+
+      - alert: EduGradeWorkerTaskHeartbeatStale
+        expr: |
+          edugrade_worker_stale_heartbeats > 0
+          and on (job, instance)
+          (time() - edugrade_worker_queue_snapshot_timestamp_seconds < 90)
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.service }} has a task without a recent heartbeat'
+          description: At least one leased or running task has not refreshed its lease in two minutes.
+
+      - alert: EduGradePostgresConnectionPoolWaiting
+        # WaitDuration 是所有并发等待者耗时的总和。0.25 表示平均每秒累计等待 250 毫秒。
+        expr: rate(edugrade_postgres_connection_wait_seconds_total[5m]) > 0.25
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: PostgreSQL pool wait is elevated on {{ $labels.instance }}
+          description: Check pool saturation and slow transactions.

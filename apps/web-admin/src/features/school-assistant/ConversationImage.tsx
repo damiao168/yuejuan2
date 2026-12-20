@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Modal } from "antd";
 import type { SchoolChatAttachment } from "../../api/schoolAiChat";
+import styles from "./school-conversation.module.css";
 
 type PreviewAttachment = Pick<SchoolChatAttachment, "name" | "media_type" | "content">;
 
@@ -21,7 +22,7 @@ export function ConversationImage({ attachment, className = "" }: Readonly<{ att
     </button>
     {/* 预览通过门户打开，不改变对话流高度；关闭后由 Modal 把焦点返回原缩略图。 */}
     {open === undefined ? null : <Modal open={open} onCancel={() => setOpen(false)} title={attachment.name} footer={null}
-      centered width="min(1000px, calc(100vw - 32px))" className="school-conversation-image-preview"
+      centered width="min(1000px, calc(100vw - 32px))" className={styles.imagePreview}
       destroyOnHidden keyboard focusTriggerAfterClose>
       <img src={attachment.content} alt={attachment.name} />
     </Modal>}

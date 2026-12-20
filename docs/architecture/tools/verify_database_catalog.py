@@ -81,11 +81,17 @@ for page in spec['pages']:
                   '图04基数与PK/UQ不匹配: ' + parent + ' -> ' + child)
 check(visible_tables == set(tables), '图04未覆盖全部目录表')
 
-# 只在内存里执行桌面schema，核对SQLite真实语法和目录。不会创建offline.sqlite3。
+# 离线库迁移按 schema.rs 中的顺序在内存执行。运行时的写锁和备份由 Rust 文件库测试验证。
 schema_file = root / 'apps/desktop-client/src-tauri/src/durable_store/schema.rs'
-schema = re.search(r'conn\.execute_batch\(\s*"([\s\S]*?)",\s*\)', schema_file.read_text('utf-8'))[1]
+migration_array = re.search(r'const MIGRATIONS: &\[&str\] = &\[([\s\S]*?)^\];',
+                            schema_file.read_text('utf-8'), flags=re.MULTILINE)
+migrations = re.findall(r'r#"([\s\S]*?)"#', migration_array[1])
+check(bool(migrations), 'SQLite迁移列表为空')
 connection = sqlite3.connect(':memory:')
-connection.executescript(schema)
+connection.execute('PRAGMA foreign_keys = ON')
+for version, migration in enumerate(migrations, 1):
+    connection.executescript(migration + f'\nPRAGMA user_version = {version};')
+check(connection.execute('PRAGMA user_version').fetchone()[0] == len(migrations), 'SQLite版本不匹配')
 check(connection.execute('PRAGMA foreign_keys').fetchone()[0] == 1, 'SQLite外键未启用')
 sqlite_names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 check(sqlite_names == {t['name'] for t in tables.values() if t['database'] == 'SQLite'}, 'SQLite表集合不匹配')

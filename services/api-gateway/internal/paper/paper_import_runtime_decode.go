@@ -83,8 +83,9 @@ WHERE tenant_id=$1 AND source_type='paper_import_job' AND source_id=$2::uuid
 	return tx.Commit()
 }
 
+// CompletePaperImportDecode 先锁当前代次，再验证该代次的解码租约。页面证据、解析任务与完成回执一起提交。
 func (s *PostgresStore) CompletePaperImportDecode(ctx context.Context, tenantID, importID string, input PaperImportDecodeResult) error {
-	if input.TaskID == "" || input.LeaseToken == "" || len(input.Pages) == 0 {
+	if input.TaskID == "" || input.LeaseToken == "" || input.DurationMS < 0 || len(input.Pages) == 0 {
 		return ErrInvalidInput
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -92,12 +93,36 @@ func (s *PostgresStore) CompletePaperImportDecode(ctx context.Context, tenantID,
 		return err
 	}
 	defer tx.Rollback()
-	runID, generation, _, err := currentPaperImportRunInTx(ctx, tx, tenantID, importID)
+	runID, generation, _, status, err := paperImportRunForUpdate(ctx, tx, tenantID, importID)
 	if err != nil {
 		return err
 	}
 	if err = validatePaperImportStageBinding(ctx, tx, tenantID, input.TaskID, runID, generation, paperImportTaskStage{taskType: "layout", sourceType: "paper_import_job", sourceID: importID}); err != nil {
 		return err
+	}
+	task, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, tenantID, input.TaskID, input.LeaseToken)
+	if err != nil {
+		if status != "processing" {
+			return ErrConflict
+		}
+		return err
+	}
+	if task.QueueName != "page-processing" {
+		return ErrConflict
+	}
+	completion, err := paperImportDecodeCompletion(task, input)
+	if err != nil {
+		return err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		// 只读当前代次的既有回执。解析或人工核对已经推进时，不重新写来源或排队。
+		if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, completion); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if status != "processing" {
+		return ErrConflict
 	}
 	var taskPayloadJSON []byte
 	if err = tx.QueryRowContext(ctx, `SELECT payload FROM agent_worker_task WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, input.TaskID).Scan(&taskPayloadJSON); err != nil {
@@ -108,10 +133,6 @@ func (s *PostgresStore) CompletePaperImportDecode(ctx context.Context, tenantID,
 	}
 	if json.Unmarshal(taskPayloadJSON, &taskPayload) != nil {
 		return ErrInvalidInput
-	}
-	result := mapFromJSON(input)
-	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.CompleteInput{LeaseToken: input.LeaseToken, ResultSchemaVersion: "paper-import-decode-result-v3", Result: result, DurationMS: input.DurationMS}); err != nil {
-		return err
 	}
 	var actorID string
 	if err = tx.QueryRowContext(ctx, `SELECT created_by::text FROM paper_import_job WHERE tenant_id=$1 AND id=$2::uuid AND status='processing' AND deleted_at IS NULL FOR UPDATE`, tenantID, importID).Scan(&actorID); err != nil {
@@ -134,5 +155,28 @@ func (s *PostgresStore) CompletePaperImportDecode(ctx context.Context, tenantID,
 	if err = queuePaperImportParseInTx(ctx, tx, tenantID, job, actorID, parseInput); err != nil {
 		return err
 	}
+	// 排队期间租约仍可能到期。最后使用数据库时钟核对，失效时回滚前面的写入。
+	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, completion); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func paperImportDecodeCompletion(task workerruntime.Task, input PaperImportDecodeResult) (workerruntime.CompleteInput, error) {
+	const current = "paper-import-decode-result-v4"
+	completion := workerruntime.CompleteInput{
+		LeaseToken: input.LeaseToken, DurationMS: input.DurationMS, ResultSchemaVersion: current,
+		Result: map[string]any{"pages": input.Pages},
+	}
+	if task.Status != workerruntime.StatusSucceeded || task.ResultSchemaVersion == current {
+		return completion, nil
+	}
+	if task.ResultSchemaVersion != "paper-import-decode-result-v3" {
+		return workerruntime.CompleteInput{}, workerruntime.ErrConflict
+	}
+	// v3 指纹包含租约和耗时。租约已核对，用首次耗时和本次完整页面重建旧指纹。
+	input.DurationMS = task.DurationMS
+	completion.ResultSchemaVersion = task.ResultSchemaVersion
+	completion.Result = mapFromJSON(input)
+	return completion, nil
 }

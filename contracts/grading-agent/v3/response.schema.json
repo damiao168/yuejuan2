@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edugrade.local/contracts/grading-agent/v3/response.schema.json",
+  "title": "Gateway v3 image grading success response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request_id",
+    "observation",
+    "judgments",
+    "student_feedback",
+    "teacher_note",
+    "model_version",
+    "prompt_version",
+    "rubric_version",
+    "needs_human_review",
+    "telemetry"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "grading-image-v3"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "observation": {
+      "$ref": "#/$defs/observation"
+    },
+    "judgments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/judgment"
+      },
+      "minItems": 1
+    },
+    "student_feedback": {
+      "type": "string"
+    },
+    "teacher_note": {
+      "type": "string"
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prompt_version": {
+      "enum": [
+        "frozen-rubric-comparison-v3-20261021",
+        "frozen-rubric-comparison-v3-20261106-prefix-v1"
+      ]
+    },
+    "rubric_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "needs_human_review": {
+      "const": true
+    },
+    "telemetry": {
+      "$ref": "../v2/response.schema.json#/properties/telemetry"
+    }
+  },
+  "$defs": {
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "input_version_id",
+        "crop_sha256",
+        "model_binding",
+        "prompt_version",
+        "members"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "grading-image-v3"
+        },
+        "input_version_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "crop_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "model_binding": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "prompt_version": {
+          "enum": [
+            "student-observation-v3-20261022-r4",
+            "student-observation-v3-20261021-r3",
+            "student-observation-v3-20261021-r2",
+            "student-observation-v3-20261021"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "observe.response.schema.json#/$defs/member"
+          },
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    "judgment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "criterion_id",
+        "status",
+        "evidence_ids",
+        "reason"
+      ],
+      "properties": {
+        "criterion_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "contradicted",
+            "uncertain"
+          ]
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "supported"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "evidence_ids": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -12,6 +12,8 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/binaryresource"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 )
 
@@ -23,9 +25,13 @@ func (r *reviewGradingGroupReader) GetGradingGroup(context.Context, string, stri
 }
 func (r *reviewGradingGroupReader) ReadGradingGroupImage(context.Context, string, string) (binaryresource.Resource, error) {
 	r.groupCalls++
-	return binaryresource.Resource{ContentType: "image/png", Size: 6, Open: func(context.Context) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewBufferString("shared")), nil
-	}}, nil
+	return binaryresource.Resource{
+		ContentType: "image/png", Size: 6,
+		AuditAction: "answer_segment.grading_group_image_viewed", AuditTargetType: "answer_segment", AuditTargetID: "segment-1",
+		Open: func(context.Context) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewBufferString("shared")), nil
+		},
+	}, nil
 }
 func (r *reviewGradingGroupReader) ReadCropImage(context.Context, string, string) (binaryresource.Resource, error) {
 	r.childCalls++
@@ -40,7 +46,8 @@ func TestReviewConfiguredGradingGroupHasAuthorizedImageAndIndependentQuestion(t 
 		t.Fatal(err)
 	}
 	reader := &reviewGradingGroupReader{}
-	handler := NewHandler(store, nil, reader, nil)
+	audit := auth.NewMemoryStore()
+	handler := NewHandler(store, audit, reader, nil)
 	user := auth.User{ID: "reviewer-1", TenantID: tenantID, Roles: []string{"grader"}}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/review-tasks/"+task.ID+"/context", nil)
 	request.SetPathValue("id", task.ID)
@@ -59,16 +66,23 @@ func TestReviewConfiguredGradingGroupHasAuthorizedImageAndIndependentQuestion(t 
 	}
 	image := httptest.NewRequest(http.MethodGet, artifact.GradingGroupImageURL, nil)
 	image.SetPathValue("id", task.ID)
-	image = image.WithContext(auth.WithUser(image.Context(), user))
+	ctx := logger.WithRequestID(auth.WithUser(image.Context(), user), "req-group-image")
+	image = image.WithContext(ctx)
 	response = httptest.NewRecorder()
-	handler.GetWorkspaceSegmentImage(response, image)
+	var logs bytes.Buffer
+	serveImage := binaryresourcehttp.WithRoutineAccessLog(http.HandlerFunc(handler.GetWorkspaceSegmentImage), logger.New(&logs, "error"))
+	serveImage.ServeHTTP(response, image)
 	if response.Code != http.StatusOK || response.Body.String() != "shared" || reader.groupCalls != 1 || reader.childCalls != 0 {
 		t.Fatalf("wrong crop selected: status=%d group=%d child=%d", response.Code, reader.groupCalls, reader.childCalls)
 	}
 	denied := image.Clone(auth.WithUser(context.Background(), auth.User{ID: "another-teacher", TenantID: tenantID, Roles: []string{"grader"}}))
 	response = httptest.NewRecorder()
-	handler.GetWorkspaceSegmentImage(response, denied)
+	serveImage.ServeHTTP(response, denied)
 	if response.Code != http.StatusForbidden || reader.groupCalls != 1 {
 		t.Fatal("unassigned teacher could read shared image")
+	}
+	events := audit.Audits()
+	if len(events) != 1 || events[0].TargetID != "segment-1" || events[0].RequestID != "req-group-image" || logs.Len() != 0 {
+		t.Fatalf("shared crop strong audit=%+v, access log=%q", events, logs.String())
 	}
 }

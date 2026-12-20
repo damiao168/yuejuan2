@@ -1,58 +1,46 @@
+import {
+  EduGradeApi,
+  type ManagedChatAttachment,
+  type ManagedChatCompletion,
+  type ManagedChatMessage,
+  type ManagedChatModelStatus as SchoolChatModel,
+  type SchoolAssistantSource,
+  type SchoolConversationContext as ApiSchoolConversationContext,
+  type SchoolConversationEvent as ApiSchoolConversationEvent,
+  type SchoolConversationMemory,
+  type SchoolConversationMemoryEntry,
+} from "@edugrade/sdk";
 import { ApiClientError, apiClient } from "./client";
-import type { SchoolConversationContext as ApiSchoolConversationContext, SchoolConversationEvent as ApiSchoolConversationEvent, SchoolAssistantSource, SchoolConversationMemory, SchoolConversationMemoryEntry } from "@edugrade/sdk";
 
-export type { SchoolConversationMemory, SchoolConversationMemoryEntry };
+export type { SchoolChatModel, SchoolConversationMemory, SchoolConversationMemoryEntry };
 
-export interface SchoolChatAttachment {
-  name: string;
-  media_type: string;
-  content: string;
-  size: number;
-}
+const schoolChatApi = new EduGradeApi(apiClient);
 
-export interface SchoolChatMessage {
-  role: "user" | "assistant";
-  content: string;
-  reasoning_content?: string;
-  attachments?: SchoolChatAttachment[];
-  // 以下字段供界面、公开问答范围选择和历史恢复；发送前会剥离，不能作为模型已核实的来源。
+export type SchoolChatAttachment = ManagedChatAttachment;
+
+export interface SchoolChatMessage extends ManagedChatMessage {
+  // 会话流用这些字段选择公开问答上下文，发送前会剥离，不能作为模型已核实的来源。
   web_search?: boolean;
   web_sources?: SchoolAssistantSource[];
-  // 仅用于浏览器的来源追溯与用户保留；传输层不外发这些消息元数据。
+  // 仅用于浏览器的来源追溯与用户保留，会话流发送前剥离。
   memory_source_id?: string;
   memory_order?: number;
   memory_pinned?: boolean;
   memory_excluded?: boolean;
 }
 
-export interface SchoolChatModel {
-  id?: string;
-  available: boolean;
-  display_name?: string;
-  model_name?: string;
-  provider_key?: string;
-  context_window_tokens?: number;
-  message: string;
-}
-
-export interface SchoolChatCompletion {
+// 旧会话不保证有缓存和推理用量，展示总量时不推断这两个分项。
+export type SchoolChatCompletion = Omit<ManagedChatCompletion, "message" | "usage"> & {
   message: SchoolChatMessage;
-  model_name: string;
-  display_name: string;
-  provider_key: string;
-  finish_reason?: string;
-  usage: { input_tokens: number; output_tokens: number; total_tokens: number };
-}
+  usage: Pick<ManagedChatCompletion["usage"], "input_tokens" | "output_tokens" | "total_tokens">;
+};
 
 export function getSchoolChatModel() {
-  return apiClient.request<{ model: SchoolChatModel; models?: SchoolChatModel[] }>("/api/v1/ai-chat/model");
+  return schoolChatApi.getManagedChatModel();
 }
 
-export function sendSchoolChat(messages: SchoolChatMessage[]) {
-  return apiClient.request<{ completion: SchoolChatCompletion }>("/api/v1/ai-chat/completions", {
-    method: "POST",
-    body: JSON.stringify({ messages })
-  });
+export function sendSchoolChat(messages: SchoolChatMessage[]): Promise<{ completion: SchoolChatCompletion }> {
+  return schoolChatApi.createManagedChatCompletion({ body: { messages } });
 }
 
 export interface SchoolChatStreamEvent {

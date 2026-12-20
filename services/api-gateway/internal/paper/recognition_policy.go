@@ -6,16 +6,13 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/assessment"
 )
 
-const paperRecognitionPolicyVersion = "paper-recognition.v5"
+const paperRecognitionPolicyVersion = "paper-recognition.v6"
 
 type PaperRecognitionPolicy struct {
 	Version                   string  `json:"version"`
 	SubjectCode               string  `json:"subject_code"`
 	FormulaEnabled            bool    `json:"formula_enabled"`
 	FormulaMode               string  `json:"formula_mode"`
-	LayoutModel               string  `json:"layout_model,omitempty"`
-	PrimaryFormulaModel       string  `json:"primary_formula_model,omitempty"`
-	FallbackFormulaModel      string  `json:"fallback_formula_model,omitempty"`
 	ROIPaddingPixels          int     `json:"roi_padding_pixels,omitempty"`
 	MaxROIPaddingPixels       int     `json:"max_roi_padding_pixels,omitempty"`
 	MaxPaddingHeightRatio     float64 `json:"max_padding_height_ratio,omitempty"`
@@ -40,10 +37,8 @@ func paperRecognitionPolicy(subject string) (PaperRecognitionPolicy, bool) {
 		FormulaMode:    "text_only",
 	}
 	if policy.FormulaEnabled {
-		policy.FormulaMode = "adaptive_batch_guarded"
-		policy.LayoutModel = "PP-DocLayout_plus-L"
-		policy.PrimaryFormulaModel = "PP-FormulaNet_plus-M"
-		policy.FallbackFormulaModel = "PP-FormulaNet_plus-L"
+		// 新任务由学校的受管多模态模型检测和识别。快照只锁定裁剪和证据验收策略。
+		policy.FormulaMode = "managed_multimodal_api"
 		policy.ROIPaddingPixels = 12
 		policy.MaxROIPaddingPixels = 96
 		policy.MaxPaddingHeightRatio = 0.75

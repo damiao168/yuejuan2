@@ -25,6 +25,9 @@
 .grading-task-drawer .grading-task-rail { position: static; width: 100%; max-height: none; height: auto; border: 0; }
 .grading-task-drawer .grading-taskbar { display: grid; grid-template-columns: minmax(0, 1fr); }
 .grading-task-drawer .grading-task-list { max-height: none; }
+/* 历史切换和任务来源在灰色轨道及浅蓝选中行上仍须满足正文对比度。 */
+.grading-task-drawer .ant-segmented-item:not(.ant-segmented-item-disabled),
+.grading-task-drawer .grading-task-primary > span { color: var(--text); }
 .bookmark-inline-status { padding: 8px 12px; color: var(--eg-color-text-secondary, #666); }
 .bookmark-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .bookmark-filters > * { min-width: 0; width: 100%; }

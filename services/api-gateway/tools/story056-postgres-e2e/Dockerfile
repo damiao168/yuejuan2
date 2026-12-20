@@ -11,9 +11,9 @@ COPY package.json package-lock.json ./
 COPY apps/desktop-client/package.json apps/desktop-client/package.json
 COPY apps/student-portal/package.json apps/student-portal/package.json
 COPY apps/web-admin/package.json apps/web-admin/package.json
+COPY packages/auth-client/package.json packages/auth-client/package.json
 COPY packages/design-tokens/package.json packages/design-tokens/package.json
 COPY packages/sdk/package.json packages/sdk/package.json
-COPY packages/shared-types/package.json packages/shared-types/package.json
 COPY packages/ui/package.json packages/ui/package.json
 RUN npm ci
 

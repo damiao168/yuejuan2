@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -33,13 +34,18 @@ func (h *Handler) DeleteStudent(w http.ResponseWriter, r *http.Request) {
 
 // DeleteStudent 锁定学生后检查引用；删除学籍与学生原子提交，外键冲突时全部回滚。
 func (s *PostgresStore) DeleteStudent(ctx context.Context, tenantID, id string) error {
+	// 原查询按 UUID 的标准小写文本匹配。改用索引条件后，非原格式仍按未找到处理。
+	studentID, err := uuid.Parse(id)
+	if err != nil || studentID.String() != id {
+		return ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var status, schoolID string
-	err = tx.QueryRowContext(ctx, `SELECT status,school_id::text FROM student WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL FOR UPDATE`, tenantID, id).Scan(&status, &schoolID)
+	err = tx.QueryRowContext(ctx, `SELECT status,school_id::text FROM student WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, id).Scan(&status, &schoolID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -53,18 +59,18 @@ func (s *PostgresStore) DeleteStudent(ctx context.Context, tenantID, id string) 
 	// 正确绑定的新学生账号由后续步骤停用并保留账户行；只有 JSON 的历史关联不能自动处理。
 	var inUse bool
 	err = tx.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM exam_candidate_snapshot WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM exam_student_attendance WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM submission WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM submission_grade WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM score_release_item WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM answer_sheet_print_sheet WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM capture_page WHERE tenant_id=$1 AND barcode_student_id::text=$2)
- OR EXISTS(SELECT 1 FROM appeal WHERE tenant_id=$1 AND student_id::text=$2)
- OR EXISTS(SELECT 1 FROM question_appeal WHERE tenant_id=$1 AND student_id::text=$2)
+ EXISTS(SELECT 1 FROM exam_candidate_snapshot WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM exam_student_attendance WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM submission WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM submission_grade WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM score_release_item WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM answer_sheet_print_sheet WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM capture_page WHERE tenant_id=$1 AND barcode_student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM appeal WHERE tenant_id=$1 AND student_id=$2::uuid)
+ OR EXISTS(SELECT 1 FROM question_appeal WHERE tenant_id=$1 AND student_id=$2::uuid)
  OR EXISTS(SELECT 1 FROM user_role WHERE tenant_id=$1 AND deleted_at IS NULL
-   AND jsonb_path_exists(data_scope,'$.**.student_id ? (@ == $student_id)',jsonb_build_object('student_id',$2::text))
-   AND NOT EXISTS(SELECT 1 FROM app_user account WHERE account.tenant_id=user_role.tenant_id AND account.id=user_role.user_id AND account.student_id::text=$2))`, tenantID, id).Scan(&inUse)
+   AND jsonb_path_exists(data_scope,'$.**.student_id ? (@ == $student_id)',jsonb_build_object('student_id',($2::uuid)::text))
+   AND NOT EXISTS(SELECT 1 FROM app_user account WHERE account.tenant_id=user_role.tenant_id AND account.id=user_role.user_id AND account.student_id=$2::uuid))`, tenantID, id).Scan(&inUse)
 	if err != nil {
 		return err
 	}
@@ -75,10 +81,10 @@ func (s *PostgresStore) DeleteStudent(ctx context.Context, tenantID, id string) 
 		return err
 	}
 	// 新建名册已有初始学籍；仅清除此学生的学籍，其他业务引用由上面的检查和外键共同阻止。
-	if _, err = tx.ExecContext(ctx, `DELETE FROM student_enrollment WHERE tenant_id=$1 AND student_id::text=$2`, tenantID, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM student_enrollment WHERE tenant_id=$1 AND student_id=$2::uuid`, tenantID, id); err != nil {
 		return studentDeleteConstraintError(err)
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM student WHERE tenant_id=$1 AND id::text=$2`, tenantID, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM student WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, id); err != nil {
 		return studentDeleteConstraintError(err)
 	}
 	return studentDeleteConstraintError(tx.Commit())

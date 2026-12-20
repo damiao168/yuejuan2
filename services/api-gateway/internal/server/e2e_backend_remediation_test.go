@@ -51,7 +51,8 @@ func TestBackendManagedProductionReadinessWithPostgres(t *testing.T) {
 CREATE TEMP TABLE managed_model_api_config (
  tenant_id uuid, id uuid, base_url text, model_version text, region text, status text,
  deleted_at timestamptz, last_test_status text, last_text_status text NOT NULL DEFAULT 'untested', last_capability_status text,
- last_capability_probe_version text, credential_ciphertext bytea, credential_nonce bytea, is_default boolean);
+ last_capability_probe_version text, credential_ciphertext bytea, credential_nonce bytea,
+ encryption_key_id text NOT NULL DEFAULT 'legacy-v1', is_default boolean);
 CREATE TEMP TABLE model_role_binding (tenant_id uuid, managed_model_api_config_id uuid, status text);
 CREATE TEMP TABLE subjective_panel_policy (
  tenant_id uuid, education_stage text, subject_code text, archetype_code text,

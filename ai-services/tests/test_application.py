@@ -20,9 +20,9 @@ class ApplicationTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(len([call for call in model.calls if call[0] == "request"]), 1)
         self.assertNotIn("answer_text", str(events))
-        self.assertEqual(first["telemetry"]["provider"], "local")
-        self.assertEqual(first["telemetry"]["deployment"], "local-qwen3-4b-q4-k-m")
-        self.assertEqual(first["telemetry"]["region"], "on_premise")
+        self.assertEqual(first["telemetry"]["provider"], "openai_compatible")
+        self.assertEqual(first["telemetry"]["deployment"], "api-default")
+        self.assertEqual(first["telemetry"]["region"], "external")
 
     def test_capability_profile_identity_must_match_the_governed_matrix(self):
         test_settings = settings(capability_profile='unapproved-profile')

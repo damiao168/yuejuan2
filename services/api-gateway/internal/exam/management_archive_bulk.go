@@ -32,10 +32,10 @@ func checkManagementArchivesTx(ctx context.Context, tx *sql.Tx, tenantID string,
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
 				return nil, err
 			}
 			active[id] = true
@@ -97,9 +97,11 @@ func (s *MemoryStore) CheckManagementArchives(_ context.Context, scope auth.Acce
 
 // MATERIALIZED 保证每类运行任务只做一次来源追溯，不随本页的整场数重复。
 // 无外键的来源沿迁移中白名单追溯；新增来源必须同步白名单，查询失败不能当成没有活跃任务。
+// 量规建议的失败是终态，教师可主动创建新任务；只有仍可能执行的运行时记录阻止归档。
 const managementArchiveRuntimeActiveSQL = `WITH active AS MATERIALIZED (
  SELECT unnest(exam_archive_row_exams('agent_worker_task'::regclass,to_jsonb(t))) AS exam_id
  FROM agent_worker_task t WHERE t.tenant_id=$1::uuid AND t.status NOT IN ('succeeded','cancelled')
+ AND (t.task_type<>'rubric_draft' OR t.status IN ('queued','leased','running'))
  UNION ALL
  SELECT unnest(exam_archive_row_exams('subjective_grading_run'::regclass,to_jsonb(t)))
  FROM subjective_grading_run t WHERE t.tenant_id=$1::uuid AND t.deleted_at IS NULL AND t.status<>'succeeded'

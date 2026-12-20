@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Button, Drawer, Empty, type TableColumnsType } from "antd";
 import { Download } from "lucide-react";
 import type { RosterEntry, RosterReport } from "../../../api/scores";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
 import { rosterCounts, type ReleaseStatusModel } from "../releaseStatus";
 
 // 名单抽屉先列需要处理的记录，再列缺考，最后是已有成绩的学生。

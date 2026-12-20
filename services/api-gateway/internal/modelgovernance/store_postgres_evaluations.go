@@ -25,19 +25,18 @@ LIMIT NULLIF($4, 0)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	runs := []EvaluationRun{}
 	runIndex := map[string]int{}
 	for rows.Next() {
 		item, scanErr := scanEvaluationRun(rows)
 		if scanErr != nil {
-			rows.Close()
 			return nil, scanErr
 		}
 		runIndex[item.ID] = len(runs)
 		runs = append(runs, item)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
 	rows.Close()

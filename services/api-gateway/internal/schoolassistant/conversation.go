@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 	"github.com/google/uuid"
 )
 
@@ -28,14 +28,16 @@ const (
 var errConversationBudget = errors.New("conversation budget exceeded")
 
 type preparedConversation struct {
-	requestID       string
-	user            auth.User
-	connection      modelgovernance.ManagedAPIConnection
-	messages        []modelgovernance.AgentMessage
-	tools           []modelgovernance.AgentTool
-	definitions     map[string]ToolDefinition
-	webSearch       bool
-	memoryRequested bool
+	requestID         string
+	user              auth.User
+	connection        modelgovernance.ManagedAPIConnection
+	messages          []modelgovernance.AgentMessage
+	tools             []modelgovernance.AgentTool
+	definitions       map[string]ToolDefinition
+	webSearch         bool
+	memoryRequested   bool
+	publicSearchClock string
+	startStream       func() error
 	// 页面提示只在模型选择校内分支后验证；公开规划和搜索评估不读取它。
 	businessContext *ConversationContext
 }
@@ -106,14 +108,17 @@ func (s *ConversationService) prepare(ctx context.Context, input ConversationReq
 		p.businessContext = &hint
 	}
 	instructions := conversationInstructions
-	serverTime := time.Now().UTC()
+	now := time.Now()
+	dynamic := "当前服务器时间：" + now.UTC().Format(time.RFC3339) + trustedContext
 	if input.WebSearch {
 		instructions = webConversationInstructions
-		// 公开天气等“今天”按中国标准时间解释，避免 UTC 午夜前后把独立查询拼到前一天。
-		serverTime = serverTime.In(time.FixedZone("Asia/Shanghai", 8*60*60))
-		instructions += "\n时间口径：Asia/Shanghai（UTC+08:00），“今天”“明天”按此时区换算，搜索词写明具体日期。"
+		p.publicSearchClock, err = s.resolvePublicSearchClock(ctx, user.TenantID, now)
+		if err != nil {
+			return preparedConversation{}, err
+		}
+		dynamic = p.publicSearchClock
 	}
-	p.messages = conversationPromptMessages(instructions, messages, "当前服务器时间："+serverTime.Format(time.RFC3339)+trustedContext)
+	p.messages = conversationPromptMessages(instructions, messages, dynamic)
 	p.memoryRequested = len(memory) > 0
 	if len(memory) > 0 && !s.deps.DisableMemory {
 		withMemory := make([]modelgovernance.AgentMessage, 0, len(p.messages)+len(memory))
@@ -151,7 +156,10 @@ func (s *ConversationService) trustedConversationContext(ctx context.Context, us
 		return "", err
 	}
 	// 页面只给资源提示；名称来自获准读取，提示不能扩展工具权限或替代本轮事实。
-	data, _ := json.Marshal(map[string]string{"exam_id": item.ID, "exam_name": item.Name, "subject": item.Subject})
+	data, err := json.Marshal(map[string]string{"exam_id": item.ID, "exam_name": item.Name, "subject": item.Subject})
+	if err != nil {
+		return "", err
+	}
 	return "\n已核实可访问的页面考试上下文（用户可改问其他考试）：" + string(data), nil
 }
 
@@ -196,6 +204,7 @@ func (s *ConversationService) Converse(ctx context.Context, input ConversationRe
 }
 
 func (s *ConversationService) run(ctx context.Context, p preparedConversation, emit func(ConversationEvent) error) error {
+	ctx = s.withConversationModelQuota(ctx, p)
 	seq := 0
 	send := func(event ConversationEvent) error {
 		if err := ctx.Err(); err != nil {
@@ -306,6 +315,9 @@ func (s *ConversationService) requestConversationPlan(ctx context.Context, p pre
 		return modelgovernance.AgentResponse{}, err
 	}
 	response, err := s.completeConversationModel(ctx, p, request, "planning", *modelCount+1, conversationPlanningTimeout)
+	if isConversationDispatchRejection(err) {
+		return response, err
+	}
 	if response.Usage.TotalTokens == 0 && (errors.Is(err, modelgovernance.ErrAgentTurnBudgetExceeded) || errors.Is(err, modelgovernance.ErrAgentContextExceeded) || errors.Is(err, modelgovernance.ErrAgentContextPolicy)) {
 		return response, err
 	}
@@ -385,7 +397,10 @@ func encodeConversationToolReply(output ToolOutput, toolErr error) ([]byte, stri
 	if errors.As(toolErr, &rejection) {
 		code, message = rejection.code, rejection.message
 	}
-	payload, _ = json.Marshal(map[string]any{"status": "unavailable", "code": code, "message": message})
+	payload, err = json.Marshal(map[string]string{"status": "unavailable", "code": code, "message": message})
+	if err != nil {
+		return nil, "", "", err
+	}
 	return payload, "failed", message, nil
 }
 
@@ -516,7 +531,8 @@ func addConversationUsage(total *modelgovernance.ManagedAPIProbeUsage, usage mod
 }
 
 func (s *ConversationService) recordUsage(ctx context.Context, p preparedConversation, step int, phase string, usage modelgovernance.ManagedAPIProbeUsage, callErr error) {
-	if s.deps.Usage == nil {
+	// 熔断和本地准入都发生在发送前，供应商没有产生该次用量。
+	if s.deps.Usage == nil || errors.Is(callErr, modelprovider.ErrCircuitOpen) || isConversationDispatchRejection(callErr) {
 		return
 	}
 	status := "succeeded"
@@ -524,12 +540,13 @@ func (s *ConversationService) recordUsage(ctx context.Context, p preparedConvers
 		status = "failed"
 	}
 	// 用量账本按请求ID去重，每次模型调用必须独立计费，原对话ID只作为关联信息。
-	usageCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	err := s.deps.Usage.RecordModelUsage(usageCtx, modelgovernance.ModelUsageEvent{TenantID: p.user.TenantID, RequestID: uuid.NewString(), Feature: "school_ai_assistant", ProviderKey: p.connection.Config.ProviderKey, ModelName: p.connection.Config.ModelName, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CachedInputTokens: usage.CachedInputTokens, ReasoningTokens: usage.ReasoningTokens, TotalTokens: usage.TotalTokens, Status: status, Metadata: map[string]any{"turn_request_id": p.requestID, "step": step, "phase": phase}})
-	if err != nil {
-		slog.WarnContext(ctx, "school assistant usage recording failed", "request_id", p.requestID, "step", step)
-	}
+	modelgovernance.RecordUsage(ctx, s.deps.Usage, modelgovernance.ModelUsageEvent{
+		TenantID: p.user.TenantID, RequestID: uuid.NewString(), Feature: "school_ai_assistant",
+		ProviderKey: p.connection.Config.ProviderKey, ModelName: p.connection.Config.ModelName,
+		InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CachedInputTokens: usage.CachedInputTokens,
+		ReasoningTokens: usage.ReasoningTokens, TotalTokens: usage.TotalTokens, Status: status,
+		Metadata: map[string]any{"turn_request_id": p.requestID, "step": step, "phase": phase},
+	})
 }
 
 func (s *ConversationService) auditConversation(ctx context.Context, p preparedConversation, modelCalls int) {
@@ -540,23 +557,4 @@ func (s *ConversationService) auditConversation(ctx context.Context, p preparedC
 	if err != nil {
 		slog.WarnContext(ctx, "school assistant conversation audit failed", "request_id", p.requestID)
 	}
-}
-
-// reserve 按可信身份计数，结束、失败和客户端取消都要释放，不使用客户端提供的租户键。
-func (s *ConversationService) reserve(user auth.User) (func(), bool) {
-	key := fmt.Sprintf("%s:%s", user.TenantID, user.ID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active[key] >= 5 {
-		return nil, false
-	}
-	s.active[key]++
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.active[key]--
-		if s.active[key] == 0 {
-			delete(s.active, key)
-		}
-	}, true
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"golang.org/x/net/html"
 )
 
@@ -101,7 +103,11 @@ func (s *searXNGSearch) searchUncached(ctx context.Context, query string) ([]Sou
 		}
 		return nil, reject(503, "web_search_failed", webSearchFailed)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			slog.DebugContext(ctx, "school assistant search response close failed")
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		// 上游响应可能含代理地址或服务诊断，不把原始错误传给用户或模型。
 		return nil, reject(503, "web_search_failed", webSearchFailed)
@@ -435,7 +441,7 @@ func (s *ConversationService) readWebPageSelection(ctx context.Context, selectio
 			return informationNeeded, err
 		}
 		launched++
-		go s.readPublicPage(readsCtx, index, source.URL, results)
+		s.startPublicPageRead(readsCtx, index, source.URL, results)
 	}
 	for collected < launched {
 		var result pageReadResult
@@ -455,18 +461,24 @@ func (s *ConversationService) readWebPageSelection(ctx context.Context, selectio
 	return selection.InformationNeeded, nil
 }
 
-func (s *ConversationService) readPublicPage(ctx context.Context, index int, address string, results chan<- pageReadResult) {
-	readCtx, cancel := context.WithTimeout(ctx, webSearchTimeout)
-	defer cancel()
+func (s *ConversationService) startPublicPageRead(ctx context.Context, index int, address string, results chan<- pageReadResult) {
 	var page WebPageContent
-	readErr := readCtx.Err()
-	if readErr == nil {
+	safego.Go(ctx, s.deps.ReportPanic, "school_public_page_read", func(ctx context.Context) error {
+		readCtx, cancel := context.WithTimeout(ctx, webSearchTimeout)
+		defer cancel()
+		if err := readCtx.Err(); err != nil {
+			return err
+		}
+		var readErr error
 		page, readErr = s.deps.Reader.Read(readCtx, address)
-	}
-	if err := readCtx.Err(); err != nil {
-		readErr = err
-	}
-	results <- pageReadResult{index: index, page: page, err: readErr}
+		if err := readCtx.Err(); err != nil {
+			return err
+		}
+		return readErr
+	}, func(err error) {
+		// 每个已启动的读取都交回结果，读取失败时仍可保留搜索摘要。
+		results <- pageReadResult{index: index, page: page, err: err}
+	})
 }
 
 func finishPublicPageRead(source *Source, result pageReadResult) ConversationEvent {

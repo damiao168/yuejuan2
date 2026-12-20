@@ -1,222 +1,148 @@
+import {
+  EduGradeApi,
+  type CreateOrganizationStudentRequest,
+  type CreateOrganizationTenantRequest,
+  type OpenOrganizationStudentAccountRequest as StudentPasswordInput,
+  type OrganizationAcademicYear as AcademicYear,
+  type OrganizationClass as SchoolClass,
+  type OrganizationGrade,
+  type OrganizationGradeCohort as GradeCohort,
+  type OrganizationSchool,
+  type OrganizationStudent as Student,
+  type OrganizationStudentEnrollment as StudentEnrollment,
+  type OrganizationStudentImportError as StudentImportError,
+  type OrganizationStudentImportResult as StudentImportResult,
+  type OrganizationTenant as Tenant,
+  type UpdateOrganizationGradeRequest,
+  type UpdateOrganizationStudentRequest,
+} from "@edugrade/sdk";
 import { apiClient } from "./client";
-import { buildQueryString } from "./query";
 
-export interface Tenant {
-  id: string;
-  name: string;
-  code: string;
-  status: string;
-}
+export type {
+  AcademicYear, GradeCohort, SchoolClass, Student, StudentEnrollment, StudentImportError,
+  StudentImportResult, StudentPasswordInput, Tenant,
+};
 
-export interface CreateTenantPayload {
-  name: string;
-  code: string;
-  admin_username: string;
-  admin_display_name: string;
-  admin_password: string;
-}
+// 组织请求复用管理端会话，写入仍由管理端传输附加 CSRF 与幂等键。
+const orgApi = new EduGradeApi(apiClient);
 
-export interface School {
-  id: string;
-  tenant_id: string;
-  name: string;
-  code: string;
-  education_stages?: Array<"junior" | "senior">;
-  status: string;
-}
+export type CreateTenantPayload = Omit<CreateOrganizationTenantRequest, "status">;
 
-export interface AcademicYear { id: string; tenant_id: string; school_id: string; name: string; start_year: number; end_year: number; starts_at: string; ends_at: string; is_current: boolean; status: string; }
-export interface GradeCohort { id: string; tenant_id: string; school_id: string; education_stage: "junior" | "senior"; entry_year: number; expected_graduation_year: number; name: string; status: string; }
+// 学校列表保留历史记录的 null，表示学校还未设置学段。
+export type School = Pick<OrganizationSchool, "id" | "tenant_id" | "name" | "code" | "status">
+  & Partial<Pick<OrganizationSchool, "education_stages" | "current_academic_year_start">>;
 
-export interface Grade {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  name: string;
-  level_no: number;
-  entry_year?: number;
-  academic_year: string;
-  education_stage: "junior" | "senior";
-  academic_year_id?: string;
-  grade_cohort_id?: string;
-  status: string;
-}
+// 网关响应始终序列化学段、级数和学年，页面依此保留必填类型。
+export type Grade = OrganizationGrade & Required<Pick<OrganizationGrade, "level_no" | "academic_year">>
+  & { education_stage: "junior" | "senior" };
 
-export interface SchoolClass {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  grade_id: string;
-  academic_year_id?: string;
-  grade_cohort_id?: string;
-  class_no?: number;
-  name: string;
-  code: string;
-  status: string;
-}
-
-export interface Student {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  class_id: string;
-  academic_year_id?: string;
-  grade_cohort_id?: string;
-  admission_year?: number;
-  student_no: string;
-  name: string;
-  gender?: string;
-  status: string;
-  account_status?: "not_provisioned" | "active" | "disabled";
-  login_account?: string;
-  login_school_code?: string;
-  must_change_password?: boolean;
-}
-export interface StudentPasswordInput { password: string; password_confirm: string; }
-export interface StudentEnrollment { id: string; student_id: string; school_id: string; academic_year_id: string; academic_year_name: string; grade_cohort_id: string; grade_cohort_name: string; class_id: string; class_name: string; status: string; start_date: string; end_date?: string; }
-
-export interface StudentImportError {
-  row: number;
-  message: string;
-}
-
-export interface StudentImportResult {
-  created: number;
-  skipped?: number;
-  committed?: boolean;
-  errors: StudentImportError[];
-}
-
-export async function createSchool(payload: Pick<School, "name" | "code">) {
-  return apiClient.request<{ school: School }>("/api/v1/schools", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, status: "active" })
-  });
+export async function createSchool(payload: Pick<School, "name" | "code">): Promise<{ school: School }> {
+  return orgApi.createOrganizationSchool({ body: { ...payload, status: "active" } });
 }
 
 export async function listTenants(filter: { q?: string; limit?: number; cursor?: string } = {}) {
-  return apiClient.request<{ tenants: Tenant[]; next_cursor: string; has_more: boolean }>(`/api/v1/tenants${buildQueryString(filter)}`);
+  // 旧调用用 0 表示沿用默认页大小，网关只接受省略或正整数。
+  return orgApi.listOrganizationTenants({ query: { ...filter, limit: filter.limit === 0 ? undefined : filter.limit } });
 }
 
 export async function createTenant(payload: CreateTenantPayload) {
-  return apiClient.request<{ tenant: Tenant }>("/api/v1/tenants", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, status: "active" })
-  });
+  return orgApi.createOrganizationTenant({ body: { ...payload, status: "active" } });
 }
 
 export async function updateTenantStatus(id: string, status: "active" | "disabled") {
-  return apiClient.request<{ tenant: Tenant }>(`/api/v1/tenants/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status })
-  });
+  return orgApi.updateOrganizationTenantStatus({ path: { id }, body: { status } });
 }
 
-export async function listSchools() {
-  return apiClient.request<{ schools: School[] }>("/api/v1/schools");
+export async function listSchools(): Promise<{ schools: School[] }> {
+  return orgApi.listOrganizationSchools();
 }
 
 export async function listAcademicYears(schoolId?: string) {
-  return apiClient.request<{ academic_years: AcademicYear[] }>(`/api/v1/academic-years${buildQueryString({ school_id: schoolId })}`);
+  return orgApi.listOrganizationAcademicYears({ query: { school_id: schoolId } });
 }
 
 export async function listGradeCohorts(schoolId?: string) {
-  return apiClient.request<{ grade_cohorts: GradeCohort[] }>(`/api/v1/grade-cohorts${buildQueryString({ school_id: schoolId })}`);
+  return orgApi.listOrganizationGradeCohorts({ query: { school_id: schoolId } });
 }
 
-export async function listGrades(schoolId?: string) {
-  const query = schoolId ? `?school_id=${encodeURIComponent(schoolId)}` : "";
-  return apiClient.request<{ grades: Grade[] }>(`/api/v1/grades${query}`);
+export async function listGrades(schoolId?: string, signal?: AbortSignal): Promise<{ grades: Grade[] }> {
+  return orgApi.listOrganizationGrades({ query: { school_id: schoolId }, ...(signal ? { signal } : {}) }) as Promise<{ grades: Grade[] }>;
 }
 
-export async function createGrade(payload: Pick<Grade, "school_id" | "name" | "level_no" | "education_stage"> & Partial<Pick<Grade, "academic_year" | "entry_year">>) {
-  return apiClient.request<{ grade: Grade }>("/api/v1/grades", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, status: "active" })
-  });
+export async function createGrade(payload: Pick<Grade, "school_id" | "name" | "level_no" | "education_stage"> & Partial<Pick<Grade, "academic_year" | "entry_year">>): Promise<{ grade: Grade }> {
+  return orgApi.createOrganizationGrade({ body: { ...payload, status: "active" } }) as Promise<{ grade: Grade }>;
 }
 
-export function updateGrade(id: string, payload: Partial<Pick<Grade, "name" | "level_no">>) {
-  return apiClient.request<{ grade: Grade }>(`/api/v1/grades/${encodeURIComponent(id)}`, {
-    method: "PATCH", body: JSON.stringify(payload)
-  });
+export function updateGrade(id: string, payload: Partial<Pick<Grade, "name" | "level_no">>): Promise<{ grade: Grade }> {
+  // 级数由网关按当前学段校验。页面输入原样发送以保留服务端错误。
+  return orgApi.updateOrganizationGrade({ path: { id }, body: payload as UpdateOrganizationGradeRequest }) as Promise<{ grade: Grade }>;
 }
 
 export function deleteGrade(id: string) {
-  return apiClient.request<void>(`/api/v1/grades/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return orgApi.deleteOrganizationGrade({ path: { id } });
 }
 
-export async function listClasses(gradeId?: string) {
-  const query = gradeId ? `?grade_id=${encodeURIComponent(gradeId)}` : "";
-  return apiClient.request<{ classes: SchoolClass[] }>(`/api/v1/classes${query}`);
+export async function listClasses(gradeId?: string, signal?: AbortSignal) {
+  return orgApi.listOrganizationClasses({ query: { grade_id: gradeId }, ...(signal ? { signal } : {}) });
 }
 
 export async function createClass(payload: Pick<SchoolClass, "school_id" | "grade_id" | "name" | "code">) {
-  return apiClient.request<{ class: SchoolClass }>("/api/v1/classes", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, status: "active" })
-  });
+  return orgApi.createOrganizationClass({ body: { ...payload, status: "active" } });
 }
 
 export function updateClass(id: string, payload: Pick<SchoolClass, "name" | "code">) {
-  return apiClient.request<{ class: SchoolClass }>(`/api/v1/classes/${encodeURIComponent(id)}`, {
-    method: "PATCH", body: JSON.stringify(payload)
-  });
+  return orgApi.updateOrganizationClass({ path: { id }, body: payload });
 }
 
 export function deleteClass(id: string) {
-  return apiClient.request<void>(`/api/v1/classes/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return orgApi.deleteOrganizationClass({ path: { id } });
 }
 
-export async function listStudents(filter: { classId?: string; ids?: string[]; q?: string; limit?: number; cursor?: string } = {}) {
-  const query = buildQueryString({ class_id: filter.classId, ids: filter.ids, q: filter.q, limit: filter.limit, cursor: filter.cursor });
-  return apiClient.request<{ students: Student[]; next_cursor: string; has_more: boolean }>(`/api/v1/students${query}`);
+export async function listStudents(filter: { classId?: string; ids?: string[]; q?: string; limit?: number; cursor?: string } = {}, signal?: AbortSignal) {
+  // 网关从一个 ids 参数读取逗号分隔的学生 ID，客户端省略 limit=0 以沿用默认页大小。
+  return orgApi.listOrganizationStudents({ query: {
+    class_id: filter.classId,
+    ids: filter.ids?.map((id) => id.trim()).filter(Boolean).join(","),
+    q: filter.q,
+    limit: filter.limit === 0 ? undefined : filter.limit,
+    cursor: filter.cursor,
+  }, ...(signal ? { signal } : {}) });
 }
 
 export async function createStudent(payload: Pick<Student, "school_id" | "class_id" | "student_no" | "name"> & Partial<Pick<Student, "gender">> & StudentPasswordInput) {
-  return apiClient.request<{ student: Student }>("/api/v1/students", {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+  // 省略性别与显式提交空值都沿用表单输入，性别及初始密码由网关校验。
+  return orgApi.createOrganizationStudent({ body: payload as CreateOrganizationStudentRequest });
 }
 
 export function openStudentAccount(id: string, payload: StudentPasswordInput) {
-  return apiClient.request<{ student: Student }>(`/api/v1/students/${encodeURIComponent(id)}/account`, {
-    method: "POST", body: JSON.stringify(payload)
-  });
+  return orgApi.openOrganizationStudentAccount({ path: { id }, body: payload });
 }
 
 export async function updateStudentStatus(id: string, status: "active" | "inactive") {
-  return apiClient.request<{ student: Student }>(`/api/v1/students/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status })
-  });
+  return orgApi.updateOrganizationStudent({ path: { id }, body: { status } });
 }
 
 export function deleteStudent(id: string) {
-  return apiClient.request<{ student_id: string; deleted: boolean }>(`/api/v1/students/${encodeURIComponent(id)}`, {
-    method: "DELETE"
-  });
+  return orgApi.deleteOrganizationStudent({ path: { id } });
 }
 
 export function updateStudent(id: string, payload: Pick<Student, "name" | "student_no"> & { gender: string }) {
-  return apiClient.request<{ student: Student }>(`/api/v1/students/${encodeURIComponent(id)}`, {
-    method: "PATCH", body: JSON.stringify(payload)
-  });
+  // 空字符串明确清除性别。保留网关对其他值的校验和错误响应。
+  return orgApi.updateOrganizationStudent({ path: { id }, body: payload as UpdateOrganizationStudentRequest });
 }
 
 export async function listStudentEnrollments(id: string) {
-  return apiClient.request<{ enrollments: StudentEnrollment[] }>(`/api/v1/students/${encodeURIComponent(id)}/enrollments`);
+  return orgApi.listOrganizationStudentEnrollments({ path: { id } });
 }
 
 export async function transferStudent(id: string, classId: string, startDate?: string) {
-  return apiClient.request<{ enrollment: StudentEnrollment }>(`/api/v1/students/${encodeURIComponent(id)}/enrollment`, { method: "PUT", body: JSON.stringify({ class_id: classId, start_date: startDate }) });
+  return orgApi.transferOrganizationStudent({ path: { id }, body: { class_id: classId, start_date: startDate } });
 }
 
 export async function importStudentsCSV(csv: string, commandId?: string) {
-  return apiClient.request<{ result: StudentImportResult }>("/api/v1/students/import-csv", {
-    method: "POST",
-    headers: { "Content-Type": "text/csv; charset=utf-8", ...(commandId ? { "Idempotency-Key": commandId } : {}) },
-    body: csv
+  // 网关用原始字节匹配幂等请求。重试沿用原正文和命令键，未传键时由管理端传输生成。
+  return orgApi.importOrganizationStudentsCSV({
+    body: csv,
+    headers: commandId ? { "Idempotency-Key": commandId } : undefined,
   });
 }

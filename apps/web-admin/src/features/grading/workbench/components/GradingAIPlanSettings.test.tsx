@@ -15,7 +15,7 @@ vi.mock("../gradingWorkbench.model", () => ({ formatError: (error: unknown) => S
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 function singleModelResponse(): GradingAIPlanResponse {
-  const model = { model_config_id: "model-a", display_name: "已选模型", provider_key: "provider", model_name: "vision-model", model_version: "v1", config_revision: "1", binding_revision: "1" };
+  const model = { model_config_id: "model-a", display_name: "已选模型", provider_key: "provider", adapter_type: "openai_compatible", model_name: "vision-model", model_version: "v1", config_revision: "1", binding_revision: "1" };
   return {
     can_configure: true, available_models: [model],
     plan: { version: 1, revision: "1", fallback_model_config_id: model.model_config_id, roles: {},

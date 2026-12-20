@@ -10,6 +10,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/aieligibility"
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
 
 type PanelAgentBinding struct {
@@ -48,6 +49,7 @@ type PanelModelApprovalReader interface {
 }
 
 type PanelOrchestrator struct {
+	reportPanic  safego.Reporter
 	store        PanelPersistence
 	agents       PanelAgents
 	admission    decideEligibilityFunc
@@ -231,10 +233,15 @@ func (o *PanelOrchestrator) runPrimaryAgents(ctx context.Context, tenantID, acto
 		binding PanelAgentBinding
 	}{{AgentRolePrimaryA, o.agents.PrimaryA}, {AgentRolePrimaryB, o.agents.PrimaryB}} {
 		item := item
-		go func() {
-			run, grade, runErr := o.executeBlindAgent(ctx, tenantID, actorID, panel, gradingContext, item.role, item.binding)
-			results <- panelAgentResult{role: item.role, run: run, grade: grade, err: runErr}
-		}()
+		result := panelAgentResult{role: item.role}
+		safego.Go(ctx, o.reportPanic, "subjective_panel", func(ctx context.Context) error {
+			var err error
+			result.run, result.grade, err = o.executeBlindAgent(ctx, tenantID, actorID, panel, gradingContext, item.role, item.binding)
+			return err
+		}, func(err error) {
+			result.err = err
+			results <- result
+		})
 	}
 	// 两个主评必须收齐后再判断重放或失败，避免另一角色仍运行时提前转换评审组状态。
 	var primaryA, primaryB panelAgentResult
@@ -414,7 +421,13 @@ func (o *PanelOrchestrator) executeBlindAgent(ctx context.Context, tenantID, act
 		_, _ = o.store.UpdateRun(ctx, tenantID, run.ID, UpdateRunInput{Status: RunFailed, ErrorCode: "panel_input_isolation_failed"})
 		return run, Grade{}, ErrPanelConfiguration
 	}
-	output, err := binding.Adapter.Grade(ctx, input)
+	// 在已领取评分运行后捕获适配器 panic，使既有失败分支结算这条运行。
+	var output AdapterOutput
+	err = safego.Run(ctx, o.reportPanic, "subjective_panel", func() error {
+		var callErr error
+		output, callErr = binding.Adapter.Grade(ctx, input)
+		return callErr
+	})
 	if err != nil {
 		_, _ = o.store.UpdateRun(ctx, tenantID, run.ID, UpdateRunInput{Status: RunFailed, ErrorCode: "panel_agent_failed", ExecutionDiagnostics: diagnosticsFromError(err, output)})
 		return run, Grade{}, fmt.Errorf("%w: %s", ErrPanelAgentFailure, role)

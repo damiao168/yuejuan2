@@ -3,7 +3,7 @@ import { typicalErrorOptions } from "../../constants/assessmentLabels";
 import { Alert, App, Button, Descriptions, Drawer, Input, InputNumber, List, Select, Space, Tag } from "antd";
 import { nominateGoldPaper } from "../../api/goldPapers";
 import { getUserErrorMessage } from "../../api/client";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { DeferredMathMarkdown as MathMarkdown } from "../../components/common/DeferredMathMarkdown";
 import type { GoldRubricPoint } from "./goldPaperPresentation";
 import { buildRubricEvidence } from "./goldPaperPresentation";
 

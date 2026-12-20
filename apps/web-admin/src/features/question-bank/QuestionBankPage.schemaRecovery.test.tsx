@@ -2,6 +2,7 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreateQuestionBankItemRequest } from "@edugrade/sdk";
 import type { SessionUser } from "../../auth/session";
@@ -59,14 +60,19 @@ describe("题库分类规则读取与空规则保存", { timeout: 20_000 }, () =
   async function waitFor(ready: () => boolean) { for (let tick = 0; tick < 30 && !ready(); tick++) await flush(); expect(ready()).toBe(true); }
   function button(text: string) { const result = [...document.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.replace(/\s/g, "") === text.replace(/\s/g, "")); expect(result).toBeDefined(); return result!; }
   async function click(text: string) { await act(async () => button(text).click()); await flush(); }
-  async function openSchema() {
+  async function mountQuestionBank() {
     await act(async () => root.render(<QueryClientProvider client={client}><QuestionBankPage user={user} /></QueryClientProvider>));
     await waitFor(() => Boolean(mocks.props?.currentSchema.data || mocks.props?.currentSchema.isError));
+  }
+  async function openSchema() {
+    await mountQuestionBank();
     await click("编辑分类规则");
   }
   async function switchBank() {
-    const select = document.querySelector('[aria-label="选择题库"]')!.closest(".ant-select")!;
-    await act(async () => select.querySelector(".ant-select-selector")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    const select = screen.getByRole("combobox", { name: "选择题库" });
+    // jsdom 不会根据方向键名称补全 Select 用于识别按键的键码。
+    fireEvent.keyDown(select, { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40 });
+    expect(select.getAttribute("aria-expanded")).toBe("true");
     await flush();
     const option = [...document.querySelectorAll<HTMLElement>(".ant-select-item-option-content")].find(candidate => candidate.textContent === "物理题库");
     expect(option).toBeDefined(); await act(async () => option!.click()); await flush();
@@ -147,7 +153,7 @@ describe("题库分类规则读取与空规则保存", { timeout: 20_000 }, () =
 
   it("切库后新建题目的表单重建，前一库的创建回调也不能提交", async () => {
     mocks.schema.mockImplementation(async ({ path }) => ({ schema: path.bankId === "other-bank" ? { ...emptySchema, bank_id: "other-bank" } : configuredSchema }));
-    await openSchema(); await act(async () => mocks.props!.setSchemaOpen(false)); await click("新建题目");
+    await mountQuestionBank(); await click("新建题目");
     const previousCreate = mocks.props!.createItem;
     const code = document.querySelector<HTMLInputElement>("#item_code")!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(code, "MATH-1"); code.dispatchEvent(new Event("input", { bubbles: true })); });

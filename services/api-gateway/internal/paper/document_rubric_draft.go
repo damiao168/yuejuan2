@@ -13,10 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"github.com/google/uuid"
 )
 
 const maxMathRubricDraftResponseBytes = 1 << 20
+
+var ErrRubricDraftModelRequired = errors.New("a managed model is required for rubric drafts")
 
 type MathRubricDraftInput struct {
 	CandidateID        string `json:"candidate_id"`
@@ -226,6 +229,10 @@ func (p *HTTPDocumentParser) SuggestMathRubricDraft(ctx context.Context, questio
 }
 
 func (p *HTTPDocumentParser) suggestMathRubricDraft(ctx context.Context, question QuestionCandidate, answer *AnswerCandidate, solution SolutionCandidate, model *DocumentModelConfig, reference *questionRubricReference) (MathRubricDraftResponse, error) {
+	// 导入题目和已保存题目共用此入口。没有学校配置时不能向推断服务发送题目内容。
+	if model == nil {
+		return MathRubricDraftResponse{}, ErrRubricDraftModelRequired
+	}
 	if p == nil || p.baseURL == "" || len(p.token) < 32 {
 		return MathRubricDraftResponse{}, errors.New("AI service not configured")
 	}
@@ -241,7 +248,7 @@ func (p *HTTPDocumentParser) suggestMathRubricDraft(ctx context.Context, questio
 	if err != nil {
 		return MathRubricDraftResponse{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/paper/rubric-draft", bytes.NewReader(body))
+	request, err := httpx.NewInternalRequest(ctx, http.MethodPost, p.baseURL+"/paper/rubric-draft", bytes.NewReader(body))
 	if err != nil {
 		return MathRubricDraftResponse{}, err
 	}

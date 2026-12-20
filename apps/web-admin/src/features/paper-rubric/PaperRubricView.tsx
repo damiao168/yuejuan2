@@ -1,7 +1,7 @@
 import { Alert, Button, Drawer, Form, Select, Space } from "antd";
 import { CheckCircle2, RefreshCw } from "lucide-react";
 import { getPaperImportUserMessage } from "../../api/client";
-import { EmptyState, ErrorState, LoadingState } from "../../components/PageState";
+import { EmptyState, ErrorState, LoadingState } from "../../components/common/PageState";
 import { PaperImportWorkspace } from "../paper-import/PaperImportWorkspace";
 import { PaperStructurePanel } from "../paper-import/PaperStructurePanel";
 import { PaperMaterialsConfirmation } from "../paper-import/PaperMaterialsConfirmation";

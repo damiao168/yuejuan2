@@ -3,7 +3,7 @@ import { App, Button, Form, Input, Space } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
 import { createTenant, type Tenant } from "../../../api/org";
 import { newPasswordValidator } from "../../../auth/loginSecurity";
-import { onboardingQueryKey } from "../../onboarding/queries";
+import { onboardingQueryKey } from "../../shared/onboardingQueryKey";
 import { isStepUpCancelledError, useStepUp } from "../../../auth/stepUpContext";
 import { getUserErrorMessage } from "../../../api/client";
 import type { SchoolDelivery } from "./SchoolCreatedReceipt";

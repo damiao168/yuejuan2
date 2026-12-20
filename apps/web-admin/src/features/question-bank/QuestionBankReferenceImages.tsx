@@ -1,7 +1,7 @@
 import type { QuestionBankReferenceMaterials } from "@edugrade/sdk";
 import { getQuestionBankReferenceImage } from "../../api/questionBank";
 import { getReferenceCropImage } from "../../api/referenceMaterials";
-import { ProtectedReferenceImage, referenceRoleLabel } from "../paper-rubric/ReferenceMaterialEditor";
+import { ProtectedReferenceImage, referenceRoleLabel } from "../shared/ProtectedReferenceImage";
 
 export function QuestionBankReferenceImages({ materials, versionId }: Readonly<{
   materials?: QuestionBankReferenceMaterials;

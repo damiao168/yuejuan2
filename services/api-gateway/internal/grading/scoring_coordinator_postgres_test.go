@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,9 +22,13 @@ type coordinatorFixtureImages struct {
 	db                      *sql.DB
 	runtime                 workerruntime.Store
 	observations, schedules int
+	requireTenant           bool
 }
 
-func (f *coordinatorFixtureImages) Observe(_ context.Context, _ string, input ScoringObservationInput) (json.RawMessage, error) {
+func (f *coordinatorFixtureImages) Observe(ctx context.Context, tenantID string, input ScoringObservationInput) (json.RawMessage, error) {
+	if tenant, ok := database.TenantFromContext(ctx); f.requireTenant && (!ok || tenant != tenantID) {
+		return nil, fmt.Errorf("observation tenant %q, want %q", tenant, tenantID)
+	}
 	f.observations++
 	members := []scoringObservedMember{}
 	evidence := []map[string]any{}
@@ -44,6 +49,9 @@ func (f *coordinatorFixtureImages) Observe(_ context.Context, _ string, input Sc
 	return raw, err
 }
 func (f *coordinatorFixtureImages) Schedule(ctx context.Context, tenantID, actorID string, input ScoringAIInput) (string, string, error) {
+	if tenant, ok := database.TenantFromContext(ctx); f.requireTenant && (!ok || tenant != tenantID) {
+		return "", "", fmt.Errorf("schedule tenant %q, want %q", tenant, tenantID)
+	}
 	f.schedules++
 	tx, err := f.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -151,13 +159,14 @@ func TestPostgresDurableScoringCoordinatorStartObserveResume(t *testing.T) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	images := &coordinatorFixtureImages{db: db, runtime: runtime}
+	// 候选扫描从维护范围进入。观察和接续排队必须在调用执行器前绑定到任务所属学校。
+	images := &coordinatorFixtureImages{db: db, runtime: runtime, requireTenant: true}
 	coordinator := NewScoringCoordinator(store, runtime, images, time.Minute)
 	runOnce := func() {
 		t.Helper()
 		cycle, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if err := coordinator.RunOnce(cycle); err != nil {
+		if err := coordinator.RunOnce(database.WithTenantMaintenance(cycle)); err != nil {
 			t.Fatalf("one scoring cycle with one PostgreSQL connection: %v", err)
 		}
 	}

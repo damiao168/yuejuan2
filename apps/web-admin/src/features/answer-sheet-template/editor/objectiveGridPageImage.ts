@@ -39,7 +39,7 @@ async function renderGridPage(pdf: PDFDocumentProxy | undefined, pageNo: number,
 
 /** 图像哈希对应本次发送的 PNG / JPEG，原 PDF 哈希由调用方另行提交，不能相互替代。 */
 export async function objectiveGridPageImage(pdf: PDFDocumentProxy | undefined, pageNo: number, imageURL?: string) {
-  // 网格需要保留密集的小填涂格；不复用较小的 OCR / 多模态输入，避免影响其他识别链路。
+  // 网格需要保留密集的小填涂格；不复用较小的多模态输入，避免影响其他识别链路。
   const canvas = await renderGridPage(pdf, pageNo, imageURL);
   let data = "";
   let bytes = new Uint8Array();

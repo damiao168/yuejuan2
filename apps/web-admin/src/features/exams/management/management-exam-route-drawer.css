@@ -1,0 +1,8 @@
+/* 页面以 html 滚动。Ant 的 body 锁会裁剪列表溢出并丢失滚动位置，因此遮罩期间锁实际滚动容器。 */
+html:has(.management-exam-route-drawer:not(.no-mask)) {
+  overflow-y: hidden;
+}
+
+html:has(.management-exam-route-drawer:not(.no-mask)) > body {
+  overflow-y: visible;
+}

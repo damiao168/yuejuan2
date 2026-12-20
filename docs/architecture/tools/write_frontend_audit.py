@@ -73,7 +73,6 @@ COMPLETE = {
     "apps/web-admin/src/pages/ModulePage.tsx": "mock 页仅显示建设中，替代路径需用户操作按钮",
     "apps/web-admin/src/features/exams/create/createExamValidation.ts": "资料优先与模板流程分离、基础项和科目错误顺序、分值容差",
     "apps/web-admin/src/features/exams/create/createExamValidation.test.ts": "核对资料优先、旧模板、分区总分和0.001容差断言；未执行",
-    "apps/teacher-portal/README.md": "目录明确仅为预留；教师能力来自 Web 管理后台和桌面客户端",
     "services/api-gateway/internal/server/router_guards.go": "逐类 guard 顺序；通用 requireAuth 缓存早返回、近期认证、题库和worker例外",
     "services/api-gateway/internal/server/routes_auth.go": "账户、MFA、登录、角色与管理用户端点的实际 guard",
     "services/api-gateway/internal/server/routes_exam.go": "考试、场次、管理归档、assessment与数学worker的实际注册",
@@ -136,7 +135,7 @@ def frontend_source(path):
 
 
 def frontend_inventory():
-    frontend_roots = ['apps/web-admin/src', 'apps/student-portal/src', 'apps/desktop-client/src', 'packages/sdk/src', 'packages/ui/src', 'packages/shared-types/src', 'packages/design-tokens/src']
+    frontend_roots = ['apps/web-admin/src', 'apps/student-portal/src', 'apps/desktop-client/src', 'packages/sdk/src', 'packages/ui/src', 'packages/design-tokens/src']
     inventory = set()
     for directory in frontend_roots:
         inventory.update(path.relative_to(ROOT).as_posix() for path in (ROOT / directory).rglob('*') if frontend_source(path))
@@ -234,7 +233,7 @@ def write_audit(review_summary):
 
 ## 1. 盘点口径与审读边界
 
-静态清点覆盖 Web 管理后台、学生门户、桌面 React 前端以及 SDK/UI/shared-types/design-tokens。启动清点为 {summary['frontend_source_inventory']} 个 TS/TSX/CSS 文件、{summary['non_test_ts_source_files']} 个非测试 TypeScript 源；末次重新清点为 {current_summary['frontend_source_inventory']} / {current_summary['non_test_ts_source_files']}。末次目录见 [api-catalog-current-recheck.json](api-catalog-current-recheck.json)，变化源码复核见 [frontend-current-source-recheck.md](frontend-current-source-recheck.md)。教师独立目录只有 README；不能将预留目录记为独立应用已实现，也不能因此否认 Web 中实际存在的教师体验。
+静态清点覆盖 Web 管理后台、学生门户、桌面 React 前端以及 SDK、UI 和设计令牌。启动清点为 {summary['frontend_source_inventory']} 个 TS/TSX/CSS 文件、{summary['non_test_ts_source_files']} 个非测试 TypeScript 源；末次重新清点为 {current_summary['frontend_source_inventory']} / {current_summary['non_test_ts_source_files']}。末次目录见 [api-catalog-current-recheck.json](api-catalog-current-recheck.json)，变化源码复核见 [frontend-current-source-recheck.md](frontend-current-source-recheck.md)。
 
 [api-catalog.json](api-catalog.json) 是 Go 字面量路由注册和 TypeScript AST 调用/导入清点，包含注册代码位置、调用位置、OpenAPI 对应关系及页面导入可达性。**AST 枚举不是完整审读，import 可达性不是函数执行证明**。目录中一个共享 API 模块可能被多页导入，模块所有操作不能都算成该页面的实际运行调用。图 08 只将已核对的核心调用链和按域关系画成主图；其余接口保留目录以便逐项追溯。
 
@@ -269,7 +268,7 @@ Web 使用 TanStack Hash Router；[appRouter.tsx](../../../apps/web-admin/src/ro
 
 `/system/models` 是兼容入口：AppShell 将其重定向到 `/admin/platform/model-config?tab=governance`，页面映射也复用 PlatformModelConfigPage；不是两套独立治理实现。`paper/questions` 同样复用 PaperRubricPage，以 `initialView` 区分资料与题目。`/review` mock 页只提供前往真实 `/grading` 的按钮。旧 AppealCenterPage 文件仍存在，但真实 `/appeals` lazy 导入的是 QuestionAppealCenterPage；仅文件存在不能计为第二条生产申诉路径。
 
-独立学生门户自己解析 `#/` 和 `#/exams/:examID`，同时校验 student 角色与 student:grade:read 后再进入成绩页面；Web 的 student 体验主要是 IdentityLandingPage 入口，不应与独立学生门户混淆。桌面客户端有登录、文件采集、匿名复核、离线草稿、同步队列、诊断和本地日志；独立 teacher-portal 的 [README](../../../apps/teacher-portal/README.md) 明确只是预留。
+独立学生门户解析 `#/` 和 `#/exams/:examID`，并校验 student 角色与 student:grade:read。管理端的学生入口为 IdentityLandingPage。桌面客户端有登录、文件采集、匿名复核、离线草稿、同步队列、诊断和本地日志。教师在线和离线功能见 [教师端边界](../teacher-experience.md)。
 
 ## 3. 组件、状态和表单边界
 

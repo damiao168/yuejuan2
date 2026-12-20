@@ -16,6 +16,8 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/exam"
 	"edugrade-enterprise/services/api-gateway/internal/processing"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // 使用隔离数据库验证持久化回执和并发锁；不会归档开发库里的真实考试。
@@ -24,8 +26,7 @@ func TestExamArchiveCommandsE2EWithPostgresTestDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for archive command PostgreSQL acceptance")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
@@ -63,6 +64,12 @@ func TestExamArchiveCommandsE2EWithPostgresTestDatabase(t *testing.T) {
 	}
 	fixture := archiveCommandFixture{DB: db, Store: store, AccessScope: scope, ActorID: actor, TenantID: tenantID, SchoolID: schoolID, Suffix: suffix, Original: item, InputFor: inputFor}
 	restored := e2eAssertArchiveCommandReceipts(t, ctx, fixture)
+	e2eAssertArchiveCandidateReport(t, dsn, fixture)
+	if !t.Run("archive and restore without Outbox copies", func(t *testing.T) {
+		restored = e2eAssertArchiveWithoutOutboxCopies(t, ctx, dsn, token, fixture, restored)
+	}) {
+		return
+	}
 	current := e2eAssertArchiveChildRevisionSet(t, ctx, fixture, restored)
 	projection := e2ePrepareArchiveProjectionClaim(t, ctx, fixture, current)
 	// 在归档事务已持有共享业务锁时开始答卷写入；等待归档提交后，触发器必须重新检查而拒绝。
@@ -162,6 +169,51 @@ func e2eAssertArchiveCommandReceipts(t *testing.T, ctx context.Context, fixture 
 		t.Fatalf("archive audit must be exactly one record: count=%d err=%v", auditCount, err)
 	}
 	return restored
+}
+
+func e2eAssertArchiveWithoutOutboxCopies(t *testing.T, ctx context.Context, dsn, token string, fixture archiveCommandFixture, current exam.ManagementExam) exam.ManagementExam {
+	t.Helper()
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.DB.QueryRowContext(ctx, "SELECT current_database()").Scan(&config.Database); err != nil {
+		t.Fatal(err)
+	}
+	// 单独开启连接池验证停写，避免受复用连接影响，也不改变默认开启的回执基线。
+	config.RuntimeParams["edugrade.emit_mutation_outbox"] = "off"
+	pool := stdlib.OpenDB(*config)
+	defer pool.Close()
+	router := e2ePostgresRouter(pool)
+	target := "/api/v1/exam-management/session/" + current.ID
+	for _, action := range []string{"archive", "restore"} {
+		command := fixture.InputFor(current, "archive-without-outbox-"+action+"-"+fixture.Suffix)
+		body, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := map[string]string{"Idempotency-Key": command.CommandID}
+		first := e2eExpectStatus(t, router, http.MethodPost, target+"/"+action, token, string(body), http.StatusOK, headers)
+		replay := e2eExpectStatus(t, router, http.MethodPost, target+"/"+action, token, string(body), http.StatusOK, headers)
+		if first.Body.String() != replay.Body.String() {
+			t.Fatalf("%s receipt changed on replay", action)
+		}
+		var audits, receipts, copies int
+		if err := fixture.DB.QueryRowContext(ctx, `
+SELECT
+  (SELECT count(*) FROM audit_log WHERE tenant_id=$1 AND target_id=$2 AND actor_id=$3 AND action=$4 AND after_value->>'command_id'=$5),
+  (SELECT count(*) FROM exam_management_command WHERE tenant_id=$1 AND target_id=$2 AND actor_id=$3 AND command_id=$5),
+  (SELECT count(*) FROM event_outbox WHERE tenant_id=$1 AND aggregate_id=$2 AND payload->>'command_id'=$5)`,
+			fixture.TenantID, current.ID, fixture.ActorID, "exam.management."+action, command.CommandID).
+			Scan(&audits, &receipts, &copies); err != nil || audits != 1 || receipts != 1 || copies != 0 {
+			t.Fatalf("%s without Outbox: audit=%d receipt=%d copies=%d error=%v", action, audits, receipts, copies, err)
+		}
+		current, err = fixture.Store.GetManagementExam(ctx, fixture.AccessScope, "session", current.ID)
+		if err != nil || (current.ArchivedAt != nil) != (action == "archive") {
+			t.Fatalf("%s state was not committed: archived=%t error=%v", action, current.ArchivedAt != nil, err)
+		}
+	}
+	return current
 }
 
 // 子科修订集合必须完整；新增科目不改变父级版本，也必须让用户确认过的旧子集归档请求冲突。

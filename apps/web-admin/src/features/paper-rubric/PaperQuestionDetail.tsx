@@ -1,6 +1,6 @@
 import { Alert, Button, ConfigProvider, Form, Space, Tooltip } from "antd";
 import { ChevronLeft, ChevronRight, LockKeyhole, Save, Trash2 } from "lucide-react";
-import { StatusTag } from "../../components/StatusTag";
+import { StatusTag } from "../../components/common/StatusTag";
 import { PaperImportReviewPanel } from "../paper-import/PaperImportReviewPanel";
 import { PaperQuestionBasics, PaperQuestionForm } from "./PaperQuestionForm";
 import { PaperScoringConfiguration } from "./PaperScoringConfiguration";

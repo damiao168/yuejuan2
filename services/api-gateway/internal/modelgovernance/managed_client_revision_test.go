@@ -35,7 +35,7 @@ func TestManagedOrdinaryUpdateRequiresClientRevision(t *testing.T) {
 				input.ClientExpectedUpdatedAt = item.UpdatedAt.Add(-time.Second).Format(time.RFC3339Nano)
 				want = http.StatusConflict
 			}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()))
 			response := reviewManagedUpdate(t, handler, tenant, item.ID, input)
 			if response.Code != want {
 				t.Fatalf("status=%d want=%d body=%s", response.Code, want, response.Body.String())

@@ -55,17 +55,25 @@ type TimeRange struct {
 	To   *time.Time `json:"to,omitempty"`
 }
 
+// SchoolDateRange 按学校民用日期筛选，包含首尾两天。Timezone 由服务端写入，随创建后的批次保留。
+type SchoolDateRange struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Timezone string `json:"timezone,omitempty"`
+}
+
 type ScoreBand struct {
 	Min *float64 `json:"min,omitempty"`
 	Max *float64 `json:"max,omitempty"`
 }
 
-// Selector 基于不可变的原始人工评分及任务事实操作。四个支持字段均明确列出，不接受自由形式的 SQL 筛选，使质量事件的受影响集合可复现。
+// Selector 基于不可变的原始人工评分及任务事实操作，仅接受列出的条件，使质量事件的受影响集合可复现。
 type Selector struct {
-	TimeRange *TimeRange `json:"time_range,omitempty"`
-	TaskIDs   []string   `json:"task_ids,omitempty"`
-	GraderID  string     `json:"grader_id,omitempty"`
-	ScoreBand *ScoreBand `json:"score_band,omitempty"`
+	TimeRange       *TimeRange       `json:"time_range,omitempty"`
+	SchoolDateRange *SchoolDateRange `json:"school_date_range,omitempty"`
+	TaskIDs         []string         `json:"task_ids,omitempty"`
+	GraderID        string           `json:"grader_id,omitempty"`
+	ScoreBand       *ScoreBand       `json:"score_band,omitempty"`
 }
 
 // Policy 只选择下一步工作流。即使结果为 regrade_required，也不会修改已发布或当前分数；该转换由 A19/A18 负责。
@@ -182,10 +190,11 @@ type SourceTask struct {
 }
 
 type Preview struct {
-	SelectorHash  string    `json:"selector_hash,omitempty"`
-	AffectedCount int       `json:"affected_count"`
-	ScoreBands    []Band    `json:"score_bands"`
-	TimeRange     TimeRange `json:"time_range"`
+	SelectorHash   string    `json:"selector_hash,omitempty"`
+	AffectedCount  int       `json:"affected_count"`
+	ScoreBands     []Band    `json:"score_bands"`
+	TimeRange      TimeRange `json:"time_range"`
+	SchoolTimezone string    `json:"school_timezone,omitempty"`
 }
 
 type Band struct {
@@ -236,6 +245,7 @@ type SubmitInput struct {
 }
 
 type Store interface {
+	TenantTimezone(context.Context, string) (string, error)
 	SelectSourceTasks(context.Context, string, string, string, Selector, int) ([]SourceTask, error)
 	CreateBatch(context.Context, string, string, string, string, CreateInput, []SourceTask) (Batch, []Item, error)
 	Preview(context.Context, string, string, string, Selector) (Preview, error)

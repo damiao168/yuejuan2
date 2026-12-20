@@ -191,6 +191,7 @@ func TestQuestionRubricDraftDiscardsEditsDuringModelCall(t *testing.T) {
 			})
 			defer server.Close()
 			service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("t", 32), time.Second)}
+			service.WithModelResolver(testRubricDraftModel)
 			_, err := suggestQuestionMathRubricDraft(context.Background(), store, service, "tenant", "exam", "q15", QuestionMathRubricDraftInput{ExpectedQuestion: &question})
 			if change == "deleted" && !errors.Is(err, ErrNotFound) || change != "deleted" && !errors.Is(err, ErrConflict) {
 				t.Fatalf("concurrent %s left applicable suggestion: %v", change, err)
@@ -249,14 +250,17 @@ func (read questionDraftExamReader) GetExam(ctx context.Context, scope auth.Acce
 	return read(ctx, scope, id)
 }
 
-func TestQuestionRubricDraftHandlerEnforcesSubjectAndExamStage(t *testing.T) {
-	for _, caseName := range []string{"nonmath", "frozen", "frozen during inference", "scope mismatch", "allowed"} {
+func TestQuestionRubricDraftHandlerEnforcesSubjectExamStageAndModel(t *testing.T) {
+	for _, caseName := range []string{"nonmath", "frozen", "frozen during inference", "scope mismatch", "no managed model", "allowed"} {
 		t.Run(caseName, func(t *testing.T) {
 			store, question := questionDraftFixture(t)
 			calls := 0
 			server := questionDraftServer(t, func(QuestionCandidate, SolutionCandidate, *DocumentModelConfig) { calls++ })
 			defer server.Close()
 			service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("t", 32), time.Second)}
+			if caseName != "no managed model" {
+				service.WithModelResolver(testRubricDraftModel)
+			}
 			examReads := 0
 			reader := questionDraftExamReader(func(_ context.Context, scope auth.AccessScope, id string) (exam.Exam, error) {
 				if scope.ActorID != "teacher" || scope.TenantID != "tenant" || id != "exam" {
@@ -294,6 +298,11 @@ func TestQuestionRubricDraftHandlerEnforcesSubjectAndExamStage(t *testing.T) {
 				wantStatus = http.StatusConflict
 			case "scope mismatch":
 				wantStatus, wantCalls = http.StatusForbidden, 0
+			case "no managed model":
+				wantStatus, wantCalls = http.StatusServiceUnavailable, 0
+				if !strings.Contains(response.Body.String(), "rubric_draft_model_required") {
+					t.Fatalf("missing managed-model error code: %s", response.Body.String())
+				}
 			}
 			if response.Code != wantStatus || calls != wantCalls {
 				t.Fatalf("got %d calls=%d body=%s; want %d calls=%d", response.Code, calls, response.Body.String(), wantStatus, wantCalls)

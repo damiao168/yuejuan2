@@ -36,7 +36,7 @@ vi.mock("antd", () => ({
 		</select>
 	),
 }));
-vi.mock("../../../components/ResponsiveTable", () => ({
+vi.mock("../../../components/common/ResponsiveTable", () => ({
 	ResponsiveTable: ({
 		dataSource,
 		columns,

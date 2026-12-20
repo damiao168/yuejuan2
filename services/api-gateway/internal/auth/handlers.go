@@ -30,6 +30,7 @@ type Handler struct {
 	wechatRedirectURL      string
 	wechatChallengeTTL     time.Duration
 	wechatHTTPClient       *http.Client
+	wechatLimiter          WechatEntryLimiter
 }
 
 type HandlerOptions struct {
@@ -51,6 +52,7 @@ type HandlerOptions struct {
 	WechatAppSecret        string
 	WechatRedirectURL      string
 	WechatChallengeTTL     time.Duration
+	WechatLimiter          WechatEntryLimiter
 }
 
 const DefaultSessionCookieName = "edugrade_session"
@@ -81,6 +83,9 @@ func NewHandler(store Store, sessionTTL time.Duration, options ...HandlerOptions
 	if cfg.WechatChallengeTTL <= 0 {
 		cfg.WechatChallengeTTL = 5 * time.Minute
 	}
+	if cfg.WechatLimiter == nil {
+		cfg.WechatLimiter = NewMemoryWechatEntryLimiter()
+	}
 	if cfg.LoginGuard == nil {
 		if cfg.LoginLimiter != nil {
 			cfg.LoginGuard = NewLayeredLoginAttemptGuard(
@@ -109,6 +114,7 @@ func NewHandler(store Store, sessionTTL time.Duration, options ...HandlerOptions
 		wechatRedirectURL:      cfg.WechatRedirectURL,
 		wechatChallengeTTL:     cfg.WechatChallengeTTL,
 		wechatHTTPClient:       &http.Client{Timeout: 8 * time.Second},
+		wechatLimiter:          cfg.WechatLimiter,
 	}
 	riskStore, _ := store.(RiskStore)
 	handler.loginService = NewLoginService(
@@ -163,6 +169,7 @@ func mergeHandlerOptions(cfg HandlerOptions, option HandlerOptions) HandlerOptio
 	cfg.WechatAppSecret = strings.TrimSpace(option.WechatAppSecret)
 	cfg.WechatRedirectURL = strings.TrimSpace(option.WechatRedirectURL)
 	cfg.WechatChallengeTTL = option.WechatChallengeTTL
+	cfg.WechatLimiter = option.WechatLimiter
 	return cfg
 }
 

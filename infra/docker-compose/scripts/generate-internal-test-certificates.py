@@ -75,7 +75,7 @@ def validate_valid_days(valid_days):
     return valid_days
 
 
-def generate_certificates(output, executable, valid_days=DEFAULT_VALID_DAYS):
+def generate_certificates(output, executable, valid_days=DEFAULT_VALID_DAYS, *, document_ai=False):
     # 默认两天供隔离验收；本地长期运行须显式指定天数。先校验，非法输入不能留下半套密钥。
     validate_valid_days(valid_days)
     # 不复用或覆盖任何现有目录，失败后也保留现场；重试时使用另一个新目录。
@@ -94,13 +94,17 @@ def generate_certificates(output, executable, valid_days=DEFAULT_VALID_DAYS):
                 "-keyout", ca_key, "-out", public / CA_CERTIFICATE_FILENAME)
     ca_key.chmod(0o600)
     (public / CA_CERTIFICATE_FILENAME).chmod(0o444)
-    for serial, (service, directory) in enumerate(SERVICE_DIRECTORIES.items(), start=2):
+    services = dict(SERVICE_DIRECTORIES)
+    if document_ai:
+        services["document-ai-service"] = "document-ai-service"
+    for serial, (service, directory) in enumerate(services.items(), start=2):
         issue_service_certificate(executable, output, service, directory, serial, valid_days)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--document-ai", action="store_true", help="Include the optional document service certificate.")
     parser.add_argument("--environment", choices=("local", "development", "dev", "test"), required=True)
     parser.add_argument("--openssl", default=os.environ.get("EDUGRADE_TEST_OPENSSL", ""))
     parser.add_argument("--days", type=int, default=DEFAULT_VALID_DAYS,
@@ -115,7 +119,7 @@ def main():
         parser.error("Provide an installed OpenSSL executable by absolute path.")
     # 工具安装目录的可信性由操作人员负责；不从仓库下载、构建或执行其他程序。
     executable = Path(path).resolve(strict=True)
-    generate_certificates(arguments.output_dir.resolve(), executable, valid_days=arguments.days)
+    generate_certificates(arguments.output_dir.resolve(), executable, valid_days=arguments.days, document_ai=arguments.document_ai)
     print(f"Disposable certificates created: {arguments.output_dir.resolve()}")
     print("Mount only internal-ca and each service directory; never mount private-ca.")
 

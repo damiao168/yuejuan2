@@ -167,8 +167,9 @@ type Store interface {
 	Cancel(ctx context.Context, tenantID string, taskID string) (Task, error)
 	Requeue(ctx context.Context, tenantID string, taskID string) (Task, error)
 	Get(ctx context.Context, tenantID string, taskID string) (Task, error)
-	AuthorizeLease(ctx context.Context, taskID string, leaseToken string, workerService string, workerInstanceID string, now time.Time) (Task, error)
+	AuthorizeLease(ctx context.Context, taskID string, leaseToken string, workerService string, workerInstanceID string) (Task, error)
 	GetBySource(ctx context.Context, tenantID string, sourceType string, sourceID string) (Task, error)
 	Metrics(ctx context.Context, tenantID string) (Metrics, error)
 	MetricsAcrossTenants(ctx context.Context, platformTenantID string) (Metrics, error)
+	OCRWorkerHeartbeats(ctx context.Context) ([]WorkerHeartbeat, error)
 }

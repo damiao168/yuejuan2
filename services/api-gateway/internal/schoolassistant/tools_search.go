@@ -34,6 +34,7 @@ type searchExamArgs struct {
 	RecentDays *int   `json:"recent_days,omitempty"`
 	Limit      *int   `json:"limit,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
+	position   pagination.Cursor
 }
 
 type examSearchCriteria struct {
@@ -65,6 +66,8 @@ func (a *searchExamArgs) validate() error {
 			return reject(400, "invalid_tool_arguments", "考试检索游标不正确。")
 		}
 	}
+	// 后续扫描复用校验过的分页位置，避免错误游标悄悄从首屏重新查询。
+	a.position = cursor
 	return nil
 }
 
@@ -108,12 +111,11 @@ func (s *Service) searchExams(ctx context.Context, requestID string, user auth.U
 		output.Status = "unavailable"
 		return output, nil
 	}
-	cursor, _ := pagination.Decode(args.Cursor)
 	criteria := examSearchCriteria{query: strings.ToLower(args.Query), subject: normalizeToolSubject(args.Subject), limit: *args.Limit}
 	if args.RecentDays != nil {
 		criteria.cutoff = source.ReadAt.AddDate(0, 0, -*args.RecentDays)
 	}
-	position := examSearchPosition{cursor: cursor}
+	position := examSearchPosition{cursor: args.position}
 	if err := s.scanExamSearch(ctx, reader, access, criteria, &position, &output, &source); err != nil {
 		return ToolOutput{}, err
 	}

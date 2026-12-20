@@ -3,6 +3,7 @@ package gradingevaluation
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,7 @@ func TestAdmissionEvidenceUsesOnlyTheExactSubjectArchetypeIntersection(t *testin
 	}
 	for _, input := range []AddObservationInput{
 		{ResponseKey: "math-1", ResponseFingerprint: testHash, ReferenceKind: ReferenceGold, Subject: "math", Archetype: "short_constructed", OCRQuality: "high", AnswerLength: "short", RubricComplexity: "low", ReferenceScore: 4, ModelScore: 4, MaxScore: 4},
+		{ResponseKey: "math-2", ResponseFingerprint: strings.Repeat("c", 64), ReferenceKind: ReferenceGold, Subject: "mathematics", Archetype: "short_constructed", OCRQuality: "high", AnswerLength: "short", RubricComplexity: "low", ReferenceScore: 4, ModelScore: 2.4, MaxScore: 4},
 		{ResponseKey: "english-1", ResponseFingerprint: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ReferenceKind: ReferenceGold, Subject: "english", Archetype: "short_constructed", OCRQuality: "high", AnswerLength: "short", RubricComplexity: "low", ReferenceScore: 4, ModelScore: 0, MaxScore: 4},
 	} {
 		if _, err = service.AddObservation(ctx, "tenant-a", run.ID, input); err != nil {
@@ -133,7 +135,7 @@ func TestAdmissionEvidenceUsesOnlyTheExactSubjectArchetypeIntersection(t *testin
 		t.Fatal(err)
 	}
 	evidence, err := service.AdmissionEvidenceFor(ctx, "tenant-a", "model-v1", "prompt-v1", "rubric-v1", assessment.SubjectMathematics, "short_constructed")
-	if err != nil || !evidence.Approved || evidence.SampleCount != 1 || evidence.SevereErrorRate != 0 || evidence.EvaluationRef != run.ID {
+	if err != nil || !evidence.Approved || evidence.SampleCount != 2 || evidence.SevereErrorRate != .5 || evidence.EvaluationRef != run.ID {
 		t.Fatalf("unexpected admission evidence: %#v err=%v", evidence, err)
 	}
 	missing, err := service.AdmissionEvidenceFor(ctx, "tenant-a", "model-v1", "prompt-v1", "rubric-v1", assessment.SubjectMathematics, "extended_response")

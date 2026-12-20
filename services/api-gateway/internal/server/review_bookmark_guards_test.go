@@ -70,7 +70,11 @@ func bookmarkTestGuards(t *testing.T, permissions []string) routerGuards {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return buildRouterGuards(config.Config{}, ApplicationModules{Identity: &IdentityModule{AuthStore: store}, Capture: &CaptureProcessingModule{}})
+	return buildRouterGuards(config.Config{}, ApplicationModules{
+		Identity: &IdentityModule{AuthStore: store},
+		Capture:  &CaptureProcessingModule{},
+		Grading:  &GradingQualityModule{},
+	})
 }
 
 func bookmarkGuardRequest(handler http.Handler, method, key string) *httptest.ResponseRecorder {

@@ -49,6 +49,11 @@ class PaperParser:
     def parse(self, payload, progress=None):
         request_id, subject, cleaned = normalize_paper_input(payload)
         visual_pages = clean_visual_pages(payload.get("visual_pages"), cleaned, request_id)
+        if visual_pages and self.model is None:
+            raise AgentError(
+                "paper_vision_model_required", "configure a multimodal model API for paper recognition",
+                status=503, request_id=request_id,
+            )
         self._progress(
             progress,
             phase="routing",

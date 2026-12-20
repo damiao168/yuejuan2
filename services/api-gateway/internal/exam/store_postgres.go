@@ -3,12 +3,12 @@ package exam
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
@@ -17,6 +17,15 @@ type PostgresStore struct {
 
 func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
+}
+
+// 仅用于已确定要执行的 UUID 等值条件。旧文本比较不会命中空值、大写或无连字符的 ID。
+// 这些值绑定为 NULL，让等值查询仍无结果。不能配合 IS NULL 跳过筛选，否则会扩大范围。
+func uuidEqualityArg(value string) any {
+	if !db.IsCanonicalUUID(value) {
+		return nil
+	}
+	return value
 }
 
 func (s *PostgresStore) CreateExam(ctx context.Context, scope auth.AccessScope, createdBy string, input CreateInput) (Exam, error) {
@@ -38,9 +47,9 @@ func (s *PostgresStore) CreateExam(ctx context.Context, scope auth.AccessScope, 
 INSERT INTO exam (tenant_id, school_id, name, subject, exam_type, total_score, status, grading_mode, appeal_enabled, publish_policy, created_by)
 SELECT $1, school.id, $3, $4, $5, $6, 'draft', $7, $8, $9, $10
 FROM school
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, school_id::text, name, subject, exam_type, total_score::float8, status, grading_mode, appeal_enabled, publish_policy, created_by::text, revision, created_at, updated_at
-`, tenantID, input.SchoolID, input.Name, input.Subject, input.ExamType, input.TotalScore, input.GradingMode, appealEnabled, input.PublishPolicy, createdBy)
+`, tenantID, uuidEqualityArg(input.SchoolID), input.Name, input.Subject, input.ExamType, input.TotalScore, input.GradingMode, appealEnabled, input.PublishPolicy, createdBy)
 	var out Exam
 	if err := scanExam(row, &out); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -72,15 +81,15 @@ FROM exam e
 LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL
 LEFT JOIN exam_session es ON es.tenant_id=e.tenant_id AND es.id=e.exam_session_id AND es.deleted_at IS NULL
 WHERE e.tenant_id = $1 AND e.deleted_at IS NULL
-  AND (` + examScopePredicate("e", "ec") + `)`
+  AND (` + examJoinedScopeSQL + `)`
 	args := scopeQueryArgs(scope)
 	if filter.Status != "" {
 		query += fmt.Sprintf(` AND e.status = $%d`, len(args)+1)
 		args = append(args, filter.Status)
 	}
 	if filter.SchoolID != "" {
-		query += fmt.Sprintf(` AND e.school_id::text = $%d`, len(args)+1)
-		args = append(args, filter.SchoolID)
+		query += fmt.Sprintf(` AND e.school_id = $%d::uuid`, len(args)+1)
+		args = append(args, uuidEqualityArg(filter.SchoolID))
 	}
 	if !filter.CursorAt.IsZero() && filter.CursorID != "" {
 		query += fmt.Sprintf(` AND (e.created_at, e.id) < ($%d, $%d::uuid)`, len(args)+1, len(args)+2)
@@ -117,10 +126,10 @@ SELECT e.id::text, e.tenant_id::text, e.school_id::text, e.name, e.subject, e.ex
 FROM exam e
 LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL
 LEFT JOIN exam_session es ON es.tenant_id=e.tenant_id AND es.id=e.exam_session_id AND es.deleted_at IS NULL
-WHERE e.tenant_id = $1 AND e.id::text = $6 AND e.deleted_at IS NULL
-  AND (`+examScopePredicate("e", "ec")+`)
+WHERE e.tenant_id = $1 AND e.id = $6::uuid AND e.deleted_at IS NULL
+  AND (`+examJoinedScopeSQL+`)
 GROUP BY e.id, es.id
-`, append(scopeQueryArgs(scope), id)...)
+`, append(scopeQueryArgs(scope), uuidEqualityArg(id))...)
 	var out Exam
 	if err := scanExamWithSession(row, &out); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -137,10 +146,10 @@ func (s *PostgresStore) ListSessionExams(ctx context.Context, scope auth.AccessS
 SELECT DISTINCT e.id::text, e.subject, e.total_score::float8
 FROM exam e
 LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL
-WHERE e.tenant_id=$1 AND e.exam_session_id::text=$6 AND e.deleted_at IS NULL
-  AND (`+examScopePredicate("e", "ec")+`)
+WHERE e.tenant_id=$1 AND e.exam_session_id=$6::uuid AND e.deleted_at IS NULL
+  AND (`+examJoinedScopeSQL+`)
 ORDER BY e.subject, e.id::text
-`, append(scopeQueryArgs(scope), sessionID)...)
+`, append(scopeQueryArgs(scope), uuidEqualityArg(sessionID))...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +201,7 @@ func (s *PostgresStore) UpdateExam(ctx context.Context, scope auth.AccessScope, 
 	query := fmt.Sprintf(`
 UPDATE exam
 SET %s
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $%d AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $%d AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, school_id::text, name, subject, exam_type,
           total_score::float8, status, grading_mode, appeal_enabled, publish_policy,
           created_by::text, revision, created_at, updated_at
@@ -288,7 +297,7 @@ func (s *PostgresStore) UpdateStatus(ctx context.Context, scope auth.AccessScope
 	row := tx.QueryRowContext(ctx, `
 UPDATE exam
 SET status = $3, revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4 AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, school_id::text, name, subject, exam_type,
           total_score::float8, status, grading_mode, appeal_enabled, publish_policy,
           created_by::text, revision, created_at, updated_at
@@ -328,8 +337,8 @@ func (s *PostgresStore) requireSchoolInTenant(ctx context.Context, tx *sql.Tx, t
 	err := tx.QueryRowContext(ctx, `
 SELECT id::text
 FROM school
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
-`, tenantID, schoolID).Scan(&id)
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
+`, tenantID, uuidEqualityArg(schoolID)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidInput
 	}
@@ -341,8 +350,8 @@ func (s *PostgresStore) requireClassInScope(ctx context.Context, tx *sql.Tx, sco
 	err := tx.QueryRowContext(ctx, `
 SELECT id::text, school_id::text
 FROM school_class
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
-`, scope.TenantID, classID).Scan(&id, &schoolID)
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
+`, scope.TenantID, uuidEqualityArg(classID)).Scan(&id, &schoolID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidInput
 	}
@@ -356,7 +365,7 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
 }
 
 func (s *PostgresStore) classIDsTx(ctx context.Context, tx *sql.Tx, tenantID string, examID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT class_id::text FROM exam_class WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL ORDER BY created_at`, tenantID, examID)
+	rows, err := tx.QueryContext(ctx, `SELECT class_id::text FROM exam_class WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL ORDER BY created_at`, tenantID, examID)
 	if err != nil {
 		return nil, err
 	}
@@ -379,19 +388,10 @@ SELECT e.id::text, e.tenant_id::text, e.school_id::text, e.name, e.subject, e.ex
        e.total_score::float8, e.status, e.grading_mode, e.appeal_enabled, e.publish_policy,
        e.created_by::text, e.revision, e.created_at, e.updated_at
 FROM exam e
-WHERE e.tenant_id=$1 AND e.id::text=$6 AND e.deleted_at IS NULL
-  AND (
-    $2::boolean
-    OR e.school_id::text IN (SELECT jsonb_array_elements_text($3::jsonb))
-    OR e.id::text IN (SELECT jsonb_array_elements_text($4::jsonb))
-    OR EXISTS (
-      SELECT 1 FROM exam_class scoped_ec
-      WHERE scoped_ec.tenant_id=e.tenant_id AND scoped_ec.exam_id=e.id AND scoped_ec.deleted_at IS NULL
-        AND scoped_ec.class_id::text IN (SELECT jsonb_array_elements_text($5::jsonb))
-    )
-  )
+WHERE e.tenant_id=$1 AND e.id=$6::uuid AND e.deleted_at IS NULL
+  AND (`+examSubjectScopeSQL+`)
 FOR UPDATE
-`, append(scopeQueryArgs(scope), id)...)
+`, append(scopeQueryArgs(scope), uuidEqualityArg(id))...)
 	var out Exam
 	if err := scanExam(row, &out); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -399,39 +399,34 @@ FOR UPDATE
 		}
 		return Exam{}, err
 	}
-	classIDs, err := s.classIDsTx(ctx, tx, scope.TenantID, id)
+	classIDs, err := s.classIDsTx(ctx, tx, scope.TenantID, out.ID)
 	out.ClassIDs = classIDs
 	return out, err
 }
 
-func examScopePredicate(examAlias, classAlias string) string {
-	return `$2::boolean
-    OR ` + examAlias + `.school_id::text IN (SELECT jsonb_array_elements_text($3::jsonb))
-    OR ` + examAlias + `.id::text IN (SELECT jsonb_array_elements_text($4::jsonb))
-    OR ` + classAlias + `.class_id::text IN (SELECT jsonb_array_elements_text($5::jsonb))`
-}
+const examDirectScopeSQL = `$2::boolean OR e.school_id=ANY($3::uuid[]) OR e.id=ANY($4::uuid[])`
+
+// 列表和详情按已连接的班级行过滤，不能把同一场考试的其他班级一起聚合返回。
+const examJoinedScopeSQL = examDirectScopeSQL + ` OR ec.class_id=ANY($5::uuid[])`
+
+// 锁定考试和整场管理需要完整班级集合，班级授权只判断这门学科是否可见。
+const examSubjectScopeSQL = examDirectScopeSQL + ` OR EXISTS (
+    SELECT 1 FROM exam_class mc
+    WHERE mc.tenant_id=e.tenant_id AND mc.exam_id=e.id AND mc.deleted_at IS NULL
+      AND mc.class_id=ANY($5::uuid[]))`
 
 func scopeQueryArgs(scope auth.AccessScope) []any {
 	if scope.RestrictsToManagedSchools() {
 		// 学校管理员读取列表与详情都只按管理学校过滤；考试或班级导航不能扩大 SQL 的 OR 分支。
-		return []any{scope.TenantID, false, scopeIDsJSON(scope.ManagedSchoolIDs()), "[]", "[]"}
+		return []any{scope.TenantID, false, db.CanonicalUUIDFilters(scope.ManagedSchoolIDs()), []string{}, []string{}}
 	}
 	return []any{
 		scope.TenantID,
 		scope.TenantWide,
-		scopeIDsJSON(scope.SchoolIDs),
-		scopeIDsJSON(scope.ExamIDs),
-		scopeIDsJSON(scope.ClassIDs),
+		db.CanonicalUUIDFilters(scope.SchoolIDs),
+		db.CanonicalUUIDFilters(scope.ExamIDs),
+		db.CanonicalUUIDFilters(scope.ClassIDs),
 	}
-}
-
-func scopeIDsJSON(ids []string) string {
-	// PostgreSQL 按数组展开作用域；nil 编码为 JSON null 会让正常的空权限集合触发 SQL 错误。
-	if len(ids) == 0 {
-		return "[]"
-	}
-	raw, _ := json.Marshal(ids)
-	return string(raw)
 }
 
 func scopeAllowsRequestedClasses(scope auth.AccessScope, schoolID string, classIDs []string) bool {

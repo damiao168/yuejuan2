@@ -297,6 +297,8 @@ func (s *DocumentImportService) PrepareOCRParse(ctx context.Context, tenantID, i
 	if job.Status != "processing" {
 		return PaperImportJob{}, PaperImportParseRequest{}, ErrConflict
 	}
+	// 解析依页码排序；回执指纹保留 Worker 提交的识别块顺序。
+	blocks = append([]PaperImportOCRBlock(nil), blocks...)
 	sortPaperImportOCRBlocks(blocks)
 	bySource := map[string][]PaperImportOCRBlock{}
 	sourceByID := map[string]PaperImportSource{}
@@ -500,6 +502,10 @@ func (s *DocumentImportService) parseInputForTenantWithProgress(ctx context.Cont
 		if err != nil {
 			return documentParseResponse{}, errors.New("school model configuration unavailable")
 		}
+	}
+	// 页面图片可能含学校数据。学校没有获准使用的视觉模型时，保留解析失败供操作人处理。
+	if len(visualPages) > 0 && model == nil {
+		return documentParseResponse{}, errors.New("school vision model required for paper recognition")
 	}
 	return s.parser.Parse(ctx, DocumentParseRequest{
 		RequestID: requestID, Subject: subject, Documents: documents, VisualPages: visualPages, ManagedModel: model,

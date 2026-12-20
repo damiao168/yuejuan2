@@ -1,10 +1,13 @@
 package modelgovernance
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 func (h *Handler) ResolveManagedAPIProvider(w http.ResponseWriter, r *http.Request) {
@@ -34,12 +37,12 @@ func (h *Handler) ValidateManagedAPIConfig(w http.ResponseWriter, r *http.Reques
 	if !decodeStrictJSON(w, r, &input) {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, input.TenantID, "model:managed_api:manage")
-	if !ok || !managedSchoolTenant(w, r, tenantID) {
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, input.TenantID, "model:managed_api:manage")
+	if !ok {
 		return
 	}
 	service := NewAutoManagedAPIConfigService(store, h.managedAPIProber)
-	resolved, result, err := service.Validate(r.Context(), tenantID, input)
+	resolved, result, err := service.Validate(db.WithTenant(r.Context(), tenantID), tenantID, input)
 	if err != nil {
 		if errors.Is(err, ErrManagedProviderUnknown) {
 			h.writeManagedProviderUnknown(w, r, input.ModelName)
@@ -61,12 +64,12 @@ func (h *Handler) ListAvailableManagedAPIModels(w http.ResponseWriter, r *http.R
 	if !decodeStrictJSON(w, r, &input) {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, input.TenantID, "model:managed_api:manage")
-	if !ok || !managedSchoolTenant(w, r, tenantID) {
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, input.TenantID, "model:managed_api:manage")
+	if !ok {
 		return
 	}
 	service := NewAutoManagedAPIConfigService(store, h.managedAPIProber)
-	resolved, list, result, err := service.ListModels(r.Context(), tenantID, input)
+	resolved, list, result, err := service.ListModels(db.WithTenant(r.Context(), tenantID), tenantID, input)
 	if err != nil {
 		if errors.Is(err, ErrManagedProviderUnknown) {
 			h.writeManagedProviderUnknown(w, r, input.ModelName)
@@ -87,8 +90,8 @@ func (h *Handler) ListAvailableManagedAPIModels(w http.ResponseWriter, r *http.R
 	})
 }
 
-func (h *Handler) probeManagedAPIUpdate(r *http.Request, store ManagedAPIConfigStore, tenantID string, current *ManagedAPIConfig, input ManagedAPIConfigUpdateInput) (ManagedAPIConnection, ManagedAPIProbeResult, error) {
-	connection, err := store.GetManagedAPIConnection(r.Context(), tenantID, r.PathValue("id"))
+func (h *Handler) probeManagedAPIUpdate(ctx context.Context, store ManagedAPIConfigStore, tenantID string, current *ManagedAPIConfig, input ManagedAPIConfigUpdateInput) (ManagedAPIConnection, ManagedAPIProbeResult, error) {
+	connection, err := store.GetManagedAPIConnection(ctx, tenantID, current.ID)
 	if err != nil {
 		return ManagedAPIConnection{}, ManagedAPIProbeResult{}, err
 	}
@@ -116,9 +119,9 @@ func (h *Handler) probeManagedAPIUpdate(r *http.Request, store ManagedAPIConfigS
 	var result ManagedAPIProbeResult
 	// 当前默认模型更换连接时，只需证明文本生成可用；评分角色的结构化门槛由角色绑定单独校验。
 	if current.IsDefault && input.IsDefault {
-		result = managedTextProbe(r.Context(), prober, connection)
+		result = managedTextProbe(ctx, prober, connection)
 	} else {
-		result = managedQuickProbe(r.Context(), prober, connection)
+		result = managedQuickProbe(ctx, prober, connection)
 	}
 	return connection, result, nil
 }
@@ -128,14 +131,13 @@ func (h *Handler) ProbeManagedAPIConfig(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
 	if !ok {
 		return
 	}
-	if !managedSchoolTenant(w, r, tenantID) {
-		return
-	}
-	connection, err := store.GetManagedAPIConnection(r.Context(), tenantID, r.PathValue("id"))
+	// 密钥读取和探测结果写回必须属于同一所授权学校，原请求仍用于审计。
+	ctx := db.WithTenant(r.Context(), tenantID)
+	connection, err := store.GetManagedAPIConnection(ctx, tenantID, r.PathValue("id"))
 	if err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
@@ -156,7 +158,7 @@ func (h *Handler) ProbeManagedAPIConfig(w http.ResponseWriter, r *http.Request) 
 	var result ManagedAPIProbeResult
 	if mode == "quick" {
 		if quickProber, quickOK := prober.(ManagedAPIQuickProber); quickOK {
-			result = quickProber.ProbeQuick(r.Context(), connection)
+			result = quickProber.ProbeQuick(ctx, connection)
 		} else {
 			result = failedManagedProbe(ManagedAPIProbeResult{
 				ProbeMode: "quick", Provider: connection.Config.ProviderKey, Model: connection.Config.ModelName,
@@ -164,18 +166,18 @@ func (h *Handler) ProbeManagedAPIConfig(w http.ResponseWriter, r *http.Request) 
 		}
 		result.ProbeMode = string(ManagedAPIProbeQuick)
 	} else if mode == "text" {
-		result = managedTextProbe(r.Context(), prober, connection)
+		result = managedTextProbe(ctx, prober, connection)
 	} else if !force && connection.Config.LastCapabilityStatus == "success" && connection.Config.LastCapabilityVersion == ManagedCapabilityProbeVersion {
 		result = reusedManagedCapabilityProbe(connection)
 	} else {
-		result = prober.Probe(r.Context(), connection)
+		result = prober.Probe(ctx, connection)
 	}
 	result.ProbeMode = mode
 	if !result.Reused {
 		h.observeManagedProbe(mode, result)
 	}
-	h.recordManagedProbeUsage(r.Context(), tenantID, connection, "manual", result)
-	item, recordErr := store.RecordManagedAPIProbe(r.Context(), tenantID, connection.Config.ID, connection.Config.UpdatedAt, result)
+	h.recordManagedProbeUsage(ctx, tenantID, connection, "manual", result)
+	item, recordErr := store.RecordManagedAPIProbe(ctx, tenantID, connection.Config.ID, connection.Config.UpdatedAt, result)
 	if recordErr != nil {
 		h.writeManagedAPIError(w, r, recordErr)
 		return

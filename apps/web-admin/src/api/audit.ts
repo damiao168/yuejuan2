@@ -1,40 +1,32 @@
+import { EduGradeApi, type AuditLog, type operations } from "@edugrade/sdk";
+import { downloadAsyncExport, type AsyncExportAttempt } from "./asyncExport";
 import { apiClient } from "./client";
-import { buildQueryString } from "./query";
 
-export interface AuditLog {
-  id: string;
-  tenant_id: string;
-  actor_id?: string;
-  action: string;
-  target_type: string;
-  target_id?: string;
-  before_value?: Record<string, unknown>;
-  after_value?: Record<string, unknown>;
-  reason?: string;
-  ip_address?: string;
-  user_agent?: string;
-  request_id?: string;
-  created_at: string;
+const auditListApi = new EduGradeApi(apiClient);
+
+// 导出同时涉及敏感查询和文件读取，固定走网关路由，拒绝重定向到其他地址。
+const auditApi = new EduGradeApi({
+  request: (path, options) => apiClient.request(path, { ...options, cache: "no-store", redirect: "error" }),
+  requestBlob: (path, options) => apiClient.requestBlob(path, { ...options, cache: "no-store", redirect: "error" })
+});
+
+export type { AuditLog };
+
+export type AuditLogFilter = NonNullable<operations["listAuditLogs"]["args"]["query"]>;
+
+export async function listAuditLogs(filter: AuditLogFilter = {}, signal?: AbortSignal) {
+  return auditListApi.listAuditLogs({ query: { ...filter, limit: filter.limit || undefined }, signal });
 }
 
-export interface AuditLogFilter {
-  q?: string;
-  action?: string;
-  actor_id?: string;
-  target_type?: string;
-  target_id?: string;
-  exam_id?: string;
-  ip_address?: string;
-  created_from?: string;
-  created_to?: string;
-  limit?: number;
-  cursor?: string;
-}
+export { AsyncExportTerminalError as AuditLogExportTerminalError } from "./asyncExport";
+export type AuditLogExportAttempt = AsyncExportAttempt;
 
-export async function listAuditLogs(filter: AuditLogFilter = {}) {
-  return apiClient.request<{ audit_logs: AuditLog[]; next_cursor: string; has_more: boolean }>(`/api/v1/audit-logs${buildQueryString(filter)}`);
-}
-
-export async function exportAuditLogs(filter: AuditLogFilter = {}) {
-  return apiClient.requestBlob(`/api/v1/audit-logs/export${buildQueryString(filter)}`, { method: "POST" });
+export function exportAuditLogs(filter: AuditLogFilter, attempt: AuditLogExportAttempt, signal: AbortSignal) {
+  const { cursor: _cursor, ...query } = filter;
+  return downloadAsyncExport("操作记录", attempt, signal,
+    () => auditApi.createAuditLogExport({ query, headers: { "Idempotency-Key": attempt.idempotencyKey }, signal }),
+    exportId => auditApi.getAuditLogExport({ path: { exportId }, signal }),
+    exportId => auditApi.downloadAuditLogExport({ path: { exportId }, signal }),
+    () => auditApi.exportAuditLogs({ query, signal })
+  );
 }

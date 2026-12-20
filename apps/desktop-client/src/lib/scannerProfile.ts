@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeNative as invoke } from "./nativeInvoke";
 import { isTauriRuntime } from "./localRuntime";
 import { invokeScoped } from "./durableStore";
 
@@ -74,22 +74,22 @@ export interface ScannerIntegrationStatus {
 
 export async function listScannerDevices(): Promise<ScannerDevice[]> {
   requireDesktopRuntime();
-  return invoke<ScannerDevice[]>("list_scanner_devices");
+  return invoke("list_scanner_devices");
 }
 
 export async function scannerIntegrationStatus(): Promise<ScannerIntegrationStatus> {
   requireDesktopRuntime();
-  return invoke<ScannerIntegrationStatus>("scanner_integration_status");
+  return invoke("scanner_integration_status");
 }
 
 export async function listScannerProfiles(sessionId: string): Promise<ScannerProfile[]> {
   requireDesktopRuntime();
-  return invokeScoped<ScannerProfile[]>("list_scanner_profiles", {}, sessionId);
+  return invokeScoped("list_scanner_profiles", {}, sessionId);
 }
 
 export async function saveScannerProfile(input: SaveScannerProfileInput, sessionId: string): Promise<ScannerProfile> {
   requireDesktopRuntime();
-  return invokeScoped<ScannerProfile>("save_scanner_profile", { input }, sessionId);
+  return invokeScoped("save_scanner_profile", { input }, sessionId);
 }
 
 export async function deleteScannerProfile(profileId: string, sessionId: string): Promise<void> {
@@ -99,7 +99,7 @@ export async function deleteScannerProfile(profileId: string, sessionId: string)
 
 export async function runScannerPreflight(input: ScannerPreflightRequest, sessionId: string): Promise<ScannerPreflightResult> {
   requireDesktopRuntime();
-  return invokeScoped<ScannerPreflightResult>("run_scanner_preflight", { request: input }, sessionId);
+  return invokeScoped("run_scanner_preflight", { request: input }, sessionId);
 }
 
 export type ScannerSampleQualityStatus = "passed" | "warning" | "failed" | "not_configured";

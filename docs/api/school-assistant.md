@@ -81,7 +81,7 @@
 - 来源紧邻最终 `done` 前发出，只关联本轮真实证据。候选 `candidate-3` 对应引用 `[3]` 和来源 `web-3`，过滤后不重排。漏写编号时保留真实证据并标明“回答未逐句标注”；伪造编号拒绝成功完成。来源存在不等于结论必然正确。
 - 公开来源不会清空当前考试上下文，公开会话历史可恢复受控来源字段。带校内业务数据的整段会话仍不落盘；公共电脑也不保存。浏览器历史缓存的来源元数据不会作为已核实证据重新发送到模型。
 
-部署与实测记录见 [联网搜索整合说明](../../reports/school-assistant-web-search-integration-2026-11-01.md)。
+自托管搜索的服务与配置见 [Compose 配置](../../infra/docker-compose/docker-compose.yml) 和 [SearXNG 设置](../../infra/docker-compose/searxng/settings.yml)。端到端边界见 [学校助手集成验收](../engineering/school-assistant-integration.md)。
 
 ### 等待与结束边界
 

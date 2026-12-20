@@ -1,15 +1,21 @@
 from __future__ import annotations
 
-import io
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 import cv2
 import numpy as np
+from edugrade_worker_runtime.images import (
+    ImageDimensionsError,
+    ImageHeaderError,
+    open_image_header,
+)
 from PIL import Image
 
-from page_processing.decoder import DecodeError, decode_document
+from page_processing.decoder import DecodeError, open_decoded_document
 
 
 class OMRExtractionError(ValueError):
@@ -44,12 +50,15 @@ def extract_marks(
     _validate_profile(profile)
     if not isinstance(multiple, bool):
         raise OMRExtractionError("omr_multiple_flag_invalid")
-    image = _decode_grayscale(image_bytes)
-    height, width = image.shape
-    if not option_regions:
-        raise OMRExtractionError("omr_option_regions_missing")
+    # 灰度证据与彩色过滤共用同一张已校验的原图，避免裁图再次解码。
+    with _open_omr_image(image_bytes) as source:
+        with source.convert("L") as grayscale:
+            image = np.asarray(grayscale, dtype=np.uint8)
+        height, width = image.shape
+        if not option_regions:
+            raise OMRExtractionError("omr_option_regions_missing")
+        solid_gray, red_annotation = _black_ink_grayscale(source, image)
 
-    solid_gray, red_annotation = _black_ink_grayscale(image_bytes, image)
     # 考试选择题只认黑色或中性灰铅笔；两条提取路径都先排除彩色，差分路径也不能计入红色批注。
     foreground = _foreground_mask(solid_gray)
     solid_foreground = _solid_ink_mask(solid_gray)
@@ -286,17 +295,23 @@ def _validate_profile(profile: OMRProfile) -> None:
     raise OMRExtractionError("omr_profile_unsupported")
 
 
-def _decode_grayscale(data: bytes) -> np.ndarray:
+@contextmanager
+def _open_omr_image(data: bytes) -> Iterator[Image.Image]:
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        with open_image_header(data) as image:
             if image.width < 8 or image.height < 8:
                 raise OMRExtractionError("omr_image_too_small")
-            if image.width * image.height > 50_000_000:
-                raise OMRExtractionError("omr_image_too_large")
             image.load()
-            return np.asarray(image.convert("L"), dtype=np.uint8)
-    except (OSError, Image.DecompressionBombError) as exc:
+            yield image
+    except ImageDimensionsError as exc:
+        raise OMRExtractionError("omr_image_too_large") from exc
+    except (OSError, ImageHeaderError, Image.DecompressionBombError) as exc:
         raise OMRExtractionError("omr_image_decode_failed") from exc
+
+
+def _decode_grayscale(data: bytes) -> np.ndarray:
+    with _open_omr_image(data) as image, image.convert("L") as grayscale:
+        return np.asarray(grayscale, dtype=np.uint8)
 
 
 def _decode_reference_crop(
@@ -321,19 +336,20 @@ def _decode_reference_crop(
     ):
         raise OMRExtractionError("omr_reference_dimensions_invalid")
     try:
-        pages, _ = decode_document(
+        with open_decoded_document(
             data,
             content_type,
             render_dpi=300,
             max_pages=100,
             max_page_pixels=60_000_000,
             max_total_pixels=600_000_000,
-        )
+        ) as document:
+            page = document.consume_page(page_no)
     except DecodeError as exc:
         raise OMRExtractionError("omr_reference_decode_failed") from exc
-    if page_no > len(pages):
+    if page is None:
         raise OMRExtractionError("omr_reference_page_missing")
-    reference = _decode_grayscale(pages[page_no - 1].png)
+    reference = _decode_grayscale(page.png)
     if page_width > 0 and page_height > 0 and reference.shape != (page_height, page_width):
         reference = cv2.resize(reference, (page_width, page_height), interpolation=cv2.INTER_AREA)
     try:
@@ -369,9 +385,9 @@ def _foreground_mask(gray: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(combined, cv2.MORPH_OPEN, kernel)
 
 
-def _black_ink_grayscale(data: bytes, gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    with Image.open(io.BytesIO(data)) as image:
-        rgb = np.asarray(image.convert("RGB"), dtype=np.int16)
+def _black_ink_grayscale(image: Image.Image, gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    with image.convert("RGB") as color:
+        rgb = np.asarray(color, dtype=np.int16)
     # 黑色铅笔在扫描中可呈中性灰，不能只保留 RGB=0 的像素；允许少量色差以容纳压缩和轻微色偏。
     # 彩色按通道色差识别，排除红、蓝、绿等墨迹；已转成灰度的原色无法由本步骤恢复。
     maximum, minimum = rgb.max(axis=2), rgb.min(axis=2)

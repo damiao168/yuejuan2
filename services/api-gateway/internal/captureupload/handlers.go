@@ -102,12 +102,16 @@ func (h *Handler) PutChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	body := http.MaxBytesReader(w, r.Body, session.ChunkSize+1)
 	defer body.Close()
-	data, err := io.ReadAll(body)
-	if err != nil || int64(len(data)) > session.ChunkSize {
+	var updated Session
+	if session.Multipart.Key != "" {
+		updated, err = h.stageNativeChunk(r.Context(), session, offset, chunkHash, body)
+	} else {
+		updated, err = h.appendLegacyChunk(r.Context(), user.TenantID, session, offset, chunkHash, body)
+	}
+	if errors.Is(err, errChunkTooLarge) {
 		httpx.Error(w, r, http.StatusRequestEntityTooLarge, "capture_upload_chunk_too_large", "chunk exceeds the negotiated chunk size")
 		return
 	}
-	updated, err := h.service.AppendChunk(r.Context(), user.TenantID, session.ID, ChunkInput{Offset: offset, SHA256: chunkHash, Data: data})
 	if err != nil {
 		writeError(w, r, err)
 		return

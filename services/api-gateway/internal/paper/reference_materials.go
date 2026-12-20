@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"encoding/json"
 	"errors"
@@ -66,8 +67,13 @@ func (s *ReferenceMaterialsService) Get(ctx context.Context, tenant, exam, quest
 
 func loadReferenceMaterials(ctx context.Context, q postgresQueryer, tenant, exam, question, id string) (ReferenceMaterials, error) {
 	m := ReferenceMaterials{Mode: "legacy_unrecorded", Items: []ReferenceMaterialItem{}}
+	// 空标识读取最新修订，已有清单绑定的非规范标识仍按未找到处理。
+	manifestID, valid := db.OptionalCanonicalUUIDFilter(id)
+	if !valid {
+		return m, ErrNotFound
+	}
 	var raw []byte
-	err := q.QueryRowContext(ctx, `SELECT id::text,mode,revision,content_hash,authorization_revision,use_state,created_by::text,created_at FROM question_reference_manifest WHERE tenant_id=$1 AND exam_id=$2 AND question_id=$3 AND ($4='' OR id::text=$4) ORDER BY revision DESC LIMIT 1`, tenant, exam, question, id).Scan(&m.ID, &m.Mode, &m.Revision, &m.ContentHash, &m.AuthorizationRevision, &m.UseState, &m.CreatedBy, &m.CreatedAt)
+	err := q.QueryRowContext(ctx, `SELECT id::text,mode,revision,content_hash,authorization_revision,use_state,created_by::text,created_at FROM question_reference_manifest WHERE tenant_id=$1 AND exam_id=$2 AND question_id=$3 AND ($4::uuid IS NULL OR id=$4::uuid) ORDER BY revision DESC LIMIT 1`, tenant, exam, question, manifestID).Scan(&m.ID, &m.Mode, &m.Revision, &m.ContentHash, &m.AuthorizationRevision, &m.UseState, &m.CreatedBy, &m.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		if id != "" {
 			return m, ErrNotFound
@@ -142,7 +148,12 @@ func (s *ReferenceMaterialsService) Save(ctx context.Context, scope auth.AccessS
 		}
 		var raw []byte
 		var derived string
-		e = tx.QueryRowContext(ctx, `SELECT reference_crop_json,id::text FROM file_asset WHERE tenant_id=$1 AND id::text=$2 AND exam_id=$3 AND reference_crop_json->>'question_id'=$4 AND owner_type='question_reference_crop' AND lifecycle_status='active' AND deleted_at IS NULL FOR SHARE`, scope.TenantID, entry.CropRef, exam, question).Scan(&raw, &derived)
+		// 查不到本题裁图时仍走继承清单的授权路径，非规范标识不得匹配本题资产。
+		var cropID any
+		if db.IsCanonicalUUID(entry.CropRef) {
+			cropID = entry.CropRef
+		}
+		e = tx.QueryRowContext(ctx, `SELECT reference_crop_json,id::text FROM file_asset WHERE tenant_id=$1 AND id=$2::uuid AND exam_id=$3 AND reference_crop_json->>'question_id'=$4 AND owner_type='question_reference_crop' AND lifecycle_status='active' AND deleted_at IS NULL FOR SHARE`, scope.TenantID, cropID, exam, question).Scan(&raw, &derived)
 		var metadata struct {
 			Item       ReferenceMaterialItem `json:"item"`
 			SourceID   string                `json:"source_id"`

@@ -135,13 +135,20 @@ func (s *MemoryStore) AddObservation(_ context.Context, tenantID, runID string, 
 	return item, nil
 }
 
-func (s *MemoryStore) ListObservations(_ context.Context, tenantID, runID string) ([]Observation, error) {
+func (s *MemoryStore) VisitObservations(ctx context.Context, tenantID, runID string, visit func(Observation)) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, ok := s.runs[itemKey(tenantID, runID)]; !ok {
-		return nil, ErrNotFound
+	key := itemKey(tenantID, runID)
+	if _, ok := s.runs[key]; !ok {
+		return ErrNotFound
 	}
-	return append([]Observation(nil), s.observations[itemKey(tenantID, runID)]...), nil
+	for _, item := range s.observations[key] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		visit(item)
+	}
+	return ctx.Err()
 }
 
 // 内存实现复现生产的完成边界：锁定草稿、核对观测数后一次性写入派生指标并关闭运行。

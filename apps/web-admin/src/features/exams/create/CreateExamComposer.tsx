@@ -4,13 +4,14 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Gauge, LayoutTemplate, Upload, Zap } from "lucide-react";
 import type { ExamTemplate } from "../../../api/examTemplates";
 import type { Grade, School, SchoolClass } from "../../../api/org";
-import { gradeCohortGroups, gradeCohortKey, gradeCohortLabel } from "../../members/gradeCohortPresentation";
+import { gradeAcademicYearStart, gradeCohortGroups, gradeCohortKey, gradeCohortLabel } from "../../members/gradeCohortPresentation";
+import { currentGradeSchoolYear } from "../../members/gradeCreationValidation";
 import { examSubjectLabel, examSubjectOptions } from "../../../constants/examStatus";
 import { createSubjectDraft, subjectDraftFromTemplate } from "./createExamDraft";
 import { createExamFieldId, type CreateExamValidationIssue } from "./createExamValidation";
 import { gradingLabel, gradingPresentation } from "./presentation";
 import type { CreateExamDraft, ExamCreationMode, GradingChoice, SubjectExamDraft } from "./types";
-import "./exam-create.css";
+import styles from "./exam-create.module.css";
 
 const creationModes: Array<{
   value: ExamCreationMode;
@@ -131,11 +132,20 @@ export function CreateExamComposer({ draft, schools, grades, classes, templates,
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const school = schools.find((item) => item.id === draft.schoolId);
   const grade = grades.find((item) => item.id === draft.gradeId);
+  const schoolYear = currentGradeSchoolYear(schools, draft.schoolId);
   const cohortGroups = useMemo(() => gradeCohortGroups(grades), [grades]);
   const gradeLabel = (item: Grade) => {
-    const current = cohortGroups.find(group => group.key === gradeCohortKey(item))?.grade;
-    // 新建考试仍绑定精确年度年级；旧年度保留选择，但明确标成归档，不能悄悄扩大班级范围。
-    return `${gradeCohortLabel(item)}${current && current.id !== item.id ? `（归档 ${item.academic_year}）` : ""}`;
+    const label = gradeCohortLabel(item);
+    const gradeYear = gradeAcademicYearStart(item);
+    // 学校学年可能已切换，而某届尚未建立本学年记录。标签以学校学年为准，选择仍绑定原年度年级 ID。
+    if (schoolYear !== undefined && gradeYear !== undefined) {
+      if (gradeYear < schoolYear) return `${label}（归档 ${item.academic_year}）`;
+      if (gradeYear > schoolYear) return `${label}（未来学年 ${item.academic_year}）`;
+      return label;
+    }
+    // 早期接口或记录缺少学年时，沿用原有的同届年度排序。
+    const latest = cohortGroups.find(group => group.key === gradeCohortKey(item))?.grade;
+    return latest && latest.id !== item.id ? `${label}（归档 ${item.academic_year}）` : label;
   };
   const availableClasses = classes.filter((item) => item.grade_id === draft.gradeId && item.status === "active");
   const selectedClasses = availableClasses.filter((item) => draft.classIds.includes(item.id));
@@ -160,12 +170,12 @@ export function CreateExamComposer({ draft, schools, grades, classes, templates,
     onChange({ creationMode, templateId: "", subjects: draft.subjects.map((subject) => ({ ...subject, sections: [] })) });
   };
   const selectTemplate = (template: ExamTemplate) => {
-    onChange({ creationMode: "template", templateId: template.id, subjects: template.subjects.map(subjectDraftFromTemplate) });
+    onChange({ creationMode: "template", templateId: template.id, subjects: (template.subjects ?? []).map(subjectDraftFromTemplate) });
     setTemplateOpen(false);
   };
   const cta = creationSubmitLabels.get(draft.creationMode) ?? "创建考试";
 
-  return <div className="exam-composer">
+  return <div className={`exam-composer ${styles.composer}`}>
     <div className="exam-composer-inner">
       <section className="exam-composer-mode" aria-label="创建方式">
         {selectedTemplate ? <div className="exam-composer-section-heading"><button type="button" onClick={() => setTemplateOpen(true)}>当前方案：{selectedTemplate.name}</button></div> : null}
@@ -253,12 +263,12 @@ export function CreateExamComposer({ draft, schools, grades, classes, templates,
 
     <div className="exam-composer-mobile-action"><span>已选 {draft.subjects.length} 科 · {draft.classIds.length} 个班级</span><Button type="primary" loading={submitting} onClick={onSubmit}>{draft.creationMode === "materials" ? "创建并上传" : "创建考试"}</Button></div>
 
-    <Drawer className="exam-template-drawer" title="选择考试方案" placement="right" width={480} open={templateOpen} onClose={() => setTemplateOpen(false)}>
+    <Drawer className={styles.templateDrawer} title="选择考试方案" placement="right" width={480} open={templateOpen} onClose={() => setTemplateOpen(false)}>
       <p className="exam-template-drawer-intro">带入科目、满分、时长和已有题目结构，选择后可调整。</p>
       <div className="exam-template-drawer-list">
         {visibleTemplates.map((template) => <button type="button" key={template.id} className={draft.templateId === template.id ? "is-selected" : ""} onClick={() => selectTemplate(template)}>
           <span className="exam-template-drawer-icon"><LayoutTemplate size={18} /></span>
-          <span><strong>{template.name}{template.recommended ? <em>推荐</em> : null}</strong><small>{template.description}</small><span>{template.subjects.map((subject) => examSubjectLabel(subject.subject)).join(" / ")} · 版本 {template.version}</span></span>
+          <span><strong>{template.name}{template.recommended ? <em>推荐</em> : null}</strong><small>{template.description}</small><span>{(template.subjects ?? []).map((subject) => examSubjectLabel(subject.subject)).join(" / ")} · 版本 {template.version}</span></span>
           {draft.templateId === template.id ? <Check size={18} /> : null}
         </button>)}
         {!visibleTemplates.length ? <div className="exam-composer-empty">当前年级暂无可用考试方案。</div> : null}

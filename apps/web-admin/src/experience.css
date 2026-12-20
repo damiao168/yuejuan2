@@ -24,9 +24,7 @@ body { font-family: var(--eg-font-family); font-size: var(--eg-font-body); line-
 .responsive-record-details summary { min-height: 40px; padding-block: 10px; }
 .ant-form-item-explain-error, .quality-issue-list small, .quality-inspector-heading span,
 .quality-dimension-row, .quality-section-label,
-.eg-workspace-notice p, .eg-status-badge, .grading-submit-note { font-size: var(--eg-font-body); line-height: 1.6; }
-.eg-workspace-stage small { overflow: hidden; font-size: var(--eg-font-caption); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.eg-workspace-metric p { white-space: normal; overflow: visible; }
+.eg-status-badge, .grading-submit-note { font-size: var(--eg-font-body); line-height: 1.6; }
 .eg-rubric-criterion { align-items: flex-start; min-height: 48px; }
 .eg-rubric-criterion-main { align-items: flex-start; font-size: var(--eg-font-reading); line-height: var(--eg-line-reading); }
 .eg-rubric-criterion-main > span { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
@@ -90,14 +88,13 @@ body { font-family: var(--eg-font-family); font-size: var(--eg-font-body); line-
 }
 @media (max-width: 760px) {
   .workspace { padding: 16px; }
-  .ant-btn, .ant-input, .ant-select-selector { min-height: var(--eg-touch-height); }
+  /* 触控区跟随下拉框外层；Ant Design 6 已移除内部 selector。 */
+  .ant-btn, .ant-input, .ant-select { min-height: var(--eg-touch-height); }
   .ant-space { max-width: 100%; }
   .ant-modal { max-width: calc(100vw - 24px); margin-inline: auto; }
   .ant-drawer-content-wrapper { max-width: 100vw; }
   .exam-create-page-header .ant-steps { margin-block: 12px; }
   .exam-context-header { align-items: flex-start; }
-  .eg-workspace-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .eg-workspace-stage { flex-basis: 180px; }
   .immersive-workspace .grading-shell, .immersive-workspace .grading-main,
   .immersive-workspace .grading-workspace, .immersive-workspace .grading-panels { height: auto; overflow: visible; }
   .immersive-workspace .grading-panels { display: flex; flex-direction: column; }

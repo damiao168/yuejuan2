@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 const assetColumns = `
@@ -55,11 +56,11 @@ func CreateAssetInTx(ctx context.Context, tx *sql.Tx, input CreateAssetInput) (F
 	return insertAsset(ctx, tx, input, LifecycleActive)
 }
 
-type assetInserter interface {
+type assetQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func insertAsset(ctx context.Context, queryer assetInserter, input CreateAssetInput, lifecycle string) (FileAsset, error) {
+func insertAsset(ctx context.Context, queryer assetQueryer, input CreateAssetInput, lifecycle string) (FileAsset, error) {
 	row := queryer.QueryRowContext(ctx, `
 INSERT INTO file_asset (
   tenant_id, school_id, exam_id, submission_id, owner_type, owner_id,
@@ -83,17 +84,21 @@ RETURNING `+assetColumns+`
 }
 
 func (s *PostgresStore) FindDuplicate(ctx context.Context, tenantID string, ownerType string, ownerID string, hashSHA256 string) (FileAsset, bool, error) {
+	owner, valid := db.OptionalCanonicalUUIDFilter(ownerID)
+	if !valid {
+		return FileAsset{}, false, nil
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT `+assetSelectColumns+`
 FROM file_asset
 WHERE tenant_id = $1
   AND owner_type = $2
-  AND (($3 = '' AND owner_id IS NULL) OR owner_id::text = $3)
+  AND (($3::uuid IS NULL AND owner_id IS NULL) OR owner_id = $3::uuid)
   AND hash_sha256 = $4
   AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT 1
-`, tenantID, ownerType, ownerID, hashSHA256)
+`, tenantID, ownerType, owner, hashSHA256)
 	var asset FileAsset
 	if err := scanAssetWithStudent(row, &asset); err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -105,10 +110,13 @@ LIMIT 1
 }
 
 func (s *PostgresStore) Get(ctx context.Context, tenantID string, id string) (FileAsset, error) {
+	if !db.IsCanonicalUUID(id) {
+		return FileAsset{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT `+assetSelectColumns+`
 FROM file_asset
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL AND lifecycle_status='active'
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL AND lifecycle_status='active'
 `, tenantID, id)
 	var asset FileAsset
 	if err := scanAssetWithStudent(row, &asset); err != nil {
@@ -118,10 +126,13 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL AND lifecycle_stat
 }
 
 func (s *PostgresStore) Delete(ctx context.Context, tenantID string, id string) (FileAsset, error) {
+	if !db.IsCanonicalUUID(id) {
+		return FileAsset{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE file_asset
 SET deleted_at = now(), lifecycle_status='deleted', revision=revision+1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 RETURNING `+assetColumns+`
 `, tenantID, id)
 	var asset FileAsset
@@ -169,10 +180,13 @@ type scopedAssetQueryer interface {
 }
 
 func getScopedAsset(ctx context.Context, q scopedAssetQueryer, scope auth.AccessScope, id, lock string) (FileAsset, error) {
+	if !db.IsCanonicalUUID(id) {
+		return FileAsset{}, ErrNotFound
+	}
 	row := q.QueryRowContext(ctx, `
 SELECT `+assetSelectColumns+`
 FROM file_asset
-WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL
+WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL
 `+lock, scope.TenantID, id)
 	var asset FileAsset
 	if err := scanAssetWithStudent(row, &asset); err != nil {
@@ -294,6 +308,13 @@ type assetTransition struct {
 }
 
 func (s *PostgresStore) transition(ctx context.Context, tenantID, id string, expectedRevision int64, change assetTransition) (FileAsset, error) {
+	return transitionAsset(ctx, s.db, tenantID, id, expectedRevision, change)
+}
+
+func transitionAsset(ctx context.Context, queryer assetQueryer, tenantID, id string, expectedRevision int64, change assetTransition) (FileAsset, error) {
+	if !db.IsCanonicalUUID(id) {
+		return FileAsset{}, ErrNotFound
+	}
 	// 前置读取不代表状态仍有效；实际更新同时比较修订号和允许的来源状态。
 	placeholders := make([]string, len(change.from))
 	args := []any{tenantID, id, expectedRevision, change.to, change.detail, change.deleted}
@@ -307,15 +328,15 @@ SET lifecycle_status=$4, revision=revision+1, last_storage_error=NULLIF($5,''),
     last_storage_error_at=CASE WHEN NULLIF($5,'') IS NULL THEN last_storage_error_at ELSE now() END,
     delete_attempts=CASE WHEN $4='delete_failed' THEN delete_attempts+1 ELSE delete_attempts END,
     deleted_at=CASE WHEN $6 THEN now() ELSE deleted_at END, updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND revision=$3 AND deleted_at IS NULL
+WHERE tenant_id=$1 AND id=$2::uuid AND revision=$3 AND deleted_at IS NULL
   AND lifecycle_status IN (` + strings.Join(placeholders, ",") + `)
 RETURNING ` + assetColumns
-	row := s.db.QueryRowContext(ctx, query, args...)
+	row := queryer.QueryRowContext(ctx, query, args...)
 	var asset FileAsset
 	if err := scanAsset(row, &asset); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			var exists bool
-			if checkErr := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_asset WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL)`, tenantID, id).Scan(&exists); checkErr == nil && exists {
+			if checkErr := queryer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_asset WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL)`, tenantID, id).Scan(&exists); checkErr == nil && exists {
 				return FileAsset{}, ErrConflict
 			}
 		}

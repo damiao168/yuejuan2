@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -125,7 +126,10 @@ func (s *Service) evaluateAndAppend(ctx context.Context, tenantID, examID, relea
 		return Evidence{}, err
 	}
 	evidence := Evidence{TenantID: tenantID, ExamID: examID, ReleaseID: releaseID, Phase: phase, Evaluation: evaluation, CreatedBy: actorID, CreatedAt: s.now().UTC()}
-	evidence.Hash = evidenceHash(evidence)
+	evidence.Hash, err = evidenceHash(evidence)
+	if err != nil {
+		return Evidence{}, err
+	}
 	return s.store.AppendEvidence(ctx, evidence)
 }
 
@@ -267,7 +271,7 @@ func normalizePolicy(input *CreatePolicyInput) bool {
 	return input.RequireWarningAcknowledgement || len(clean) == 0
 }
 
-func evidenceHash(evidence Evidence) string {
+func evidenceHash(evidence Evidence) (string, error) {
 	// 排除身份和时间戳，让哈希证明不可变门禁载荷，而非某个存储实现的标识格式。
 	payload := struct {
 		ExamID     string     `json:"exam_id"`
@@ -275,9 +279,13 @@ func evidenceHash(evidence Evidence) string {
 		Phase      string     `json:"phase"`
 		Evaluation Evaluation `json:"evaluation"`
 	}{evidence.ExamID, evidence.ReleaseID, evidence.Phase, evidence.Evaluation}
-	bytes, _ := json.Marshal(payload)
-	sum := sha256.Sum256(bytes)
-	return hex.EncodeToString(sum[:])
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		// 无法编码的证据必须中止，不能用空数据的哈希保存或发布。
+		return "", fmt.Errorf("encode release gate evidence: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func clonePolicy(value Policy) Policy {

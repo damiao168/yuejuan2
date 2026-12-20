@@ -1,0 +1,77 @@
+{
+  "apps/desktop-client/src/api/captureUploads.ts": {
+    "path": ["/api/v1/capture/uploads/{}/chunks"]
+  },
+  "apps/desktop-client/src/api/files.ts": {
+    "client.upload": ["/api/v1/files"],
+    "client.requestBlob": ["/api/v1/files/{}/download"]
+  },
+  "apps/desktop-client/src/api/review.ts": {
+    "expectedPath": ["/api/v1/review-tasks/{}/segment-image"]
+  },
+  "apps/student-portal/src/api.ts": {
+    "studentQuestionAnswerImageURL": ["{}/api/v1/student/exams/{}/questions/{}/answer-image{}"],
+    "studentPaperPageImageURL": ["{}/api/v1/student/exams/{}/questions/{}/page-image{}"]
+  },
+  "apps/web-admin/src/api/answerGroups.ts": {
+    "apiClient.requestBlob": ["/api/v1/answer-groups/{}/samples/{}/segment-image"]
+  },
+  "apps/web-admin/src/api/backmark.ts": {
+    "apiClient.requestBlob": ["/api/v1/backmark-items/{}/segment-image"]
+  },
+  "apps/web-admin/src/api/client.ts": {
+    "comparison": ["/api/v1/audit-logs/export"]
+  },
+  "apps/web-admin/src/api/configuration.ts": {
+    "apiClient.requestBlob": ["/api/v1/answer-segments/{}/image"]
+  },
+  "apps/web-admin/src/api/files.ts": {
+    "apiClient.request:fileForm": ["/api/v1/files"],
+    "apiClient.upload": ["/api/v1/files"],
+    "apiClient.requestBlob": ["/api/v1/files/{}/download"]
+  },
+  "apps/web-admin/src/api/printing.ts": {
+    "apiClient.requestBlob": ["/api/v1/answer-sheet-templates/{}/print-source"]
+  },
+  "apps/web-admin/src/api/processing.ts": {
+    "apiClient.requestBlob": ["/api/v1/processing/exceptions/{}/page-image"]
+  },
+  "apps/web-admin/src/api/questionBank.ts": {
+    "apiClient.requestBlob": ["/api/v1/question-bank/versions/{}/reference-materials/{}/image"]
+  },
+  "apps/web-admin/src/api/referenceMaterials.ts": {
+    "examPath": ["/api/v1/exams/{}"],
+    "apiClient.requestBlob": [
+      "/api/v1/review-tasks/{}/reference-materials/{}/image",
+      "/api/v1/scoring-runs/{}/questions/{}/reference-materials/{}/image"
+    ]
+  },
+  "apps/web-admin/src/api/regrade.ts": {
+    "apiClient.requestBlob": ["/api/v1/regrade-items/{}/review-segment-image", "/api/v1/regrade-items/{}/segment-image"]
+  },
+  "apps/web-admin/src/api/reports.ts": {
+    "apiClient.requestBlob": ["/api/v1/exams/{}/reports/export"]
+  },
+  "apps/web-admin/src/api/review.ts": {
+    "apiClient.requestBlob": ["/api/v1/answer-segments/{}/image"]
+  },
+  "apps/web-admin/src/api/schoolAiChat.ts": {
+    "apiClient.requestEventStream": ["/api/v1/ai-chat/completions/stream", "/api/v1/school-assistant/conversations/stream"]
+  },
+  "apps/web-admin/src/api/schoolAssistant.ts": {
+    "apiClient.requestEventStream": ["/api/v1/school-assistant/queries/stream"]
+  },
+  "apps/web-admin/src/api/scores.ts": {
+    "apiClient.requestBlob": [
+      "/api/v1/exams/{}/grades/export",
+      "/api/v1/exams/{}/grades/export/report",
+      "/api/v1/exams/{}/score-releases/export?format=xlsx"
+    ]
+  },
+  "apps/web-admin/src/api/submissions.ts": {
+    "apiClient.requestBlob": ["/api/v1/answer-segments/{}/image"]
+  },
+  "apps/web-admin/src/features/business-commands/PendingBusinessCommands.tsx": {
+    "apiClient.requestBlob": ["/api/v1/exams/{}/reports/export"]
+  }
+}

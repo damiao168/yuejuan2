@@ -28,11 +28,13 @@ func registerExamRoutes(mux *http.ServeMux, ctx routerContext) {
 	workspace.RegisterRoutes(mux, ctx.modules.Exam.WorkspaceHandler, ctx.guards.requireDashboardRead)
 	mux.Handle("GET /api/v1/assessment/subject-profiles", ctx.guards.requireAssessmentRead(ctx.modules.Exam.AssessmentHandler.ListSubjectProfiles))
 	mux.Handle("GET /api/v1/assessment/question-archetypes", ctx.guards.requireAssessmentRead(ctx.modules.Exam.AssessmentHandler.ListQuestionArchetypes))
-	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/assessment-profile", ctx.guards.requireAssessmentRead(ctx.guards.withScopedExam(ctx.modules.Exam.AssessmentHandler.GetQuestionConfig)))
-	mux.Handle("PUT /api/v1/exams/{examId}/questions/{questionId}/assessment-profile", ctx.guards.requireExamManage(ctx.guards.withScopedExam(ctx.modules.Exam.AssessmentHandler.ConfigureQuestion)))
-	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/assessment-snapshot", ctx.guards.requireAssessmentRead(ctx.guards.withScopedExam(ctx.modules.Exam.AssessmentHandler.GetQuestionSnapshot)))
+	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/assessment-profile", ctx.guards.requireAssessmentRead(ctx.modules.Exam.AssessmentHandler.GetQuestionConfig))
+	mux.Handle("PUT /api/v1/exams/{examId}/questions/{questionId}/assessment-profile", ctx.guards.requireExamManage(ctx.modules.Exam.AssessmentHandler.ConfigureQuestion))
+	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/assessment-snapshot", ctx.guards.requireAssessmentRead(ctx.modules.Exam.AssessmentHandler.GetQuestionSnapshot))
 	mathunderstanding.RegisterRoutes(mux, ctx.modules.AIGovernance.MathUnderstandingHandler, ctx.guards.requireReviewWork, ctx.guards.requireReviewManage)
 	mathunderstanding.RegisterRuntimeRoutes(mux, ctx.modules.AIGovernance.MathUnderstandingHandler, func(handler http.HandlerFunc) http.Handler {
 		return ctx.guards.requireWorkerExecute(ctx.guards.withWorkerTaskScope(handler))
+	}, func(handler http.HandlerFunc) http.Handler {
+		return ctx.guards.requireWorkerCompletion(ctx.guards.withWorkerTaskReceiptScope(handler))
 	})
 }

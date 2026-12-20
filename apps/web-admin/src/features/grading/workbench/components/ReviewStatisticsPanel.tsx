@@ -1,7 +1,7 @@
 import { Alert, Button, Table } from "antd";
 import { useReviewStatistics, type ReviewStatisticsScope } from "../hooks/useReviewStatistics";
 import type { ReviewQuestionStatistics } from "../../../../api/reviewStatistics";
-import "./review-statistics.css";
+import styles from "./review-statistics.module.css";
 
 export function reviewAverageLabel(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? `${Number(value.toFixed(2))} 分` : "—";
@@ -16,9 +16,9 @@ export function ReviewStatisticsPanel(props: Readonly<ReviewStatisticsScope & { 
     { title: "平均分", dataIndex: "average_score", render: reviewAverageLabel },
     { title: "已评分份数", dataIndex: "graded_count" }
   ]} />;
-  return <section className="review-statistics-panel" aria-label={title}>
-    <div className="review-statistics-summary"><h2>{title}</h2>
-      {props.examId && props.questionId ? <div className="review-statistics-totals" aria-live="polite">
+  return <section className={styles.panel} aria-label={title}>
+    <div className={styles.summary}><h2>{title}</h2>
+      {props.examId && props.questionId ? <div className={styles.totals} aria-live="polite">
         <div><span>第 {props.questionNo || current?.question_no || "—"} 题平均分</span><strong>{reviewAverageLabel(current?.average_score)}</strong></div>
         <div><span>已评分</span><strong>{current?.graded_count ?? (statistics ? 0 : "—")}<small> 份</small></strong></div>
       </div> : !props.examId ? <p>选择考试后查看逐题平均分。</p> : null}

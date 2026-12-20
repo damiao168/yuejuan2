@@ -46,6 +46,31 @@ func TestRubricDraftJobsMemoryConcurrencyAndCancellationKeepFiveSlots(t *testing
 	assertRubricDraftJobConcurrency(t, NewMemoryStore(), nil)
 }
 
+type completingRubricReadStore struct {
+	rubricDraftJobStore
+	record rubricDraftJobRecord
+	reads  int
+}
+
+func (s *completingRubricReadStore) getRubricDraftJob(_ context.Context, _, _, _, _ string) (rubricDraftJobRecord, error) {
+	s.reads++
+	current := s.record
+	// 模拟第一次读取后任务成功，下一次读取才能看到带建议的终态。
+	s.record.Job.Status = "succeeded"
+	s.record.Job.Result = &MathRubricDraftResponse{}
+	return current, nil
+}
+
+func TestRubricDraftJobPollDoesNotExposeSuccessBeforeValidation(t *testing.T) {
+	record := rubricDraftJobFixture()
+	store := &completingRubricReadStore{record: record}
+	jobs := &RubricDraftJobs{store: store}
+	job, err := jobs.Result(t.Context(), record.TenantID, record.ActorID, record.Job.ExamID, record.Job.ID)
+	if err != nil || job.Status != "queued" || job.Result != nil || store.reads != 1 {
+		t.Fatalf("poll leaked the unvalidated result or reread the running task: reads=%d job=%#v err=%v", store.reads, job, err)
+	}
+}
+
 // 多个执行者同时领取，模拟共享仓储的多副本。取消正在执行的任务后继续领取，
 // 保护占位不能提早释放；只有上游返回并落终态之后，下一题才允许开始。
 func assertRubricDraftJobConcurrency(t *testing.T, store rubricDraftJobStore, prepare func(rubricDraftJobRecord)) {
@@ -112,7 +137,7 @@ func assertRubricDraftJobConcurrency(t *testing.T, store rubricDraftJobStore, pr
 	}
 }
 
-func TestRubricDraftJobsLocalModelOccupiesOnlyOneOfFiveGlobalSlots(t *testing.T) {
+func TestRubricDraftJobsLegacyRecordsCanOnlyClaimOneOfFiveSlots(t *testing.T) {
 	store := NewMemoryStore()
 	for i := 0; i < 3; i++ {
 		record := rubricDraftJobFixture()
@@ -280,6 +305,45 @@ func executeRubricDraftJob(t *testing.T, jobs *RubricDraftJobs, id string) {
 		t.Fatalf("claim fixture: %#v err=%v", record, err)
 	}
 	jobs.execute(t.Context(), *record, func(err error) { t.Error(err) })
+}
+
+func TestRubricDraftJobsRequireManagedModelBeforeEnqueue(t *testing.T) {
+	server := questionDraftServer(t, func(QuestionCandidate, SolutionCandidate, *DocumentModelConfig) {
+		t.Error("unexpected request without a managed model")
+	})
+	defer server.Close()
+	store, question, jobs, scope := newRubricDraftJobsFixture(t, server)
+	jobs.service.WithModelResolver(func(context.Context, string) (*DocumentModelConfig, error) { return nil, nil })
+	_, err := jobs.Create(t.Context(), scope, question.ExamID, question.ID, CreateRubricDraftJobInput{
+		QuestionMathRubricDraftInput: QuestionMathRubricDraftInput{ExpectedQuestion: &question}, RequestID: uuid.NewString(),
+	})
+	if !errors.Is(err, ErrRubricDraftModelRequired) {
+		t.Fatalf("create without a managed model: %v", err)
+	}
+	listed, err := store.listRubricDraftJobs(t.Context(), scope.TenantID, scope.ActorID, question.ExamID)
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("create without a managed model queued a job: %#v err=%v", listed, err)
+	}
+}
+
+func TestRubricDraftJobsSettleLegacyLocalRequestWithoutCallingModel(t *testing.T) {
+	server := questionDraftServer(t, func(QuestionCandidate, SolutionCandidate, *DocumentModelConfig) {
+		t.Error("legacy request must settle without a managed model call")
+	})
+	defer server.Close()
+	store, question, jobs, scope := newRubricDraftJobsFixture(t, server)
+	job := createRubricDraftJobForQuestion(t, jobs, scope, question)
+	// 模拟升级前已入队的历史请求。即使当前配置可用，也不自动改用受管模型重新识别。
+	store.mu.Lock()
+	legacy := store.rubricDraftJobs[job.ID]
+	legacy.Local = true
+	store.rubricDraftJobs[job.ID] = legacy
+	store.mu.Unlock()
+	executeRubricDraftJob(t, jobs, job.ID)
+	result, err := jobs.Result(t.Context(), scope.TenantID, scope.ActorID, question.ExamID, job.ID)
+	if err != nil || result.Status != "stale" || result.Result != nil {
+		t.Fatalf("legacy request did not settle stale: %#v err=%v", result, err)
+	}
 }
 
 func TestRubricDraftJobsPersistSuggestionWithoutWritingFormalRubric(t *testing.T) {

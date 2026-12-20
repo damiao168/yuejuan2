@@ -12,22 +12,21 @@ type PostgresStore struct{ db *sql.DB }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore { return &PostgresStore{db: db} }
 
-// 运营汇总来自多个租户表；查询必须保留租户边界，避免把学校数据串到别的租户。
-// 文本证据直接关联同校默认配置，旧运营投影的结构化字段不能代替日常对话健康。
+// ListSummaries 只从学校汇总读取默认模型证据。平台作用域不能联查学校配置，
+// 否则左连接会静默丢失文本检测结果，导致健康筛选出错。
+// 学校变更触发器同步选择未删除的学校并更新汇总，平台无需直接读取各校的学校表。
 func (s *PostgresStore) ListSummaries(ctx context.Context, windowDays int) ([]PlatformSchoolSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT
-  t.id::text,s.id::text,t.name,t.code,t.status,t.created_at,metrics.last_activity_at,metrics.consecutive_ai_failures,
+  t.id::text,metrics.school_id::text,t.name,t.code,t.status,t.created_at,metrics.last_activity_at,metrics.consecutive_ai_failures,
   COALESCE(metrics.admin_id::text,''),metrics.admin_display_name,metrics.admin_username,metrics.admin_count,metrics.admin_last_login_at,
   metrics.account_count,metrics.active_account_count,metrics.admin_count,metrics.teacher_count,metrics.grader_count,metrics.student_count,metrics.class_count,metrics.exam_count,
   usage.input_tokens,usage.output_tokens,usage.cached_input_tokens,usage.reasoning_tokens,usage.total_tokens,usage.request_count,usage.arbitration_requests,usage.estimated_cost_microusd,
   COALESCE(metrics.model_config_id::text,''),metrics.model_status,metrics.model_display_name,metrics.model_provider_key,metrics.model_name,metrics.model_credential_hint,
-  metrics.model_test_status,metrics.model_test_message,COALESCE(default_model.last_text_status,''),COALESCE(default_model.last_text_message,''),metrics.model_capability_status,metrics.model_capability_version,metrics.model_capability_message,
-  metrics.model_test_latency_ms,metrics.model_tested_at,default_model.last_text_tested_at,metrics.model_capability_tested_at
-FROM tenant t
+  metrics.model_test_status,metrics.model_test_message,metrics.model_text_status,metrics.model_text_message,metrics.model_capability_status,metrics.model_capability_version,metrics.model_capability_message,
+  metrics.model_test_latency_ms,metrics.model_tested_at,metrics.model_text_tested_at,metrics.model_capability_tested_at
+FROM public.platform_tenant_directory() t
 JOIN platform_school_metrics metrics ON metrics.tenant_id=t.id
-JOIN school s ON s.tenant_id=t.id AND s.id=metrics.school_id AND s.deleted_at IS NULL
-LEFT JOIN managed_model_api_config default_model ON default_model.tenant_id=t.id AND default_model.id=metrics.model_config_id AND default_model.deleted_at IS NULL
 LEFT JOIN LATERAL (
   SELECT
     COALESCE(sum(d.input_tokens),0)::bigint input_tokens,
@@ -41,7 +40,7 @@ LEFT JOIN LATERAL (
   FROM model_usage_daily d
   WHERE d.tenant_id=t.id AND d.usage_date >= (now() AT TIME ZONE 'UTC')::date-($1::int-1)
 ) usage ON true
-WHERE t.deleted_at IS NULL AND t.code<>'platform'
+WHERE t.code<>'platform'
 ORDER BY t.created_at DESC,t.id`, windowDays)
 	if err != nil {
 		return nil, err
@@ -139,16 +138,15 @@ GROUP BY usage_date ORDER BY usage_date`, tenantID, usageRange.Start, usageRange
 	if err != nil {
 		return UsageResult{}, err
 	}
+	defer trendRows.Close()
 	for trendRows.Next() {
 		var item UsageTrendPoint
 		if err = trendRows.Scan(&item.Date, &item.TotalTokens, &item.InputTokens, &item.OutputTokens, &item.Requests); err != nil {
-			trendRows.Close()
 			return UsageResult{}, err
 		}
 		result.Trend = append(result.Trend, item)
 	}
 	if err = trendRows.Err(); err != nil {
-		trendRows.Close()
 		return UsageResult{}, err
 	}
 	if err = trendRows.Close(); err != nil {
@@ -283,7 +281,10 @@ func usageLabel(dimension, key string) string {
 	if dimension == "model_name" {
 		return key
 	}
-	labels := map[string]string{"paper_import": "试卷识别", "school_ai_chat": "AI 助手", "subjective_grading": "主观题阅卷", "model_probe": "模型检测", "model_evaluation": "模型评估", "other": "其他"}
+	labels := map[string]string{
+		"paper_import": "试卷识别", "school_ai_chat": "AI 助手", "school_ai_assistant": "学校 AI 助手",
+		"subjective_grading": "主观题阅卷", "model_probe": "模型检测", "model_evaluation": "模型评估", "other": "其他",
+	}
 	if label := labels[key]; label != "" {
 		return label
 	}

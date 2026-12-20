@@ -114,4 +114,4 @@ do {
   Start-Sleep -Seconds $PollSeconds
 } while ((Get-Date) -lt $deadline)
 
-throw "Timed out waiting for STORY-063 batch $batchId after $TimeoutSeconds seconds. Verify the subjective-grading Compose profile and worker credentials."
+throw "Timed out waiting for STORY-063 batch $batchId after $TimeoutSeconds seconds. Verify EDUGRADE_AI_GRADING_ENABLED and the edugrade-worker service."

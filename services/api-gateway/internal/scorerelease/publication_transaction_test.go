@@ -119,7 +119,7 @@ func TestPostgresPublishCommitsVersionAndCurrentPointerTogether(t *testing.T) {
 	prefix = append(prefix, sqlGateCounts(false, 0, 0)...)
 	prefix = append(prefix,
 		studentBatch50Step{fragment: "AND NOT EXISTS (SELECT 1 FROM score_release_question", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(0)}}},
-		studentBatch50Step{fragment: "abs(item.total_score", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(0)}}},
+		studentBatch50Step{fragment: "item.total_score <> questions.total", args: []any{tenant, draftID}, columns: 1, rows: [][]driver.Value{{int64(0)}}},
 	)
 	publicationWrites := []studentBatch50Step{
 		{fragment: "FROM score_release_current", args: []any{tenant, exam}, columns: 1, rows: [][]driver.Value{{currentID}}},

@@ -330,6 +330,13 @@ type PaperImportOCRResult struct {
 	Blocks     []PaperImportOCRBlock `json:"blocks"`
 }
 
+// PaperImportOCRReceipt 保存首次受理时的导入快照和实际排队阶段，供原 Worker 重取。
+type PaperImportOCRReceipt struct {
+	Import        PaperImportJob `json:"import"`
+	FormulaQueued bool           `json:"formula_queued"`
+	ParseQueued   bool           `json:"parse_queued"`
+}
+
 type PaperImportFormulaCandidate struct {
 	ModelVersion     string   `json:"model_version"`
 	RawLatex         string   `json:"raw_latex"`
@@ -350,6 +357,7 @@ type PaperImportFormulaRegion struct {
 	PageNo             int                           `json:"page_no"`
 	RegionID           string                        `json:"region_id"`
 	BBox               []float64                     `json:"bbox"`
+	DetectorEngine     string                        `json:"detector_engine,omitempty"`
 	DetectorModel      string                        `json:"detector_model"`
 	DetectorConfidence float64                       `json:"detector_confidence"`
 	CropSHA256         string                        `json:"crop_sha256"`
@@ -417,7 +425,7 @@ type PaperImportRuntime interface {
 	QueuePaperImportOCR(context.Context, string, PaperImportJob, string, []PaperImportOCRAsset) error
 	QueuePaperImportParse(context.Context, string, PaperImportJob, string, PaperImportParseRequest) error
 	CompletePaperImportDecode(context.Context, string, string, PaperImportDecodeResult) error
-	CompletePaperImportOCR(context.Context, string, string, PaperImportOCRResult, PaperImportParseRequest) error
-	CompletePaperImportFormula(context.Context, string, string, PaperImportFormulaResult) error
+	CompletePaperImportOCR(context.Context, string, string, PaperImportOCRResult, PaperImportParseRequest) (PaperImportOCRReceipt, bool, error)
+	CompletePaperImportFormula(context.Context, string, string, PaperImportFormulaResult) (bool, error)
 	FailPaperImportRuntime(context.Context, string, string, PaperImportRuntimeFailure) error
 }

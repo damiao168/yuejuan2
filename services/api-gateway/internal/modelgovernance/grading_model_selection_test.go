@@ -114,7 +114,7 @@ func TestGradingSelectionConcurrentFirstSaveHasOneWinner(t *testing.T) {
 
 func TestGradingSelectionHTTPIsSchoolScopedAndRevisionChecked(t *testing.T) {
 	store, school, _, selected := documentSelectionFixture()
-	h := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	h := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: uuid.NewString(), TenantID: auth.PlatformTenantID, Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
 	body := fmt.Sprintf(`{"tenant_id":%q,"expected_revision":"absent","mode":"model","model_config_id":%q}`, school, selected)
 	for _, want := range []int{200, 409} {
@@ -145,7 +145,7 @@ func TestGradingSelectionRejectsMalformedModesAndIDs(t *testing.T) {
 
 func TestGradingSelectionProbeUsesAuthorizedSchoolAndRejectsConnectionInput(t *testing.T) {
 	store, school, _, _ := documentSelectionFixture()
-	h := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	h := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: uuid.NewString(), TenantID: auth.PlatformTenantID, Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
 	calls := 0
 	h.WithGradingModelProbe(func(ctx context.Context, tenant, requestID string) (json.RawMessage, error) {

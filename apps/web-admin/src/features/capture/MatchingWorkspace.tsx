@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Empty, InputNumber, Select, Space } from "antd";
 import { Check, Combine, FileQuestion, FolderOpen, ScanLine, Scissors, UserCheck } from "lucide-react";
-import type { CapturePage, MatchingQueue } from "../../api/capture";
-import { StatusTag } from "../../components/StatusTag";
+import { listCaptureBatchPages, listMatchingCandidates, type CapturePage, type MatchingQueue, type StudentCandidate } from "../../api/capture";
+import { StatusTag } from "../../components/common/StatusTag";
 import { statusLabels, statusTone } from "./capturePresentation";
 import { getUserErrorMessage } from "../../api/client";
+import { useCaptureWindow, type CaptureWindow } from "./useCaptureBatchTabData";
 
 function identityStatusPresentation(identityStatus: string): {
   tone: "success" | "danger" | "warning";
@@ -66,9 +67,35 @@ function MatchingPageRow({ page, canManage, actioning, onPreview, onConfirmPage,
   </div>;
 }
 
+function MatchingWindowControls({ label, window }: Readonly<{ label: string; window: CaptureWindow<unknown> }>) {
+  return <>
+    {window.error ? <Alert type="error" showIcon message={window.error} action={<Button onClick={() => void window.refresh()}>重试读取</Button>} /> : null}
+    {window.loading ? <p role="status">正在读取{label}…</p> : null}
+    {window.page > 1 || window.hasMore ? <Space aria-label={`${label}分页`}>
+      <Button size="small" disabled={window.loading || window.page <= 1} onClick={window.previous}>上一页</Button>
+      <span>第 {window.page} 页</span>
+      <Button size="small" disabled={window.loading || !window.hasMore} onClick={window.next}>下一页</Button>
+    </Space> : null}
+  </>;
+}
+
+function useMatchingPages(queue: MatchingQueue, submissionId?: string) {
+  return useCaptureWindow(queue.pagination && submissionId ? JSON.stringify([queue.batch_id, queue.pagination.revision, submissionId]) : "",
+    async (cursor, signal) => {
+      const response = await listCaptureBatchPages(queue.batch_id, { limit: 20, order: "sequence", scope: "all", submission_id: submissionId, cursor }, signal);
+      if (response.pages.some(page => page.capture_batch_id !== queue.batch_id || page.submission_id !== submissionId)) {
+        throw new Error("返回的页面不属于当前答卷，请重试");
+      }
+      return { ...response, items: response.pages };
+    });
+}
+
 export function MatchingWorkspace({
   queue,
   initialSubmissionId = "",
+  loadingMore = false,
+  loadMoreError,
+  onLoadMore,
   canManage,
   readOnlyReason,
   onReopen,
@@ -82,6 +109,9 @@ export function MatchingWorkspace({
 }: Readonly<{
   queue: MatchingQueue;
   initialSubmissionId?: string;
+  loadingMore?: boolean;
+  loadMoreError?: string;
+  onLoadMore?: () => void;
   canManage: boolean;
   readOnlyReason?: string;
   onReopen?: () => void;
@@ -100,6 +130,9 @@ export function MatchingWorkspace({
   const { modal } = App.useApp();
   const [selectedId, setSelectedId] = useState(initialSubmissionId || queue.submissions[0]?.id || "");
   const [candidateId, setCandidateId] = useState("");
+  const [candidateChoice, setCandidateChoice] = useState<StudentCandidate>();
+  const [candidateOpen, setCandidateOpen] = useState(false);
+  const [candidateSearch, setCandidateSearch] = useState("");
   const [mergeTarget, setMergeTarget] = useState("");
   const [mergeFeedback, setMergeFeedback] = useState<{ success: boolean; text: string }>();
   useEffect(() => { if (initialSubmissionId && queue.submissions.some(item => item.id === initialSubmissionId)) setSelectedId(initialSubmissionId); }, [initialSubmissionId, queue.submissions]);
@@ -113,12 +146,14 @@ export function MatchingWorkspace({
   function submissionLabel(item: MatchingQueue["submissions"][number]) {
     const student = queue.candidates.find((candidate) => candidate.id === item.student_id);
     let identity = "尚未确认学生";
-    if (student) {
+    if (item.student_name) {
+      identity = `${item.student_name} · ${item.student_no ?? item.candidate_no ?? ""}`;
+    } else if (student) {
       identity = `${student.name} · ${student.student_no}`;
     } else if (item.candidate_no) {
       identity = `识别学号 ${item.candidate_no}（待确认）`;
     }
-    return `答卷 ${submissionNumbers.current.get(item.id)} · ${identity} · ${item.pages.length} 页`;
+    return `答卷 ${submissionNumbers.current.get(item.id)} · ${identity} · ${item.page_count ?? item.pages.length} 页`;
   }
   const selected =
     queue.submissions.find((item) => item.id === selectedId) ??
@@ -127,11 +162,34 @@ export function MatchingWorkspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 答卷 ID 是候选选择的身份键；两份答卷学生相同也须丢弃上次合并目标。
   useEffect(() => {
     setCandidateId(selected?.student_id ?? "");
+    setCandidateChoice(undefined);
+    setCandidateSearch("");
     setMergeTarget("");
   }, [selected?.id, selected?.student_id]);
   const target = queue.submissions.find((item) => item.id === mergeTarget && item.id !== selected?.id);
+  const sourcePages = useMatchingPages(queue, selected?.id);
+  const targetPages = useMatchingPages(queue, target?.id);
+  const sourceFirstPage = useRef<{ key: string; id?: string }>(undefined);
+  const sourceKey = JSON.stringify([queue.batch_id, selected?.id, queue.pagination?.revision]);
+  if (sourceFirstPage.current?.key !== sourceKey || sourcePages.page === 1 && sourcePages.hasData) {
+    sourceFirstPage.current = { key: sourceKey, id: sourcePages.items[0]?.id };
+  }
+  const candidateWindow = useCaptureWindow(queue.pagination && selected && candidateOpen && canManage
+    ? JSON.stringify([queue.batch_id, queue.pagination.revision, selected.id, candidateSearch]) : "", async (cursor, signal) => {
+      const response = await listMatchingCandidates(queue.batch_id, { limit: 20, cursor, submission_id: selected?.id ?? "", search: candidateSearch }, signal);
+      if (response.exam_id !== queue.exam_id) throw new Error("返回的名册不属于当前考试，请重试");
+      return { ...response, items: response.candidates };
+    });
+  const currentMerge = useRef({ batch: queue.batch_id, source: selected?.id, target: target?.id, canManage });
+  currentMerge.current = { batch: queue.batch_id, source: selected?.id, target: target?.id, canManage };
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const targetReady = !queue.pagination || targetPages.hasData && !targetPages.error && !targetPages.loading;
   function confirmMerge() {
-    if (!selected || !target || !onMerge || !canManage || actioning) return;
+    if (!selected || !target || !targetReady || !onMerge || !canManage || actioning) return;
     const source = selected;
     const destination = target;
     modal.confirm({
@@ -141,6 +199,11 @@ export function MatchingWorkspace({
       cancelText: "继续核对",
       onOk: async () => {
         try {
+          // 确认框由全局挂载。答卷切换后仍可能点到旧确认，不能合并已切走的来源和目标。
+          const latest = currentMerge.current;
+          if (!mounted.current || latest.batch !== queue.batch_id || latest.source !== source.id || latest.target !== destination.id || !latest.canManage) {
+            throw new Error("合并对象已变化，请重新核对答卷");
+          }
           await onMerge(destination.id, source.id);
           setMergeFeedback({ success: true, text: `已将${submissionLabel(source)}合并到${submissionLabel(destination)}` });
           setSelectedId(destination.id);
@@ -163,6 +226,16 @@ export function MatchingWorkspace({
   const candidates = queue.candidates.filter(
     (item) => !used.has(item.id) || item.id === selected?.student_id,
   );
+  const candidateOptions = queue.pagination ? candidateWindow.items : candidates;
+  const visibleCandidates = candidateChoice && !candidateOptions.some(item => item.id === candidateChoice.id)
+    ? [candidateChoice, ...candidateOptions] : candidateOptions;
+  const options = visibleCandidates.map(item => ({
+    value: item.id,
+    label: `${item.name} · ${item.student_no} · ${item.class_name}`,
+  }));
+  if (queue.pagination && selected?.student_id && selected.student_name && !options.some(item => item.value === selected.student_id)) {
+    options.unshift({ value: selected.student_id, label: `${selected.student_name} · ${selected.student_no ?? ""} · ${selected.student_class_name ?? ""}` });
+  }
   if (!selected) return <Empty description="暂无待匹配答卷" />;
   return (<>
     {!canManage ? <Alert type="info" showIcon message={readOnlyReason || "当前仅可查看答卷，暂不能修改学生匹配和页码。"}
@@ -197,12 +270,17 @@ export function MatchingWorkspace({
             </button>
           );
         })}
+        {loadMoreError ? <Alert type="error" showIcon message={loadMoreError} /> : null}
+        {queue.pagination?.nextCursor && onLoadMore ? <Button loading={loadingMore} disabled={actioning} onClick={onLoadMore}>加载更多答卷</Button> : null}
       </aside>
       <section className="matching-evidence">
         <h3>答卷页面</h3>
-        {orderedPages(selected.pages).map(page => <MatchingPageRow key={`${selected.id}:${page.id}:${page.revision}:${page.assigned_page_no ?? "unset"}`}
+        {orderedPages(queue.pagination ? sourcePages.items : selected.pages).map(page => <MatchingPageRow key={`${selected.id}:${page.id}:${page.revision}:${page.assigned_page_no ?? "unset"}`}
           page={page} canManage={canManage} actioning={actioning} onPreview={onPreview} onConfirmPage={onConfirmPage}
-          onSplit={selected.pages.length > 1 && selected.pages[0].id !== page.id && onSplit ? () => void onSplit(selected.id, page.id) : undefined} />)}
+          onSplit={(selected.page_count ?? selected.pages.length) > 1 && onSplit &&
+            (queue.pagination ? sourceFirstPage.current?.id && sourceFirstPage.current.id !== page.id : selected.pages[0].id !== page.id)
+            ? () => void onSplit(selected.id, page.id) : undefined} />)}
+        {queue.pagination ? <MatchingWindowControls label="当前答卷页面" window={sourcePages} /> : null}
         <div className="matching-evidence-note">
           <ScanLine size={17} />
           <span>
@@ -215,14 +293,22 @@ export function MatchingWorkspace({
         <Select
           showSearch
           value={candidateId || undefined}
-          onChange={setCandidateId}
+          onChange={value => {
+            setCandidateId(value);
+            setCandidateChoice(visibleCandidates.find(item => item.id === value));
+            setCandidateSearch("");
+          }}
           placeholder="按姓名或学号查找"
           optionFilterProp="label"
+          filterOption={queue.pagination ? false : undefined}
+          searchValue={queue.pagination ? candidateSearch : undefined}
+          onSearch={queue.pagination ? setCandidateSearch : undefined}
+          onOpenChange={queue.pagination ? setCandidateOpen : undefined}
+          popupRender={queue.pagination ? menu => <>{menu}<div onMouseDown={event => event.preventDefault()}>
+            <MatchingWindowControls label="冻结名册" window={candidateWindow} />
+          </div></> : undefined}
           disabled={!canManage || actioning}
-          options={candidates.map((item) => ({
-            value: item.id,
-            label: `${item.name} · ${item.student_no} · ${item.class_name}`,
-          }))}
+          options={options}
         />
         <Space wrap>
           <Button
@@ -267,10 +353,13 @@ export function MatchingWorkspace({
                   label: submissionLabel(item),
                 }))}
             />
-            {target ? <div aria-label="合并目标核对"><p>目标：{submissionLabel(target)}</p>{orderedPages(target.pages).map((page) => <Button key={page.id} onClick={() => void onPreview(page)}>{assignedPageNo(page) ? `查看目标第 ${assignedPageNo(page)} 页` : "查看目标待确认页面"}</Button>)}</div> : null}
+            {target ? <div aria-label="合并目标核对"><p>目标：{submissionLabel(target)}</p>
+              {orderedPages(queue.pagination ? targetPages.items : target.pages).map((page) => <Button key={page.id} onClick={() => void onPreview(page)}>{assignedPageNo(page) ? `查看目标第 ${assignedPageNo(page)} 页` : "查看目标待确认页面"}</Button>)}
+              {queue.pagination ? <MatchingWindowControls label="合并目标页面" window={targetPages} /> : null}
+            </div> : null}
             <Button
               icon={<Combine size={15} />}
-              disabled={!canManage || actioning || !target}
+              disabled={!canManage || actioning || !target || !targetReady}
               onClick={confirmMerge}
             >
               合并

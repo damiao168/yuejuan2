@@ -1,43 +1,17 @@
 package dashboard
 
 import (
-	"context"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestPostgresReviewTeacherProgressKeepsSchoolAndSessionBoundaries(t *testing.T) {
-	dsn := os.Getenv("YUEJUAN_BINDING_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("isolated PostgreSQL test DSN required")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin := stdlib.OpenDB(*config)
-	schema := "dashboard_review_teachers_" + uuid.NewString()[:8]
-	if _, err := admin.ExecContext(t.Context(), `CREATE SCHEMA `+schema); err != nil {
-		t.Fatal(err)
-	}
-	config.RuntimeParams["search_path"] = schema
-	db := stdlib.OpenDB(*config)
-	t.Cleanup(func() {
-		_ = db.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(ctx, `DROP SCHEMA `+schema+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-		_ = admin.Close()
-	})
+	db := openDashboardPostgresTest(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), statement, args...); err != nil {
@@ -52,7 +26,8 @@ CREATE TABLE review_task(id uuid,tenant_id uuid,exam_id uuid,assigned_to uuid,st
 CREATE TABLE score_release(id uuid,tenant_id uuid,exam_id uuid,status text,published_at timestamptz);
 CREATE TABLE score_release_current(tenant_id uuid,exam_id uuid,release_id uuid);
 CREATE TABLE auth_session(tenant_id uuid,user_id uuid,security_epoch bigint,last_seen_at timestamptz,expires_at timestamptz,revoked_at timestamptz,locked_at timestamptz,created_at timestamptz);`)
-	tenant, school, otherSchool := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	tenant, school := uuid.NewString(), uuid.NewString()
+	const otherSchool = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	roles := map[string]string{}
 	for _, code := range []string{"teacher", "grader", "arbitrator", "school_admin"} {
 		roles[code] = uuid.NewString()
@@ -111,10 +86,7 @@ CREATE TABLE auth_session(tenant_id uuid,user_id uuid,security_epoch bigint,last
 		exec(`INSERT INTO review_task(id,tenant_id,exam_id,assigned_to,status) VALUES($1,$2,$3,$4,'assigned')`, uuid.NewString(), tenant, examID, online)
 	}
 	exec(`INSERT INTO review_task(id,tenant_id,exam_id,assigned_to,status,deleted_at) VALUES($1,$2,$3,$4,'submitted',$5)`, uuid.NewString(), tenant, activeExam, online, now)
-	scope, err := auth.ResolveDeclaredAccessScope(auth.User{ID: uuid.NewString(), TenantID: tenant, Roles: []string{"school_admin"}, DataScope: map[string]any{"school_admin": map[string]any{"scope": "school", "school_id": school}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	scope := dashboardSchoolScope(t, tenant, school)
 	store := NewPostgresOrganizationSummaryStore(db)
 	teachers, err := store.DashboardReviewTeacherProgress(t.Context(), tenant, scope, now)
 	if err != nil {
@@ -141,6 +113,15 @@ CREATE TABLE auth_session(tenant_id uuid,user_id uuid,security_epoch bigint,last
 		if actual := byID[userID]; actual.IsOnline || actual.LastActiveAt != nil {
 			t.Fatalf("invalid session counted as online activity: %#v", actual)
 		}
+	}
+	// 旧文本比对不会匹配格式错误或大写的学校 ID。改用 uuid[] 后，这些 ID 也不能查出教师。
+	for _, id := range []string{"invalid-school-id", strings.ToUpper(otherSchool)} {
+		t.Run(id, func(t *testing.T) {
+			teachers, err := store.DashboardReviewTeacherProgress(t.Context(), tenant, dashboardSchoolScope(t, tenant, id), now)
+			if err != nil || len(teachers) != 0 {
+				t.Fatalf("non-canonical school scope returned teachers=%#v, err=%v", teachers, err)
+			}
+		})
 	}
 	for _, invalid := range []struct {
 		tenantID string

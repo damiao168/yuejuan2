@@ -46,4 +46,29 @@ describe("capture query boundary", () => {
     expect(result.ocrTasks).toEqual([]);
     expect(result.detailError).toBe("ocr unavailable");
   });
+
+  it("does not begin student identity lookup after the submission list is cancelled", async () => {
+    const controller = new AbortController();
+    const deps = dependencies({ listSubmissions: vi.fn(async () => {
+      controller.abort();
+      return { submissions: [submission], next_cursor: "next", has_more: true };
+    }) });
+    await expect(loadCapturePage("exam-1", true, deps, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(deps.listSubmissions).toHaveBeenCalledWith("exam-1", { limit: 50 }, controller.signal);
+    expect(deps.listStudents).not.toHaveBeenCalled();
+  });
+
+  it("passes cancellation to all detail reads and does not cache cancellation as a partial result", async () => {
+    const controller = new AbortController();
+    const deps = dependencies({ listSubmissionPages: vi.fn(async () => {
+      controller.abort();
+      return { pages: [] };
+    }) });
+    const formatError = vi.fn();
+    await expect(buildSubmissionView(submission, formatError, deps, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(deps.listSubmissionPages).toHaveBeenCalledWith(submission.id, controller.signal);
+    expect(deps.listOcrTasks).toHaveBeenCalledWith(submission.id, { limit: 20 }, controller.signal);
+    expect(deps.listAnswerSegments).toHaveBeenCalledWith(submission.id, controller.signal);
+    expect(formatError).not.toHaveBeenCalled();
+  });
 });

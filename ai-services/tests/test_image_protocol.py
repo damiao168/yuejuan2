@@ -10,10 +10,12 @@ import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
-from grading_agent.errors import AgentError
+from grading_agent.app import GradingAgentApplication
+from grading_agent.errors import CIRCUIT_OPEN, AgentError
 from grading_agent.image_protocol import (
     COMPARE_PREFIX_PROMPT,
     COMPARE_PROMPT,
@@ -24,7 +26,17 @@ from grading_agent.image_protocol import (
     validate_observation,
 )
 from grading_agent.managed_model import create_managed_model
-from helpers import settings
+from grading_agent.provider_circuit import (
+    COOLDOWN_SECONDS,
+    FAILURE_THRESHOLD,
+    ProviderCircuit,
+    provider_key,
+    record_response_status,
+)
+from grading_agent.server import GradingAgentHTTPServer
+from helpers import ROOT, FakeModel, settings
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
 CONFIG = {"adapter_type": "openai_compatible", "provider_key": "fixture", "base_url": "https://fixture.example/v1",
           "api_key": "private-test-credential", "model_name": "fixture-vision", "model_version": "vision-v1", "config_revision": "revision-1"}
@@ -90,11 +102,121 @@ class StructuredModel:
 
 
 class ImageProtocolTests(unittest.TestCase):
+    def test_circuit_rejection_does_not_cache_a_visual_capability_failure(self):
+        now = 0
+        circuit = ProviderCircuit(now=lambda: now)
+        app = ImageGradingApplication(settings(), object())
+        provider = provider_key(CONFIG["provider_key"], CONFIG["base_url"], CONFIG["model_name"])
+        for _ in range(FAILURE_THRESHOLD):
+            with circuit.generation(provider, "generated", {}):
+                record_response_status(503)
+        payload = {"request_id": "synthetic-image-probe", "managed_model": CONFIG}
+
+        def provider_response(_url, body, _headers, _timeout):
+            colors = read_probe(body["messages"][1]["content"][0]["image_url"]["url"])
+            return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+                    "content": json.dumps({"colors": colors})}}]}
+
+        with (patch("grading_agent.model.generation_circuit", circuit),
+              patch("grading_agent.managed_model.public_json_transport", side_effect=provider_response) as send):
+            with self.assertRaises(AgentError) as blocked:
+                app.probe(payload, payload["request_id"])
+            self.assertEqual(blocked.exception.code, CIRCUIT_OPEN)
+            self.assertEqual(blocked.exception.execution_diagnostics["provider_request_count"], 0)
+            self.assertFalse(blocked.exception.retryable)
+            send.assert_not_called()
+
+            now += COOLDOWN_SECONDS
+            result, replayed = app.probe(payload, payload["request_id"])
+            self.assertFalse(replayed)
+            self.assertTrue(result["capability"]["visual_supported"])
+            send.assert_called_once()
+
     def app(self, model):
         app = ImageGradingApplication(settings(), object())
         probe, _ = app.probe({"request_id": "probe-request-1", "managed_model": CONFIG}, "probe-request-1")
         self.assertTrue(probe["capability"]["visual_supported"])
         return app
+
+    def test_gateway_observation_http_contract_matches_shared_fixture(self):
+        contract_root = ROOT / "contracts" / "grading-agent"
+
+        def load(path):
+            return json.loads((contract_root / path).read_text(encoding="utf-8"))
+
+        contract = load("v3/contract.json")
+        request_payload = load("v3/fixtures/observe-request.json")
+        expected = load("v3/fixtures/observe-response.json")
+        request_schema = load("v3/" + contract["request_schema"])
+        response_schema = load("v3/" + contract["response_schema"])
+        shared_telemetry = load("v2/response.schema.json")
+        registry = Registry().with_resource(shared_telemetry["$id"], Resource.from_contents(shared_telemetry))
+        for schema in (request_schema, response_schema):
+            Draft202012Validator.check_schema(schema)
+        request_validator = Draft202012Validator(request_schema)
+        response_validator = Draft202012Validator(response_schema, registry=registry)
+        request_validator.validate(request_payload)
+        response_validator.validate(expected)
+
+        model = StructuredModel([{"members": [member("question-1"), member("question-2", "uncertain")]}])
+        config = settings()
+        application = GradingAgentApplication(config, model=FakeModel())
+        with (
+            patch("grading_agent.image_protocol.create_managed_model", return_value=model),
+            GradingAgentHTTPServer(("127.0.0.1", 0), application) as server,
+        ):
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            headers = {"Authorization": f"Bearer {config.service_token}", "Content-Type": "application/json",
+                       "Idempotency-Key": request_payload["request_id"]}
+            try:
+                # 形状错误不能触发视觉能力探测或占用冻结请求号。更正后应可用原请求号提交。
+                grade = load("v3/fixtures/grade-request.json")
+                for bad_value in ({"id": "q1"}, ["q1"], 1, True):
+                    invalid_member = copy.deepcopy(request_payload)
+                    invalid_member["members"][0]["question_id"] = bad_value
+                    invalid_grade = copy.deepcopy(grade)
+                    invalid_grade["rubric"]["points"][0]["id"] = bad_value
+                    cases = (
+                        (contract["path"], invalid_member),
+                        (contract["path"], dict(request_payload, input_mode=bad_value)),
+                        (contract["operations"]["grade"]["path"], invalid_grade),
+                    )
+                    for path, payload in cases:
+                        with self.subTest(path=path, value_type=type(bad_value).__name__):
+                            request_id = payload["request_id"]
+                            connection.request("POST", path, json.dumps(payload), {**headers, "Idempotency-Key": request_id})
+                            with connection.getresponse() as response:
+                                error = json.loads(response.read())
+                                self.assertEqual(response.status, 400)
+                            self.assertEqual(error["request_id"], request_id)
+                            self.assertEqual(error["error"]["code"], "invalid_request")
+                            self.assertFalse(error["error"]["retryable"])
+                self.assertEqual(model.calls, [])
+
+                connection.request(contract["method"], contract["path"], json.dumps(request_payload), headers)
+                with connection.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    actual = json.loads(response.read())
+                response_validator.validate(actual)
+                # 耗时非协议身份，其余字段包含 Go 依赖的模型绑定及请求、输入、裁片标识。
+                actual["telemetry"]["elapsed_ms"] = expected["telemetry"]["elapsed_ms"]
+                self.assertEqual(expected, actual)
+
+                invalid = dict(request_payload, frozen_reference={"standard_answer": "合成参考答案"})
+                self.assertFalse(request_validator.is_valid(invalid))
+                connection.request(contract["method"], contract["path"], json.dumps(invalid), headers)
+                with connection.getresponse() as response:
+                    self.assertEqual(response.status, 400)
+                    error = json.loads(response.read())
+                self.assertEqual(error["schema_version"], contract["schema_version"])
+                self.assertEqual(error["error"]["code"], "invalid_request")
+                self.assertEqual([name for name, _ in model.calls], ["image_transport_probe_v3", "student_observation_v3"])
+            finally:
+                connection.close()
+                server.shutdown()
+                thread.join(timeout=2)
 
     def test_capability_status_is_read_only_and_selection_changes_reuse_same_connection_probe(self):
         model = StructuredModel()
@@ -110,6 +232,10 @@ class ImageProtocolTests(unittest.TestCase):
             self.assertTrue(replayed)
             self.assertTrue(cached["cache_hit"])
             self.assertEqual(app._model_binding(second), cached["capability"]["model_binding"])
+            for changed in (second, dict(first, capability_revision="other-school-connection")):
+                with self.assertRaises(AgentError) as conflict:
+                    app.probe({"request_id": "probe-request-1", "managed_model": changed}, "probe-request-1")
+                self.assertEqual(conflict.exception.status, 409)
             self.assertEqual(1, len(model.calls))
 
     def test_independent_reviewer_reuses_frozen_source_observation_without_changing_its_identity(self):
@@ -300,12 +426,14 @@ class ImageProtocolTests(unittest.TestCase):
         app = ImageGradingApplication(settings(), object())
         with patch("grading_agent.image_protocol.create_managed_model", return_value=model):
             for key in ("first-image-failure", "second-image-failure"):
-                with self.assertRaises(AgentError):
-                    app.execute({**request(), "request_id": key}, key, "observe")
+                config = dict(CONFIG, capability_revision="stable-connection", config_revision=key)
+                with self.assertRaises(AgentError) as failed:
+                    app.execute(dict(request(), request_id=key, managed_model=config), key, "observe")
+                self.assertEqual(failed.exception.code, "visual_model_unavailable")
             self.assertEqual(1, len(model.calls))
             created = next(iter(app._automatic_probe_keys.values()))[0]
             with patch("grading_agent.image_protocol.time.monotonic", return_value=created + app.settings.idempotency_ttl_seconds + 1):
-                payload = {**request(), "request_id": "image-after-transient-ttl"}
+                payload = dict(request(), request_id="image-after-transient-ttl", managed_model=config)
                 app.execute(payload, payload["request_id"], "observe")
         self.assertEqual(["image_transport_probe_v3", "image_transport_probe_v3", "student_observation_v3"], [name for name, _ in model.calls])
 
@@ -385,6 +513,10 @@ class ImageProtocolTests(unittest.TestCase):
         model = StructuredModel()
         with patch("grading_agent.image_protocol.create_managed_model", return_value=model):
             app = self.app(model)
+            # 文件末尾的 Markdown 换行不应改变既有探测请求或使同版本回执失效。
+            prompt = model.calls[0][1][0]["content"]
+            self.assertEqual(hashlib.sha256(prompt.encode()).hexdigest(),
+                             "7835e3b1c0b8a4c77228d8180bf7fa742b20dc8045fce41a6987483a4f96ba66")
             _, replay = app.probe({"request_id": "probe-request-2", "managed_model": CONFIG}, "probe-request-2")
             self.assertTrue(replay)
             self.assertEqual(len(model.calls), 1)

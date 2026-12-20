@@ -67,7 +67,9 @@ describe("图像质量工作区展示职责回归", () => {
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
   async function render(pages = [page()], canManage = true) {
-    await act(async () => root.render(<ImageQualityWorkspace pages={pages} canManage={canManage} onRefresh={mocks.refresh} onOverride={mocks.override} />));
+    const eligible = pages.filter(item => item.submission_page_id && item.status !== "deleted").length;
+    await act(async () => root.render(<ImageQualityWorkspace pages={pages} counts={{ all: eligible, attention: eligible, passed: 0, pending: 0 }} filter="all" onFilterChange={vi.fn()}
+      canManage={canManage} onRefresh={mocks.refresh} onOverride={mocks.override} />));
   }
   function button(label: string) {
     const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes(label));

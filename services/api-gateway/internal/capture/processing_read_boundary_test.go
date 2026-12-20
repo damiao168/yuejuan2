@@ -25,10 +25,10 @@ func matchingReadQueries() []printLedgerQuery {
 				{"submission-a", "student", "001", "matched", int64(4), []byte(`{"method":"manual_confirmation","reason":"checked roster"}`)},
 				{"submission-b", "", "", "unassigned", int64(1), []byte(`null`)},
 			}},
-		{fragments: []string{"FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND deleted_at IS NULL ORDER BY sequence_no"},
-			args: []driver.Value{"tenant", "batch", "submission-a"}, columns: 21, values: [][]driver.Value{page("page-a1", "submission-a", 1), page("page-a2", "submission-a", 2)}},
-		{fragments: []string{"FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND deleted_at IS NULL ORDER BY sequence_no"},
-			args: []driver.Value{"tenant", "batch", "submission-b"}, columns: 21, values: [][]driver.Value{page("page-b1", "submission-b", 1)}},
+		{fragments: []string{"FROM capture_page", "WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=ANY($3::uuid[]) AND deleted_at IS NULL",
+			"ORDER BY submission_id, sequence_no, id"},
+			args: []driver.Value{"tenant", "batch", []string{"submission-a", "submission-b"}}, columns: 21,
+			values: [][]driver.Value{page("page-a1", "submission-a", 1), page("page-a2", "submission-a", 2), page("page-b1", "submission-b", 1)}},
 	}
 }
 
@@ -70,8 +70,12 @@ func TestMatchingQueueReadRejectsIncompleteEvidenceWithoutPartialQueue(t *testin
 		{"frozen roster interrupted", func(q []printLedgerQuery) []printLedgerQuery { q[1].readErr = streamFailure; return q[:2] }, streamFailure},
 		{"submission evidence interrupted", func(q []printLedgerQuery) []printLedgerQuery { q[2].readErr = streamFailure; return q[:3] }, streamFailure},
 		{"invalid identity evidence", func(q []printLedgerQuery) []printLedgerQuery { q[2].values[1][5] = []byte(`{`); return q[:3] }, nil},
-		{"second submission page query fails", func(q []printLedgerQuery) []printLedgerQuery { q[4].queryErr = streamFailure; return q }, streamFailure},
-		{"second submission page stream fails", func(q []printLedgerQuery) []printLedgerQuery { q[4].readErr = streamFailure; return q }, streamFailure},
+		{"batched page query fails", func(q []printLedgerQuery) []printLedgerQuery { q[3].queryErr = streamFailure; return q }, streamFailure},
+		{"batched page stream fails after first submission", func(q []printLedgerQuery) []printLedgerQuery {
+			q[3].values = q[3].values[:2]
+			q[3].readErr = streamFailure
+			return q
+		}, streamFailure},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			store := printLedgerStore(t, scenario.change(matchingReadQueries()))

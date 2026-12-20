@@ -89,7 +89,7 @@ func TestManagedChatHandlersReturnReadableContextErrorsBeforeStartingStream(t *t
 		t.Fatal(err)
 	}
 	chatter := &countingContextManagedChatter{}
-	handler := NewHandler(store, nil, nil, testBaseline()).WithManagedAPIChatter(chatter)
+	handler := NewHandler(store, nil, nil).WithManagedAPIChatter(chatter)
 	user := auth.User{ID: "school-admin", TenantID: "school-a", Roles: []string{"school_admin"}}
 	for _, stream := range []bool{false, true} {
 		path, handle := "/api/v1/ai-chat/completions", handler.CreateManagedChatCompletion

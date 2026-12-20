@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 // ExecutionDiagnostics 只保存协议白名单事实；模型正文和供应商任意错误文本不能进入运行诊断。
@@ -212,25 +214,36 @@ func parseAgentError(body []byte, status int, schema, requestID string) error {
 	if decoder.Decode(&remote) != nil || ensureJSONEOF(decoder) != nil || remote.SchemaVersion != schema || remote.RequestID != requestID || remote.Error.Code == "" || len(remote.Error.Code) > 128 || remote.Error.Retryable == nil {
 		return &GradingAgentError{Code: "agent_error_response_invalid", Status: status}
 	}
-	code := remote.Error.Code
-	allowedCode := map[string]bool{"model_unavailable": true, "model_timeout": true, "model_rate_limited": true, "model_output_invalid": true, "capability_not_supported": true, "invalid_request": true, "unauthorized": true, "forbidden": true, "model_context_exceeded": true, "model_auth_failed": true, "model_parameter_unsupported": true, "model_request_rejected": true, "model_response_invalid": true}
-	if schema == ImageProtocolVersion {
-		allowedCode["visual_model_unavailable"], allowedCode["model_dispatch_unknown"] = true, true
-	}
-	if !allowedCode[code] {
-		code = "agent_http_error"
-	}
-	retryable := *remote.Error.Retryable && status >= http.StatusInternalServerError
-	if !diagnosticsAllowRetry(remote.ExecutionDiagnostics) {
-		retryable = false
-	}
-	if code == "capability_not_supported" || code == "unauthorized" || code == "forbidden" || code == "model_auth_failed" || code == "model_context_exceeded" || code == "model_parameter_unsupported" {
-		retryable = false
-	}
-	if code == "visual_model_unavailable" || code == "model_dispatch_unknown" {
-		retryable = false
-	}
+	code := knownAgentErrorCode(schema, remote.Error.Code)
+	// 未知错误、证据不合格和派发结果不明都不能仅凭 5xx 和上游重试标记再次调用模型。
+	transient := code == "model_unavailable" || code == "model_rate_limited"
+	retryable := transient && *remote.Error.Retryable && status >= http.StatusInternalServerError &&
+		status < 600 && diagnosticsAllowRetry(remote.ExecutionDiagnostics)
 	return &GradingAgentError{Code: code, Status: status, Retryable: retryable, ExecutionDiagnostics: remote.ExecutionDiagnostics}
+}
+
+func knownAgentErrorCode(schema, code string) string {
+	switch code {
+	case "model_unavailable", modelprovider.CircuitOpenCode, "model_timeout", "model_rate_limited",
+		"model_output_invalid", "capability_not_supported", "invalid_request", "unauthorized", "forbidden",
+		"model_context_exceeded", "model_auth_failed", "model_parameter_unsupported", "model_request_rejected",
+		"model_response_invalid", "idempotency_conflict", "internal_error":
+		return code
+	case "evidence_verification_failed", "unsupported_subject_question_type":
+		if schema == gradingAgentSchemaVersion || schema == gradingAgentV2BuilderSchemaVersion {
+			return code
+		}
+	case "reference_material_capability_unavailable", "material_permit_unavailable", "material_dispatch_unknown":
+		if schema == gradingAgentV2BuilderSchemaVersion {
+			return code
+		}
+	case "visual_model_unavailable", "model_dispatch_unknown":
+		if schema == ImageProtocolVersion {
+			return code
+		}
+	}
+	// 响应可能包含供应商的内部错误文本，禁止把未约定的字符串作为业务错误码向外传递。
+	return "agent_http_error"
 }
 
 // 已知请求已经发给供应商时，重发相同 Python 请求可能重开一次内部重试循环。

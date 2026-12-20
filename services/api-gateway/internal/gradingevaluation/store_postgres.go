@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -182,39 +184,73 @@ WHERE tenant_id=$1::uuid AND run_id=$2::uuid ORDER BY observed_at,id`, tenantID,
 	return items, nil
 }
 
-func (s *PostgresStore) ListObservations(ctx context.Context, tenantID, runID string) ([]Observation, error) {
+const observationPageSize = 100
+
+// 同一只读快照覆盖所有批次。草稿在读取期间追加时，游标不能混入新行；完成写入仍会另行复核样本数量。
+func (s *PostgresStore) VisitObservations(ctx context.Context, tenantID, runID string, visit func(Observation)) error {
 	if s.db == nil {
-		return nil, ErrInvalidInput
+		return ErrInvalidInput
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var cursor pagination.Cursor
+	for {
+		count, err := visitObservationPage(ctx, tx, tenantID, runID, &cursor, visit)
+		if err != nil {
+			return err
+		}
+		if count < observationPageSize {
+			break
+		}
+	}
+	if cursor.ID == "" {
+		// 空运行与其它租户的运行使用同一观测查询，只有本租户存在的运行才可返回空结果。
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM grading_evaluation_run WHERE tenant_id=$1::uuid AND id=$2::uuid)`, tenantID, runID).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
+	}
+	return tx.Commit()
+}
+
+func visitObservationPage(ctx context.Context, tx *sql.Tx, tenantID, runID string, cursor *pagination.Cursor, visit func(Observation)) (int, error) {
+	query := `
 SELECT id::text,run_id::text,response_key,response_fingerprint,reference_kind,subject,archetype,ocr_quality,answer_length,rubric_complexity,
        reference_score,model_score,max_score,reference_score_band,page_match_correct,crop_iou,transcription_cer,formula_exact,
        rubric_criterion_agreement,error_source,needs_human_review,reference_reviewer_count,reference_adjudicated,observed_at
-FROM grading_evaluation_observation WHERE tenant_id=$1::uuid AND run_id=$2::uuid ORDER BY observed_at,id`, tenantID, runID)
+FROM grading_evaluation_observation WHERE tenant_id=$1::uuid AND run_id=$2::uuid`
+	args := []any{tenantID, runID, observationPageSize}
+	if cursor.ID != "" {
+		query += ` AND (observed_at,id)>($4::timestamptz,$5::uuid)`
+		args = append(args, cursor.CreatedAt, cursor.ID)
+	}
+	rows, err := tx.QueryContext(ctx, query+` ORDER BY observed_at,id LIMIT $3`, args...)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer rows.Close()
-	items := []Observation{}
+	count := 0
 	for rows.Next() {
 		item, scanErr := scanObservation(rows)
 		if scanErr != nil {
-			return nil, scanErr
+			return 0, scanErr
 		}
-		items = append(items, item)
+		visit(item)
+		*cursor = pagination.Cursor{CreatedAt: item.ObservedAt, ID: item.ID}
+		count++
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		if _, getErr := s.GetRun(ctx, tenantID, runID); getErr != nil {
-			return nil, getErr
-		}
-	}
-	return items, nil
+	return count, rows.Err()
 }
 
-// 完成事务先锁父运行并核对观测数，再替换派生指标；已提交的新样本使计数检查失败，等锁的追加在完成后被拒绝。
+// 完成事务先锁父运行并核对观测数，再写入派生指标；已提交的新样本使计数检查失败，等锁的追加在完成后被拒绝。
 func (s *PostgresStore) ReplaceComputed(ctx context.Context, tenantID, runID string, expectedCount int, slices []SliceMetric, difficulty []ResponseDifficulty, at time.Time) (Run, error) {
 	if s.db == nil {
 		return Run{}, ErrInvalidInput
@@ -246,33 +282,17 @@ func (s *PostgresStore) ReplaceComputed(ctx context.Context, tenantID, runID str
 	if _, err = tx.ExecContext(ctx, `DELETE FROM grading_evaluation_response_difficulty WHERE tenant_id=$1::uuid AND run_id=$2::uuid`, tenantID, runID); err != nil {
 		return Run{}, mapStoreError(err)
 	}
-	for _, metric := range slices {
-		_, err = tx.ExecContext(ctx, `
-INSERT INTO grading_evaluation_slice_metric(
- tenant_id,run_id,dimension,slice_value,sample_count,mae,exact_rate,within_one_rate,severe_error_rate,false_zero_rate,false_full_rate,qwk,qwk_unavailable_reason,computed_at
-) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-			tenantID, runID, metric.Dimension, metric.Value, metric.Metrics.SampleCount, metric.Metrics.MAE, metric.Metrics.ExactRate,
-			metric.Metrics.WithinOneRate, metric.Metrics.SevereErrorRate, metric.Metrics.FalseZeroRate, metric.Metrics.FalseFullRate,
-			metric.Metrics.QWK, metric.Metrics.QWKUnavailableReason, at.UTC())
-		if err != nil {
-			return Run{}, mapStoreError(err)
-		}
+	at = at.UTC()
+	if err := insertEvaluationSliceMetrics(ctx, tx, tenantID, runID, slices, at); err != nil {
+		return Run{}, mapStoreError(err)
 	}
-	for _, item := range difficulty {
-		_, err = tx.ExecContext(ctx, `
-INSERT INTO grading_evaluation_response_difficulty(
- tenant_id,run_id,response_key,response_fingerprint,difficulty_score,difficulty_band,normalized_error,severe_error,ocr_quality,answer_length,rubric_complexity,evidence_note,computed_at
-) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			tenantID, runID, item.ResponseKey, item.ResponseFingerprint, item.DifficultyScore, item.DifficultyBand, item.NormalizedError,
-			item.SevereError, item.OCRQuality, item.AnswerLength, item.RubricComplexity, item.EvidenceNote, at.UTC())
-		if err != nil {
-			return Run{}, mapStoreError(err)
-		}
+	if err := insertEvaluationDifficulty(ctx, tx, tenantID, runID, difficulty, at); err != nil {
+		return Run{}, mapStoreError(err)
 	}
 	row := tx.QueryRowContext(ctx, `
 UPDATE grading_evaluation_run SET status='completed',completed_at=$3 WHERE tenant_id=$1::uuid AND id=$2::uuid AND status='draft'
 RETURNING id::text,tenant_id::text,run_key,display_name,model_reference,prompt_version,rubric_version,dataset_reference,dataset_sha256,
-          status,created_by::text,created_at,completed_at,invalidated_at,invalidation_reason`, tenantID, runID, at.UTC())
+          status,created_by::text,created_at,completed_at,invalidated_at,invalidation_reason`, tenantID, runID, at)
 	run, err := scanRun(row)
 	if err != nil {
 		return Run{}, mapStoreError(err)
@@ -282,6 +302,66 @@ RETURNING id::text,tenant_id::text,run_key,display_name,model_reference,prompt_v
 		return Run{}, mapStoreError(err)
 	}
 	return run, nil
+}
+
+func insertEvaluationSliceMetrics(ctx context.Context, tx *sql.Tx, tenantID, runID string, items []SliceMetric, at time.Time) error {
+	size := len(items)
+	if size == 0 {
+		return nil
+	}
+	dimensions, values, qwkReasons := make([]string, size), make([]string, size), make([]string, size)
+	counts := make([]int, size)
+	mae, exact, withinOne := make([]float64, size), make([]float64, size), make([]float64, size)
+	severe, falseZero, falseFull := make([]float64, size), make([]float64, size), make([]float64, size)
+	qwk := make([]*float64, size)
+	for i, item := range items {
+		metrics := item.Metrics
+		dimensions[i], values[i], counts[i] = item.Dimension, item.Value, metrics.SampleCount
+		mae[i], exact[i], withinOne[i] = metrics.MAE, metrics.ExactRate, metrics.WithinOneRate
+		severe[i], falseZero[i], falseFull[i] = metrics.SevereErrorRate, metrics.FalseZeroRate, metrics.FalseFullRate
+		qwk[i], qwkReasons[i] = metrics.QWK, metrics.QWKUnavailableReason
+	}
+	// 每列沿用同一输入行序，QWK 缺失仍写 SQL NULL。批次共用父运行的租户、运行 ID 和本次计算时间。
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO grading_evaluation_slice_metric(
+ tenant_id,run_id,dimension,slice_value,sample_count,mae,exact_rate,within_one_rate,severe_error_rate,false_zero_rate,false_full_rate,qwk,qwk_unavailable_reason,computed_at
+)
+SELECT $1::uuid,$2::uuid,d.dimension,d.slice_value,d.sample_count,d.mae,d.exact_rate,d.within_one_rate,
+       d.severe_error_rate,d.false_zero_rate,d.false_full_rate,d.qwk,d.qwk_unavailable_reason,$3
+FROM unnest($4::text[],$5::text[],$6::int[],$7::float8[],$8::float8[],$9::float8[],$10::float8[],
+            $11::float8[],$12::float8[],$13::float8[],$14::text[]) AS d(
+ dimension,slice_value,sample_count,mae,exact_rate,within_one_rate,severe_error_rate,false_zero_rate,false_full_rate,qwk,qwk_unavailable_reason
+)`, tenantID, runID, at, dimensions, values, counts, mae, exact, withinOne, severe, falseZero, falseFull, qwk, qwkReasons)
+	return err
+}
+
+func insertEvaluationDifficulty(ctx context.Context, tx *sql.Tx, tenantID, runID string, items []ResponseDifficulty, at time.Time) error {
+	size := len(items)
+	if size == 0 {
+		return nil
+	}
+	keys, fingerprints, bands := make([]string, size), make([]string, size), make([]string, size)
+	scores, normalizedErrors := make([]float64, size), make([]float64, size)
+	severe := make([]bool, size)
+	ocrQualities, lengths := make([]string, size), make([]string, size)
+	complexities, notes := make([]string, size), make([]string, size)
+	for i, item := range items {
+		keys[i], fingerprints[i], bands[i] = item.ResponseKey, item.ResponseFingerprint, item.DifficultyBand
+		scores[i], normalizedErrors[i], severe[i] = item.DifficultyScore, item.NormalizedError, item.SevereError
+		ocrQualities[i], lengths[i], complexities[i], notes[i] = item.OCRQuality, item.AnswerLength, item.RubricComplexity, item.EvidenceNote
+	}
+	// 原有约束仍逐条校验。任一结果被拒绝时，前面的分段写入也会随事务回滚。
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO grading_evaluation_response_difficulty(
+ tenant_id,run_id,response_key,response_fingerprint,difficulty_score,difficulty_band,normalized_error,severe_error,ocr_quality,answer_length,rubric_complexity,evidence_note,computed_at
+)
+SELECT $1::uuid,$2::uuid,d.response_key,d.response_fingerprint,d.difficulty_score,d.difficulty_band,d.normalized_error,
+       d.severe_error,d.ocr_quality,d.answer_length,d.rubric_complexity,d.evidence_note,$3
+FROM unnest($4::text[],$5::text[],$6::float8[],$7::text[],$8::float8[],$9::bool[],
+            $10::text[],$11::text[],$12::text[],$13::text[]) AS d(
+ response_key,response_fingerprint,difficulty_score,difficulty_band,normalized_error,severe_error,ocr_quality,answer_length,rubric_complexity,evidence_note
+)`, tenantID, runID, at, keys, fingerprints, scores, bands, normalizedErrors, severe, ocrQualities, lengths, complexities, notes)
+	return err
 }
 
 func (s *PostgresStore) ListSliceMetrics(ctx context.Context, tenantID, runID string) ([]SliceMetric, error) {

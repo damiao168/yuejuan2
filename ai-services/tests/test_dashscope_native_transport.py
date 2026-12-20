@@ -227,7 +227,7 @@ class DashScopeNativeTransportTests(unittest.TestCase):
             DashScopeNativeTransportSeam(transport)
         self.assertEqual(
             default_provider_adapter_registry().enabled_types(),
-            ("dashscope_native", "local_llama_cpp"),
+            ("dashscope_native", "openai_compatible"),
         )
 
 

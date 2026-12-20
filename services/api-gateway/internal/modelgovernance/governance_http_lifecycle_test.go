@@ -48,7 +48,7 @@ func governanceLifecycleError(t *testing.T, response *httptest.ResponseRecorder,
 func TestModelApprovalHTTPPreservesFrozenEvidenceAndRejectsStaleRevocation(t *testing.T) {
 	store, run, candidate, input := routingApprovalFixture()
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, nil, testBaseline())
+	handler := NewHandler(store, audits, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/model-approvals", handler.ListModelApprovals)
 	mux.HandleFunc("POST /api/v1/model-approvals", handler.CreateModelApproval)
@@ -117,7 +117,7 @@ func TestModelApprovalHTTPPreservesFrozenEvidenceAndRejectsStaleRevocation(t *te
 func TestPlatformChatAccessHTTPRequiresExplicitListAndCurrentRevision(t *testing.T) {
 	store, school, first, second := documentSelectionFixture()
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, nil, testBaseline())
+	handler := NewHandler(store, audits, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/platform/chat-model-access", handler.GetPlatformChatModelAccess)
 	mux.HandleFunc("PUT /api/v1/platform/chat-model-access", handler.SavePlatformChatModelAccess)

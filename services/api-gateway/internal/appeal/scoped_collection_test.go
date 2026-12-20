@@ -24,7 +24,7 @@ func TestAppealCollectionScopeFiltersBeforePaginationAndEveryStatistic(t *testin
 		}
 		store.appeals[seed.id] = Appeal{ID: seed.id, TenantID: "tenant", ExamID: seed.id + "-exam",
 			StudentID: seed.id + "-student", SubmissionID: seed.id + "-submission", Status: "score_adjusted",
-			CreatedAt: created, ReviewedAt: &reviewed}
+			AssignedTo: "admin", CreatedAt: created, ReviewedAt: &reviewed}
 		store.submissions[key(seed.id+"-exam", seed.id+"-student")] = SubmissionGradeSeed{SchoolID: seed.school}
 		store.adjustments[seed.id] = []ScoreAdjustment{{ID: seed.id + "-adjustment"}}
 	}
@@ -45,6 +45,22 @@ func TestAppealCollectionScopeFiltersBeforePaginationAndEveryStatistic(t *testin
 	foreign, err := store.Statistics(context.Background(), "tenant", StatisticsFilter{AccessScope: &scope, ExamID: "foreign-exam"})
 	if err != nil || foreign.Total != 0 || foreign.ScoreAdjustedCount != 0 || foreign.AverageHandleHours != 0 {
 		t.Fatalf("foreign exam statistics=%+v err=%v", foreign, err)
+	}
+	mixed, err := auth.ResolveDeclaredAccessScope(auth.User{ID: "admin", TenantID: "tenant", Roles: []string{"school_admin", "arbitrator"},
+		DataScope: map[string]any{
+			"school_admin": map[string]any{"scope": "school", "school_id": "school-a"},
+			"arbitrator":   map[string]any{"scope": "exam_task"},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedItems, err := store.ListAppeals(t.Context(), "tenant", ListFilter{AccessScope: &mixed, Limit: 1})
+	if err != nil || len(mixedItems) != 1 || mixedItems[0].ID != "own" {
+		t.Fatalf("foreign historical assignment widened school scope: %v %v", mixedItems, err)
+	}
+	mixedStats, err := store.Statistics(t.Context(), "tenant", StatisticsFilter{AccessScope: &mixed})
+	if err != nil || mixedStats.Total != 1 || mixedStats.ScoreAdjustedCount != 1 || mixedStats.AverageHandleHours != 2 {
+		t.Fatalf("foreign historical assignment changed school totals: %+v %v", mixedStats, err)
 	}
 	tenantScope := auth.AccessScope{TenantID: "tenant", TenantWide: true}
 	all, err := store.ListAppeals(context.Background(), "tenant", ListFilter{AccessScope: &tenantScope})

@@ -26,11 +26,17 @@ func (s *ConversationService) verifyToolSupport(ctx context.Context, p preparedC
 		return modelgovernance.ManagedAPIProbeUsage{}, false, modelgovernance.ErrAgentTurnBudgetExceeded
 	}
 	marker := uuid.NewString()
-	parameters, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": []string{"marker"}, "properties": map[string]any{"marker": map[string]any{"type": "string", "enum": []string{marker}}}})
+	parameters, err := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": []string{"marker"}, "properties": map[string]any{"marker": map[string]any{"type": "string", "enum": []string{marker}}}})
+	if err != nil {
+		return modelgovernance.ManagedAPIProbeUsage{}, false, err
+	}
 	response, err := s.completeConversationModel(ctx, p, modelgovernance.AgentRequest{
 		Messages: []modelgovernance.AgentMessage{{Role: "system", Content: "这是无业务数据的工具能力检测。必须调用 check_tool_support 一次，把给定 marker 原样放入参数；不要回答文本。"}, {Role: "user", Content: "marker=" + marker}},
 		Tools:    []modelgovernance.AgentTool{{Name: "check_tool_support", Description: "验证模型原生函数调用格式；不会执行业务。", Parameters: parameters}}, ToolChoice: "auto", TokenBudget: tokenBudget, MaxOutputTokens: conversationProbeOutputTokens,
 	}, "tool_capability", step, conversationPlanningTimeout)
+	if isConversationDispatchRejection(err) {
+		return response.Usage, false, err
+	}
 	if err == nil {
 		var args struct {
 			Marker string `json:"marker"`

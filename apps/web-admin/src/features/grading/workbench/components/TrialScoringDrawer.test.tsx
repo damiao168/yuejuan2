@@ -11,8 +11,8 @@ import { TrialScoringDrawer } from "./TrialScoringDrawer";
 const mocks = vi.hoisted(() => ({ hook: vi.fn(), create: vi.fn(), decide: vi.fn(), resume: vi.fn(), refresh: vi.fn(), selectTrial: vi.fn(), setQuestionId: vi.fn() }));
 vi.mock("../hooks/useScoringTrials", () => ({ useScoringTrials: mocks.hook }));
 vi.mock("../../../../api/review", () => ({ downloadScoringResultImage: vi.fn() }));
-vi.mock("../../../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock("./FrozenQuestionReference", () => ({ referenceText: (value: unknown) => value === undefined ? "" : JSON.stringify(value) }));
+vi.mock("../../../../components/common/DeferredMathMarkdown", () => ({ DeferredMathMarkdown: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock("../../../shared/referenceText", () => ({ referenceText: (value: unknown) => value === undefined ? "" : JSON.stringify(value) }));
 vi.mock("antd", () => ({
   Alert: ({ message, description }: { message: ReactNode; description?: ReactNode }) => <div>{message}{description}</div>,
   Drawer: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -24,7 +24,7 @@ vi.mock("antd", () => ({
 const samples: ScoringTrialSample[] = Array.from({ length: 5 }, (_, index) => ({
   segment_id: `segment-${index + 1}`, human_score: 2, max_score: 5,
   roles: index === 0 ? ["representative", "boundary", "incomplete_evidence"] : ["representative"],
-  result: { status: "succeeded", suggested_score: 3, evidence: ["本批步骤证据"], risk_flags: [], latency_ms: 120, total_tokens: 30 }
+  result: { status: "succeeded", suggested_score: 3, evidence: [{ type: "step", rule: "本批步骤证据" }], risk_flags: [], latency_ms: 120, total_tokens: 30 }
 }));
 
 function trial(overrides: Partial<ScoringTrial> = {}): ScoringTrial {
@@ -77,11 +77,12 @@ describe("试改样本界面约束（mock hook/UI）", () => {
 
   it("十份样本后禁用其他选择，取消一份后可继续选择", () => {
     show();
-    for (let index = 1; index <= 10; index++) choose(index);
-    expect((screen.getByRole("checkbox", { name: "选择样本 1 · 匿名-11" }) as HTMLInputElement).disabled).toBe(true);
-    choose(1);
-    expect((screen.getByRole("checkbox", { name: "选择样本 1 · 匿名-11" }) as HTMLInputElement).disabled).toBe(false);
-    choose(11);
+    const sampleCheckbox = (index: number) => screen.getByLabelText<HTMLInputElement>(`选择样本 1 · 匿名-${index}`);
+    for (let index = 1; index <= 10; index++) fireEvent.click(sampleCheckbox(index));
+    expect(sampleCheckbox(11).disabled).toBe(true);
+    fireEvent.click(sampleCheckbox(1));
+    expect(sampleCheckbox(11).disabled).toBe(false);
+    fireEvent.click(sampleCheckbox(11));
     expect(screen.getByText(/已选 10 \/ 11 份/)).toBeTruthy();
   });
 
@@ -167,6 +168,6 @@ describe("试改复核与决策界面（mock hook/UI）", () => {
     expect(within(articles[0]).getByText(/人工基准 2 \/ 5 · AI 建议 3 · 分差 \+1/)).toBeTruthy();
     expect(within(articles[4]).getByText(/人工基准 2 \/ 5 · AI 建议 未知 · 分差 未知/)).toBeTruthy();
     expect(within(articles[4]).getByText("尚无本次建议证据，请人工核对。")).toBeTruthy();
-    expect(screen.getAllByText("[\"本批步骤证据\"]")).toHaveLength(4);
+    expect(screen.getAllByText('[{"type":"step","rule":"本批步骤证据"}]')).toHaveLength(4);
   });
 });

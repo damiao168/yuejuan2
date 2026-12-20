@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { App as AntApp } from "antd";
 import { getUserErrorMessage } from "../../../api/client";
 import { deleteManagedModelAPIConfig, probeManagedModelAPIConfig, updateManagedModelAPIConfig, type ManagedAPIProbeMode, type ManagedAPIProbeResult, type ManagedModelAPIConfig } from "../../../api/modelApiConfig";
-import { onboardingQueryKey } from "../../onboarding/queries";
+import { onboardingQueryKey } from "../../shared/onboardingQueryKey";
 import { capabilityDialogPresentation, formatDateTime, isTransientProbeError, modelUsageMessage, probeFormatLabel } from "../lib/modelConfig";
 import { isTransientModelAPIError, modelProbeFailure } from "../lib/modelConfigNotices";
 import { modelOperationKey, type ModelOperationQueue } from "../lib/modelOperationQueue";

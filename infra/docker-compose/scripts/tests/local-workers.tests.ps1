@@ -1,61 +1,86 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('edugrade-worker-provision-tests-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path (Join-Path $testRoot 'scripts') | Out-Null
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1'
-Copy-Item -LiteralPath $source -Destination (Join-Path $testRoot 'scripts/init.ps1')
-foreach ($dependency in @('prepare-internal-tls.ps1','preflight.ps1','smoke-test.ps1')) { 'param(); $global:LASTEXITCODE=0' | Set-Content -LiteralPath (Join-Path $testRoot "scripts/$dependency") }
-'services: {}' | Set-Content -LiteralPath (Join-Path $testRoot 'docker-compose.yml')
-$fixturePassword = 'fixture-local-worker-password-000000000000'
-$fixtureLines = @('EDUGRADE_ENV=local','EDUGRADE_API_PORT=19999')
-foreach ($prefix in @('EDUGRADE_OCR_WORKER','EDUGRADE_IMAGE_QUALITY','EDUGRADE_PAGE_PROCESSING')) {
-    $fixtureLines += "${prefix}_TENANT_CODE=platform", "${prefix}_USERNAME=$($prefix.ToLowerInvariant())", "${prefix}_PASSWORD=$fixturePassword"
+$composeRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$scripts = Join-Path $testRoot 'scripts'
+$compose = Join-Path (Join-Path $testRoot 'infra') 'docker-compose'
+$scriptRoot = Join-Path $compose 'scripts'
+$python = Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$testCases = @(
+    'PortableInitTest.test_local_account_provision_and_role_check_before_optional_start'
+    'PortableInitTest.test_unhealthy_sibling_aborts_readiness'
+    'PortableInitTest.test_disable_processing_still_stops_all_writers'
+    'PortableInitTest.test_disabled_grading_still_retires_legacy_worker'
+)
+& $python.Source -B (Join-Path $composeRoot 'scripts/test_portable_init.py') -v @testCases
+if ($LASTEXITCODE -ne 0) { throw 'Portable Worker initialization tests failed.' }
+
+$global:LocalWorkerProvisionFixture = @{
+    Calls = [Collections.Generic.List[string]]::new(); UnsupportedImage = $false
+    RunningSubjective = $true; LegacyID = ('a' * 64)
 }
-$fixtureLines | Set-Content -LiteralPath (Join-Path $testRoot '.env')
-$global:LocalWorkerProvisionFixture = @{ Calls = [System.Collections.Generic.List[string]]::new(); LoginCount=0; ProvisionFailure=$false; Selection=''; Password=$fixturePassword }
 function global:docker {
     $arguments = @($args)
     $global:LocalWorkerProvisionFixture.Calls.Add(($arguments -join ' '))
-    if (($arguments -join ' ').Contains($global:LocalWorkerProvisionFixture.Password)) { throw 'Password leaked into Docker arguments.' }
     $global:LASTEXITCODE = 0
-    if ($arguments -contains 'provision-local-workers') {
-        $global:LocalWorkerProvisionFixture.Selection = $env:EDUGRADE_PROVISION_WORKERS
-        if ($global:LocalWorkerProvisionFixture.ProvisionFailure) { $global:LASTEXITCODE = 1 }
-    } elseif ($arguments -contains 'inspect') { 'running|healthy' }
-    elseif ($arguments -contains '-q') { 'fixture-container' }
-}
-function global:Invoke-RestMethod {
-    param($Method,$Uri,$ContentType,$Body,$TimeoutSec,$Headers)
-    if ($Uri -like '*/auth/token') {
-        $global:LocalWorkerProvisionFixture.LoginCount++
-        $request = $Body | ConvertFrom-Json
-        if ($request.client_type -ne 'service' -or $request.password -ne $global:LocalWorkerProvisionFixture.Password) { throw 'Wrong service login payload.' }
-        return @{ access_token='fixture-token'; user=@{ roles=@('page_processing_worker') } }
+    if ($arguments -contains '--check-subjective-worker-cutover') {
+        if ($global:LocalWorkerProvisionFixture.UnsupportedImage) { $global:LASTEXITCODE = 2 }
+    } elseif ($arguments[0] -eq 'ps' -and $arguments -contains '--quiet') {
+        if ($arguments.Count -ne 7 -or $arguments[3] -cne '--filter' -or $arguments[4] -cne 'label=com.docker.compose.project=worker-fixture' -or
+            $arguments[5] -cne '--filter' -or $arguments[6] -cne 'label=com.docker.compose.service=subjective-grading-worker') {
+            throw 'Obsolete container lookup must be scoped solely by the exact project and service labels.'
+        }
+        if ($global:LocalWorkerProvisionFixture.RunningSubjective) { $global:LocalWorkerProvisionFixture.LegacyID }
+    } elseif ($arguments[0] -eq 'stop') {
+        if ($arguments.Count -ne 2 -or $arguments[1] -cne $global:LocalWorkerProvisionFixture.LegacyID) { throw 'Stopped an unexpected retired Worker.' }
+    } elseif ($arguments -contains '--format' -and $arguments -contains 'config') {
+        @{
+            name = 'worker-fixture'
+            services = @{
+                'edugrade-worker' = @{
+                    image = 'fixture-api:local'
+                    environment = @{ EDUGRADE_AI_GRADING_ENABLED = 'true' }
+                }
+            }
+        } | ConvertTo-Json -Depth 6 -Compress
     }
-    return @{}
 }
 function Assert([bool]$Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
-$priorSelection = [Environment]::GetEnvironmentVariable('EDUGRADE_PROVISION_WORKERS','Process')
+
 try {
-    $env:EDUGRADE_PROVISION_WORKERS = 'prior-value'
-    & (Join-Path $testRoot 'scripts/init.ps1') -SkipBuild -SkipSmoke -EnableOcr -EnableQuality -EnableProcessing | Out-Null
-    Assert ($global:LocalWorkerProvisionFixture.Selection -eq 'ocr,quality,processing') 'Selected capabilities were not passed as a single explicit batch.'
-    Assert ($global:LocalWorkerProvisionFixture.LoginCount -eq 3) 'Each account must pass a service login check.'
-    Assert ($env:EDUGRADE_PROVISION_WORKERS -eq 'prior-value') 'Process environment was not restored.'
-    Assert (@($global:LocalWorkerProvisionFixture.Calls | Where-Object { $_ -match 'up -d (ocr-worker|image-quality-worker|page-processing-worker)$' }).Count -eq 3) 'Only requested workers must start after verification.'
-    $global:LocalWorkerProvisionFixture.Calls.Clear(); $global:LocalWorkerProvisionFixture.ProvisionFailure = $true
-    $failed = $false
-    try { & (Join-Path $testRoot 'scripts/init.ps1') -SkipBuild -SkipSmoke -EnableOcr | Out-Null } catch { $failed = $true }
-    Assert $failed 'Failed provisioning must stop startup.'
-    Assert (@($global:LocalWorkerProvisionFixture.Calls | Where-Object { $_ -match 'up -d ocr-worker$' }).Count -eq 0) 'Worker started after provisioning failed.'
-    Assert ($env:EDUGRADE_PROVISION_WORKERS -eq 'prior-value') 'Failed provisioning leaked process overrides.'
-    Write-Host 'Local Worker isolated tests passed: selection, credential inheritance, login, startup ordering, failure and environment recovery.'
+    # 高级入口直接启动现有项目，因此单独验证它也会先核对镜像并停止旧消费者。
+    New-Item -ItemType Directory -Path $scripts, $scriptRoot -Force | Out-Null
+    $launcherPath = Join-Path $scripts 'start-local.ps1'
+    $cutoverPath = Join-Path $scriptRoot 'subjective-worker-cutover.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../../../scripts/start-local.ps1') -Destination $launcherPath
+    Copy-Item -LiteralPath (Join-Path $composeRoot 'scripts/subjective-worker-cutover.ps1') -Destination $cutoverPath
+    'EDUGRADE_ENV=local' | Set-Content -LiteralPath (Join-Path $compose '.env')
+    'services: {}' | Set-Content -LiteralPath (Join-Path $compose 'docker-compose.yml')
+    & $launcherPath -AllProfiles -Build -BuildWorkers | Out-Null
+    $calls = $global:LocalWorkerProvisionFixture.Calls.ToArray()
+    Assert ($calls[-4] -match '--check-subjective-worker-cutover$' -and $calls[-2] -ceq "stop $($global:LocalWorkerProvisionFixture.LegacyID)") 'The advanced launcher must verify the image and stop the old consumer before native startup.'
+    Assert (-not ($calls -match ' (?:up|build) .*subjective-grading-worker')) 'The advanced launcher must omit Python builds and starts in native mode.'
+    Assert ($calls[-1] -match '--profile \* up -d$') 'The advanced launcher must keep all configured services.'
+    $global:LocalWorkerProvisionFixture.UnsupportedImage = $true
+    $global:LocalWorkerProvisionFixture.Calls.Clear()
+    $failure = ''
+    try { & $launcherPath -AllProfiles | Out-Null } catch { $failure = $_.Exception.Message }
+    Assert ($failure -match 'must include the standalone subjective grader') 'The advanced launcher must reject cached images without registered queue support.'
+    Assert (-not ($global:LocalWorkerProvisionFixture.Calls -match '(^| )stop | up ')) 'An unsupported cached image must leave the old consumer running.'
+    $global:LocalWorkerProvisionFixture.UnsupportedImage = $false
+    $global:LocalWorkerProvisionFixture.RunningSubjective = $false
+    $global:LocalWorkerProvisionFixture.Calls.Clear()
+    & $launcherPath -AllProfiles | Out-Null
+    Assert (-not ($global:LocalWorkerProvisionFixture.Calls -match '(^| )stop ')) 'A project without an old container must not issue a stop.'
+    Write-Host 'Local Worker isolated tests passed: provisioning, replica recovery, and advanced launcher cutover.'
 } finally {
-    [Environment]::SetEnvironmentVariable('EDUGRADE_PROVISION_WORKERS',$priorSelection,'Process')
     Remove-Item Function:\docker -ErrorAction SilentlyContinue
-    Remove-Item Function:\Invoke-RestMethod -ErrorAction SilentlyContinue
     Remove-Variable LocalWorkerProvisionFixture -Scope Global -ErrorAction SilentlyContinue
-    $resolvedTestRoot = (Resolve-Path -LiteralPath $testRoot).Path
-    $resolvedTemporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-    if (-not $resolvedTestRoot.StartsWith($resolvedTemporaryRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside temporary directory.' }
-    Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force
+    if (Test-Path -LiteralPath $testRoot -PathType Container) {
+        $resolvedTestRoot = (Resolve-Path -LiteralPath $testRoot).Path
+        $resolvedTemporaryRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
+        if (-not [string]::Equals((Split-Path -Parent $resolvedTestRoot), $resolvedTemporaryRoot.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Refusing cleanup outside temporary directory.'
+        }
+        Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force
+    }
 }

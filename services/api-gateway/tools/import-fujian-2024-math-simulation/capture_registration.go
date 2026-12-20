@@ -43,26 +43,6 @@ RETURNING id::text
 	return id, nil
 }
 
-func addAnswerAreaCompatibilityAliases(ctx context.Context, db *sql.DB, tenantID, examID string) error {
-	result, err := db.ExecContext(ctx, `
-UPDATE question
-SET answer_area = answer_area || jsonb_build_object('w', answer_area->'width', 'h', answer_area->'height'),
-    updated_at = now()
-WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND deleted_at IS NULL
-`, tenantID, examID)
-	if err != nil {
-		return fmt.Errorf("add answer-area compatibility aliases: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows != 19 {
-		return fmt.Errorf("answer-area compatibility updated %d questions, want 19", rows)
-	}
-	return nil
-}
-
 func createRegistration(
 	ctx context.Context,
 	db *sql.DB,

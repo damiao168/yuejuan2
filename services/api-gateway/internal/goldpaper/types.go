@@ -168,6 +168,23 @@ type ActiveApprovedReader interface {
 	ListActiveApproved(context.Context, string, string, string) ([]GoldPaper, error)
 }
 
+// TeacherReferenceCase 是当前通过人工审批的金标摘要，仅包含教师参考所需的字段。
+type TeacherReferenceCase struct {
+	GoldPaperID    string         `json:"gold_paper_id"`
+	SubmissionID   string         `json:"submission_id"`
+	Version        int            `json:"version"`
+	ReferenceScore float64        `json:"reference_score"`
+	MaxScore       float64        `json:"max_score"`
+	Explanation    string         `json:"explanation"`
+	TraitScores    map[string]any `json:"trait_scores"`
+	ErrorTags      []string       `json:"error_tags"`
+}
+
+// TeacherReferenceReader 按租户、考试和题目读取生效的人工审批摘要。调用方负责校验考试权限。
+type TeacherReferenceReader interface {
+	ListTeacherReferenceCases(context.Context, string, string, string) ([]TeacherReferenceCase, error)
+}
+
 func normalizeInput(input CreateVersionInput) CreateVersionInput {
 	input.Explanation = strings.TrimSpace(input.Explanation)
 	if input.TraitScores == nil {

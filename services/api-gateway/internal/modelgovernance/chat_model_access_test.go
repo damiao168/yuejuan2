@@ -114,7 +114,7 @@ func TestSchoolChatListsApprovedMetadataOnly(t *testing.T) {
 	if _, err := store.SaveChatModelAccess(ctx, school, uuid.NewString(), ChatModelAccessInput{ExpectedRevision: "absent", ModelIDs: []string{first, second}}); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(store, auth.NewMemoryStore(), nil, testBaseline())
+	handler := NewHandler(store, auth.NewMemoryStore(), nil)
 	schoolAdmin := auth.User{ID: uuid.NewString(), TenantID: school, Roles: []string{"school_admin"}}
 	response := performHandlerRequest(t, schoolAdmin, http.MethodGet, "/api/v1/ai-chat/model", "", handler.GetManagedChatModel)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), second) || strings.Contains(response.Body.String(), "synthetic-document-key") || strings.Contains(response.Body.String(), "base_url") {
@@ -149,7 +149,7 @@ func TestSchoolChatListsOpenedConfigurationsAndAvailability(t *testing.T) {
 	config.LastTextMessage = "synthetic-private-provider-error https://private.example sk-synthetic-secret"
 	config.BaseURL = "https://private.example"
 	store.managedConfigs[third] = config
-	handler := NewHandler(store, nil, nil, testBaseline())
+	handler := NewHandler(store, nil, nil)
 	user := auth.User{ID: uuid.NewString(), TenantID: school, Roles: []string{"school_admin"}}
 	readModels := func() map[string]ManagedChatModelStatus {
 		t.Helper()
@@ -226,7 +226,7 @@ func TestSchoolChatUnavailableMetadataExplainsQualification(t *testing.T) {
 			config := store.managedConfigs[first]
 			test.change(&config)
 			store.managedConfigs[first] = config
-			handler := NewHandler(store, nil, nil, testBaseline())
+			handler := NewHandler(store, nil, nil)
 			user := auth.User{ID: uuid.NewString(), TenantID: school, Roles: []string{"school_admin"}}
 			response := performHandlerRequest(t, user, http.MethodGet, "/api/v1/ai-chat/model", "", handler.GetManagedChatModel)
 			var payload struct {
@@ -330,7 +330,7 @@ func TestChatAccessImplicitSelectionSkipsUnavailableDefault(t *testing.T) {
 	if _, err = ResolveChatManagedAPI(ctx, store, school, first); !errors.Is(err, ErrManagedConfigUnavailable) {
 		t.Fatalf("explicit unavailable model silently changed: %v", err)
 	}
-	handler := NewHandler(store, nil, nil, testBaseline())
+	handler := NewHandler(store, nil, nil)
 	user := auth.User{ID: uuid.NewString(), TenantID: school, Roles: []string{"school_admin"}}
 	response := performHandlerRequest(t, user, http.MethodGet, "/api/v1/ai-chat/model", "", handler.GetManagedChatModel)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"model":{"id":"`+second+`"`) {

@@ -37,7 +37,7 @@ func TestCrossTenantPolicyInstallsAuthorizedTenantContext(t *testing.T) {
 	const target = "00000000-0000-0000-0000-000000000020"
 	store := &policyTenantStore{Store: NewMemoryStore()}
 	store.Store.EnsureLocalBaseline(t.Context(), target, testBaseline())
-	h := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	h := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "platform", TenantID: auth.PlatformTenantID, Permissions: []string{"model:config:manage"}}
 	response := performHandlerRequest(t, user, http.MethodGet, "/api/v1/model-policy?tenant_id="+target, "", h.GetPolicy)
 	if response.Code != 200 {

@@ -3,10 +3,13 @@ package paper
 import (
 	"context"
 	"database/sql"
+
+	"github.com/google/uuid"
 )
 
 type PostgresStore struct {
-	db *sql.DB
+	db                *sql.DB
+	rubricDraftWorker string
 }
 
 type postgresQueryer interface {
@@ -15,5 +18,5 @@ type postgresQueryer interface {
 }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore {
-	return &PostgresStore{db: db}
+	return &PostgresStore{db: db, rubricDraftWorker: uuid.NewString()}
 }

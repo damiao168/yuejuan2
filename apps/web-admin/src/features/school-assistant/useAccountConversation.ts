@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type SubmitEvent, type KeyboardEvent } from "react";
-import { App } from "antd";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentRef, type SubmitEvent, type KeyboardEvent } from "react";
+import { App, type Input } from "antd";
 import { ApiClientError, getUserErrorMessage } from "../../api/client";
 import { streamSchoolConversation, type SchoolChatAttachment, type SchoolChatMessage, type SchoolConversationContext } from "../../api/schoolAiChat";
-import { requestMessages } from "../../pages/schoolAiChatMessages";
+import { requestMessages } from "./schoolAiChatMessages";
 import { pastedConversationImages, readConversationAttachments } from "./readConversationAttachments";
 import { readConversationThreads, type ConversationThread } from "./conversationStorage";
 import { emptyConversationEvidence, mergeConversationEvidence, acceptConversationEvent, conversationAccountKey, contextFromEvidence, type ConversationEvidence, type ConversationStreamIdentity } from "./conversationState";
@@ -72,7 +72,7 @@ export function useAccountConversation({ user, initialContext, compact = false, 
   const live = useRef(true);
   const businessThreads = useRef(new Set<string>());
   const [historyOpen, setHistoryOpen] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeThread = threads.find((thread) => thread.id === activeId);
   const activePending = activeId ? pending[activeId] : undefined;

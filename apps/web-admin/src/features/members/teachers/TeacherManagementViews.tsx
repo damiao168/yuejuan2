@@ -2,7 +2,7 @@ import { Alert, Button, Form, Input, Select } from "antd";
 import { Plus, RefreshCw } from "lucide-react";
 import type { School } from "../../../api/org";
 import type { ManagedUser } from "../../../api/users";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { teachingSubjectOptions } from "../../../constants/teachingSubjects";
 import { newPasswordValidator } from "../../../auth/loginSecurity";
 

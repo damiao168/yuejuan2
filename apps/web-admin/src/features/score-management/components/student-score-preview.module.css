@@ -1,0 +1,19 @@
+.studentSelector {
+  display: grid;
+  gap: 8px;
+  margin: 20px 0;
+}
+
+.studentSelector small {
+  color: var(--text-secondary, #64748b);
+}
+
+.content {
+  overflow-wrap: anywhere;
+}
+
+.question {
+  border-top: 1px solid var(--border-color, #e2e8f0);
+  margin-top: 20px;
+  padding-top: 12px;
+}

@@ -4,7 +4,7 @@ import { GitCompareArrows, RefreshCw } from "lucide-react";
 import { ApiClientError, getUserErrorMessage } from "../../../api/client";
 import { getCurrentPublishedScoreRelease, listRegradeJobs, listScoreReleases, type RegradeJob, type ScoreRelease } from "../../../api/scoreReleases";
 import { listExamGrades, type SubmissionGrade } from "../../../api/scores";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import type { StatusTone } from "../../../types";
 import { useRegradeWorkflow } from "../hooks/useRegradeWorkflow";
 import { useScoreAction } from "../hooks/useScoreAction";

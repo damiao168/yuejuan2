@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 func TestExamCollectionAccessKeepsAssignmentOutOfManagementScope(t *testing.T) {
 	const tenant = "tenant"
+	const assignedClass = "11111111-1111-4111-8111-1111111111ab"
+	const assignedExam = "22222222-2222-4222-8222-2222222222bc"
 	scope := AccessScope{
 		TenantID: tenant, ActorID: "reviewer",
-		ClassIDs: []string{"assigned-class"}, ExamIDs: []string{"assigned-exam"},
+		ClassIDs: []string{"assigned-class", assignedClass, strings.ToUpper(assignedClass)},
+		ExamIDs:  []string{"assigned-exam", assignedExam, "{" + assignedExam + "}"},
 	}
 	boundaries := map[string]ResourceBoundary{
 		"assigned-submission": {TenantID: tenant, SchoolID: "assigned-school", ExamID: "assigned-exam"},
@@ -49,7 +53,7 @@ func TestExamCollectionAccessKeepsAssignmentOutOfManagementScope(t *testing.T) {
 		})
 	}
 	readArgs, err := read.SQLArgs(tenant)
-	if want := []any{false, []string{}, []string{"assigned-class"}, []string{"assigned-exam"}}; err != nil || !reflect.DeepEqual(readArgs, want) {
+	if want := []any{false, []string{}, []string{assignedClass}, []string{assignedExam}}; err != nil || !reflect.DeepEqual(readArgs, want) {
 		t.Fatalf("SQL read scope values = %v, err=%v; want %v", readArgs, err, want)
 	}
 	managementArgs, err := manage.SQLArgs(tenant)

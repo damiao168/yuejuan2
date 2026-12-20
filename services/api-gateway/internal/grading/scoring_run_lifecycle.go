@@ -49,6 +49,7 @@ WHERE item.tenant_id=$1::uuid AND item.scoring_run_id=$2::uuid AND wt.status IN 
 	if err != nil {
 		return ScoringRun{}, nil, err
 	}
+	defer rows.Close()
 	taskIDs := []string{}
 	for rows.Next() {
 		var taskID string
@@ -284,7 +285,7 @@ func (s *PostgresStore) RestoreOMRRetry(ctx context.Context, tenantID, omrRunID 
 }
 
 func (s *PostgresStore) RefreshScoringRun(ctx context.Context, tenantID, runID string) (ScoringRun, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.scoringRunDB().BeginTx(ctx, nil)
 	if err != nil {
 		return ScoringRun{}, err
 	}
@@ -349,10 +350,16 @@ SELECT
 	} else if queued == 0 && review == 0 && autoConfirmed+humanConfirmed >= run.TotalCount {
 		status = "completed"
 	}
+	// 恢复扫描可以重复到达。汇总无变化时保留原更新时间，同一次完成也保留原完成时间。
+	if run.Status == status && run.QueuedCount == queued && run.ReviewCount == review && run.FailedCount == failed &&
+		run.AutoConfirmedCount == autoConfirmed && run.HumanConfirmedCount == humanConfirmed &&
+		(run.CompletedAt != nil) == (status == "completed") {
+		return run, nil
+	}
 	return scanScoringRun(tx.QueryRowContext(ctx, `
 UPDATE scoring_run
 SET status=$3,queued_count=$4,review_count=$5,failed_count=$6,auto_confirmed_count=$7,human_confirmed_count=$8,
-  completed_at=CASE WHEN $3='completed' THEN now() ELSE NULL END,updated_at=now()
+  completed_at=CASE WHEN $3='completed' THEN COALESCE(completed_at,now()) ELSE NULL END,updated_at=now()
 WHERE tenant_id=$1::uuid AND id=$2::uuid
 RETURNING `+scoringRunColumns, tenantID, runID, status, queued, review, failed, autoConfirmed, humanConfirmed))
 }

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
@@ -153,13 +155,18 @@ RETURNING id::text, tenant_id::text, exam_id::text, COALESCE(student_id::text, '
 }
 
 func (s *PostgresStore) getSubmission(ctx context.Context, tenantID string, id string) (Submission, error) {
+	// 旧查询只匹配小写带连字符的编号。其他写法用 SQL NULL 保留未找到语义。
+	var lookupID any
+	if db.IsCanonicalUUID(id) {
+		lookupID = id
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, COALESCE(student_id::text, ''),
   COALESCE(candidate_no, ''), source_type, status, expected_page_count, actual_page_count,
   quality_status, quality_issues, collected_by::text, revision, created_at
 FROM submission
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
-`, tenantID, id)
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
+`, tenantID, lookupID)
 	var out Submission
 	if err := scanSubmission(row, &out); err != nil {
 		return Submission{}, err
@@ -209,7 +216,10 @@ func scanSubmission(row submissionScanner, out *Submission) error {
 		}
 		return err
 	}
-	_ = json.Unmarshal(issues, &out.QualityIssues)
+	// 旧记录可能使用 JSON null。只有无法解码的质量记录才拒绝，避免被误认为没有问题。
+	if err := json.Unmarshal(issues, &out.QualityIssues); err != nil {
+		return fmt.Errorf("decode submission quality issues: %w", err)
+	}
 	return nil
 }
 
@@ -238,7 +248,11 @@ func scanSubmissionSummary(row submissionScanner, out *Submission) error {
 		}
 		return err
 	}
-	_ = json.Unmarshal(issues, &out.QualityIssues)
-	_ = json.Unmarshal(summary, &out.Summary)
+	if err := json.Unmarshal(issues, &out.QualityIssues); err != nil {
+		return fmt.Errorf("decode submission quality issues: %w", err)
+	}
+	if err := json.Unmarshal(summary, &out.Summary); err != nil {
+		return fmt.Errorf("decode submission summary: %w", err)
+	}
 	return nil
 }

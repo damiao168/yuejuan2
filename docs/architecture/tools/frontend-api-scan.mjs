@@ -16,7 +16,7 @@ function walk(dir) {
     return entry.isDirectory() ? walk(file) : [file];
   });
 }
-const frontendFiles = ['apps/web-admin/src', 'apps/student-portal/src', 'apps/desktop-client/src', 'packages/sdk/src', 'packages/ui/src', 'packages/shared-types/src', 'packages/design-tokens/src']
+const frontendFiles = ['apps/web-admin/src', 'apps/student-portal/src', 'apps/desktop-client/src', 'packages/sdk/src', 'packages/ui/src', 'packages/design-tokens/src']
   .flatMap(dir => walk(path.join(root, dir))).filter(file => /\.(?:tsx?|css)$/.test(file));
 const sourceFiles = frontendFiles.filter(file => /\.(?:tsx?|js)$/.test(file) && !/\.(?:test|spec)\./.test(file) && !file.includes(`${path.sep}test${path.sep}`));
 const sourceMap = new Map(sourceFiles.map(file => [relative(file), ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)]));

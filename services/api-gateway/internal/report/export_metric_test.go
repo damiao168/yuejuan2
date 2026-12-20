@@ -3,16 +3,20 @@ package report
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
 
 func TestExportLeavesUnavailableQualityMetricEmptyWithReason(t *testing.T) {
-	result := buildExportCSV("tenant-a", "exam-a", "teacher-a", OverviewReport{}, nil, nil, GradingQualityReport{
+	result, err := buildExportCSV("tenant-a", "exam-a", "teacher-a", OverviewReport{}, nil, nil, GradingQualityReport{
 		AIAdoptionRate: Metric{Available: false, Reason: "no_ai_grades"},
 		OCRFailureRate: Metric{Available: true, Value: 0, Denominator: 4},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	rows, err := csv.NewReader(strings.NewReader(string(result.Content))).ReadAll()
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +37,29 @@ func TestExportLeavesUnavailableQualityMetricEmptyWithReason(t *testing.T) {
 		t.Fatalf("export lost sample counts: %#v", values)
 	}
 }
+
+func TestExportWriterSurfacesOutputFailure(t *testing.T) {
+	writeErr := errors.New("artifact write failed")
+	for _, test := range []struct {
+		name    string
+		classes []ClassReport
+	}{
+		{name: "final flush"},
+		// 超长班级行会在最终 Flush 之前让 CSV 缓冲区写到底层。
+		{name: "write row", classes: []ClassReport{{ClassName: strings.Repeat("A", 16<<10)}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := writeExportCSV(failingExportWriter{writeErr}, "tenant", "exam", "teacher", OverviewReport{}, test.classes, nil, GradingQualityReport{})
+			if !errors.Is(err, writeErr) || result.RowCount != 0 {
+				t.Fatalf("failed export row count=%d err=%v", result.RowCount, err)
+			}
+		})
+	}
+}
+
+type failingExportWriter struct{ err error }
+
+func (w failingExportWriter) Write([]byte) (int, error) { return 0, w.err }
 
 // 通过公开报表和导出方法生成指标，区分人工考试的无样本与已有样本中的真实零值。
 func TestMemoryExportQualityAvailabilityMatchesSourceMetrics(t *testing.T) {

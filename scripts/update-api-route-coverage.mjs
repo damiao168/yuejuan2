@@ -1,17 +1,20 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeIfChanged } from "./lib/openapi-sdk.mjs";
 
-// 按仓库固定的字面量注册写法扫描，遇到动态路由或其他注册方式时需扩展检测。
-const routePattern = /\b(?:mux|[A-Za-z_]\w*Mux)\.Handle\("(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) ([^" ]+)"/g;
+const gatewayModule = fileURLToPath(new URL("../services/api-gateway/", import.meta.url));
 
-function walk(directory) {
-  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const absolute = path.join(directory, entry.name);
-    if (entry.isDirectory()) return walk(absolute);
-    return entry.isFile() && entry.name.endsWith(".go") && !entry.name.endsWith("_test.go") ? [absolute] : [];
+function readRegisteredRoutes(root, gatewayRoot) {
+  // 在网关模块中运行共享扫描器，测试夹具只需提供待解析的源码目录。
+  const result = spawnSync("go", ["run", "./cmd/route-inventory", path.resolve(root), path.resolve(gatewayRoot)], {
+    cwd: gatewayModule,
+    encoding: "utf8",
   });
+  if (result.error) throw new Error(`Could not run Go route inventory: ${result.error.message}`, { cause: result.error });
+  if (result.status !== 0) throw new Error(`Go route inventory failed: ${result.stderr.trim() || result.signal || result.status}`);
+  return JSON.parse(result.stdout);
 }
 
 function validatePolicyFields(policy) {
@@ -53,9 +56,7 @@ function approvedGapRoutes(ledger) {
   return approved;
 }
 
-function routeCoverageEntry(match, source, openapi, approved, usedApprovals) {
-  const method = match[1];
-  const routePath = match[2];
+function routeCoverageEntry({ method, path: routePath, source }, openapi, approved, usedApprovals) {
   const operation = openapi.paths?.[routePath]?.[method.toLowerCase()];
   if (operation) {
     return { method, path: routePath, source, coverage: "openapi", ...(operation.operationId ? { operation_id: operation.operationId } : {}) };
@@ -76,19 +77,9 @@ export function buildRouteCoverage({ root, gatewayRoot, openapiPath, exceptionsP
   const openapi = JSON.parse(fs.readFileSync(openapiPath, "utf8"));
   const ledger = JSON.parse(fs.readFileSync(exceptionsPath, "utf8"));
   const approved = approvedGapRoutes(ledger);
-  const routes = [];
   const usedApprovals = new Set();
-  for (const file of walk(gatewayRoot)) {
-    const source = fs.readFileSync(file, "utf8");
-    const relativeSource = path.relative(root, file).replaceAll("\\", "/");
-    for (const match of source.matchAll(routePattern)) {
-      routes.push(routeCoverageEntry(match, relativeSource, openapi, approved, usedApprovals));
-    }
-  }
+  const routes = readRegisteredRoutes(root, gatewayRoot).map((route) => routeCoverageEntry(route, openapi, approved, usedApprovals));
   routes.sort((left, right) => left.path.localeCompare(right.path) || left.method.localeCompare(right.method));
-  const duplicates = routes.filter((route, index) => index > 0 && route.method === routes[index - 1].method && route.path === routes[index - 1].path);
-  const duplicateNames = duplicates.map((route) => `${route.method} ${route.path}`).join(", ");
-  if (duplicates.length) throw new Error(`duplicate registered routes: ${duplicateNames}`);
   // 路由移除或纳入契约后必须删掉旧例外，避免它将来被相同路径重新利用。
   const stale = [...approved.keys()].filter((key) => !usedApprovals.has(key)).sort((left, right) => left.localeCompare(right));
   if (stale.length) throw new Error(`stale registered-gap approvals (route removed or now contracted): ${stale.join(", ")}`);

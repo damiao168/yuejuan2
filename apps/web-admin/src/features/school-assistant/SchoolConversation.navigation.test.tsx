@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({ model: vi.fn(), capabilities: vi.fn(), stream:
 
 vi.mock("../../api/schoolAiChat", () => ({ getSchoolChatModel: mocks.model, streamSchoolConversation: mocks.stream }));
 vi.mock("../../api/schoolAssistant", () => ({ getSchoolAssistantCapabilities: mocks.capabilities }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <div>{children}</div> }));
 vi.mock("antd", async () => {
   const { forwardRef } = await import("react");
   function Button({ children, icon, htmlType = "button", type: _type, size: _size, shape: _shape, loading: _loading, ...props }: Readonly<ComponentProps<"button"> & { icon?: ReactNode; htmlType?: "button" | "submit"; type?: string; size?: string; shape?: string; loading?: boolean }>) {

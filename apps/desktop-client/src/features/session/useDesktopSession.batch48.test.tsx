@@ -3,16 +3,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OfflineAccess } from "../../lib/durableStore";
-import type { StoredDesktopCredentials } from "../../lib/localRuntime";
+import type { RememberedDesktopAccount } from "../../lib/localRuntime";
 import { useDesktopSession } from "./useDesktopSession";
 
 const auth = vi.hoisted(() => ({ login: vi.fn(), logout: vi.fn(), getCurrentUser: vi.fn() }));
 const durable = vi.hoisted(() => ({
-  bindDurableSession: vi.fn(), clearDurableSession: vi.fn(), readOfflineAccess: vi.fn(),
+  bindDurableSession: vi.fn(), clearDurableSession: vi.fn(),
   authorizeOfflineAccess: vi.fn(), revokeOfflineAccess: vi.fn(), unlockOfflineAccess: vi.fn()
 }));
 const runtime = vi.hoisted(() => ({
-  isTauriRuntime: vi.fn(), loadStoredCredentials: vi.fn(), saveStoredCredentials: vi.fn(), deleteStoredCredentials: vi.fn()
+  isTauriRuntime: vi.fn(), listRememberedDesktopAccounts: vi.fn(), loadStoredCredentials: vi.fn(), saveStoredCredentials: vi.fn(), deleteStoredCredentials: vi.fn()
 }));
 vi.mock("../../api/auth", () => auth);
 vi.mock("../../lib/durableStore", () => durable);
@@ -32,6 +32,12 @@ function offlineGrant(): OfflineAccess {
   };
 }
 
+function rememberedAccount(actorId = "user-1", username = "teacher"): RememberedDesktopAccount {
+  const grant = { ...offlineGrant(), actorId, username };
+  return { id: actorId, serverUrl: grant.server, tenantCode: grant.tenantCode, username,
+    scope: { server: grant.server, tenantId: grant.tenantId, actorId }, savedLogin: true, offlineAccess: grant };
+}
+
 describe("desktop login persistence boundaries", () => {
   let root: Root;
   let host: HTMLDivElement;
@@ -43,10 +49,10 @@ describe("desktop login persistence boundaries", () => {
     window.sessionStorage.clear();
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     runtime.isTauriRuntime.mockReturnValue(true);
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([]);
     runtime.loadStoredCredentials.mockResolvedValue(null);
     runtime.saveStoredCredentials.mockResolvedValue(undefined);
     runtime.deleteStoredCredentials.mockResolvedValue(undefined);
-    durable.readOfflineAccess.mockResolvedValue(null);
     durable.bindDurableSession.mockResolvedValue("scope-1");
     durable.clearDurableSession.mockResolvedValue(undefined);
     durable.authorizeOfflineAccess.mockResolvedValue(offlineGrant());
@@ -95,7 +101,7 @@ describe("desktop login persistence boundaries", () => {
     expect(durable.authorizeOfflineAccess).toHaveBeenCalledWith(expect.objectContaining({ actorId: "user-1", tenantId: "tenant-1" }), "bound-lease");
     expect(runtime.saveStoredCredentials).toHaveBeenCalledWith({
       server_url: "https://school.example", tenant_code: " school ", username: " teacher ", password: "password"
-    });
+    }, { server: "https://school.example", tenantId: "tenant-1", actorId: "user-1" }, "bound-lease", false);
     expect(durable.authorizeOfflineAccess.mock.invocationCallOrder[0]).toBeLessThan(runtime.saveStoredCredentials.mock.invocationCallOrder[0]);
     expect(current.token).toBe("online-token"); expect(current.durableScopeKey).toBe("bound-lease");
     expect(current.password).toBe("");
@@ -131,17 +137,71 @@ describe("desktop login persistence boundaries", () => {
   });
 
   it("discards a startup credential read that completes after manual login", async () => {
-    const stored = deferred<StoredDesktopCredentials | null>();
-    runtime.loadStoredCredentials.mockReturnValueOnce(stored.promise);
-    durable.readOfflineAccess.mockResolvedValueOnce({ ...offlineGrant(), actorId: "old-user", username: "old-user" });
+    const stored = deferred<RememberedDesktopAccount[]>();
+    runtime.listRememberedDesktopAccounts.mockReturnValueOnce(stored.promise);
     await mount();
     await act(async () => current.setUsername("teacher"));
     await act(async () => { expect(await current.handleLogin()).toBe(true); });
-    await act(async () => stored.resolve({ server_url: "https://old.example", tenant_code: "old-school", username: "old-user", password: "old-password" }));
+    await act(async () => stored.resolve([rememberedAccount("old-user", "old-user")]));
     expect(auth.login).toHaveBeenCalledOnce();
     expect(current.serverUrl).toBe("https://school.example"); expect(current.username).toBe("teacher");
     expect(current.user?.id).toBe("user-1"); expect(current.offlineAccess).toBeNull();
     expect(current.rememberLogin).toBe(false);
+  });
+
+  it("keeps saved passwords out of the startup index and loads only the selected account", async () => {
+    const selected = rememberedAccount();
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([rememberedAccount("other", "different"), selected]);
+    runtime.loadStoredCredentials.mockResolvedValue({ server_url: selected.serverUrl, tenant_code: "school", username: "teacher", password: "password" });
+    await mount();
+    expect(current.selectedAccount).toBeUndefined();
+    expect(runtime.loadStoredCredentials).not.toHaveBeenCalled();
+    expect(auth.login).not.toHaveBeenCalled();
+
+    await act(async () => current.selectRememberedAccount(selected.id));
+    await act(async () => { expect(await current.handleSavedLogin()).toBe(true); });
+    expect(runtime.loadStoredCredentials).toHaveBeenCalledExactlyOnceWith(selected.id);
+    expect(durable.bindDurableSession).toHaveBeenCalledExactlyOnceWith(selected.serverUrl, "tenant-1", "user-1");
+    expect(current.user?.id).toBe("user-1");
+  });
+
+  it("rejects a saved login returned for a reassigned account before opening its local data", async () => {
+    const old = rememberedAccount("reassigned-user");
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([old]);
+    runtime.loadStoredCredentials.mockResolvedValue({ server_url: old.serverUrl, tenant_code: "school", username: "teacher", password: "password" });
+    await mount();
+    expect(current.authError).toContain("账号不一致");
+    expect(auth.logout).toHaveBeenCalledOnce();
+    expect(durable.bindDurableSession).not.toHaveBeenCalled();
+    expect(durable.authorizeOfflineAccess).not.toHaveBeenCalled();
+    expect(current.token).toBeNull();
+  });
+
+  it("forgets only the selected account and leaves the second account available", async () => {
+    const selected = rememberedAccount();
+    const other = rememberedAccount("other", "different");
+    runtime.listRememberedDesktopAccounts.mockResolvedValueOnce([selected, other]).mockResolvedValueOnce([other]);
+    await mount();
+    await act(async () => current.selectRememberedAccount(selected.id));
+    await act(async () => current.handleForgetStoredLogin());
+    expect(runtime.deleteStoredCredentials).toHaveBeenCalledExactlyOnceWith({ id: selected.id });
+    expect(durable.revokeOfflineAccess).toHaveBeenCalledExactlyOnceWith(selected.scope, undefined);
+    expect(current.rememberedAccounts).toEqual([other]);
+    expect(current.offlineAccess).toBeNull();
+  });
+
+  it("migrates a legacy password after authentication without changing another offline grant", async () => {
+    const legacy = { ...rememberedAccount(), id: "legacy", scope: null, offlineAccess: null };
+    const other = { ...rememberedAccount("other"), savedLogin: false };
+    const credentials = { server_url: legacy.serverUrl, tenant_code: "school", username: "teacher", password: "password" };
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([legacy, other]);
+    runtime.loadStoredCredentials.mockResolvedValue(credentials);
+    await mount();
+    await act(async () => current.selectRememberedAccount(legacy.id));
+    await act(async () => { expect(await current.handleSavedLogin()).toBe(true); });
+    expect(runtime.saveStoredCredentials).toHaveBeenCalledExactlyOnceWith(credentials, rememberedAccount().scope, "scope-1", true);
+    expect(durable.revokeOfflineAccess).not.toHaveBeenCalled();
+    expect(durable.authorizeOfflineAccess).not.toHaveBeenCalled();
   });
 
   it("stops a late offline grant result after logout before credential persistence", async () => {
@@ -158,5 +218,20 @@ describe("desktop login persistence boundaries", () => {
     expect(current.token).toBeNull(); expect(current.user).toBeNull(); expect(current.offlineAccess).toBeNull();
     expect(current.durableScopeKey).toBe(""); expect(runtime.saveStoredCredentials).not.toHaveBeenCalled();
     expect(logEvent).not.toHaveBeenCalledWith("info", "login succeeded", expect.any(String));
+  });
+
+  it("does not carry a workbench grant or opt-in into another manually entered account", async () => {
+    await mount();
+    await act(async () => current.setEnableOfflineAccess(true));
+    await act(async () => { expect(await current.handleLogin()).toBe(true); });
+    expect(current.offlineAccess).toEqual(offlineGrant());
+
+    await act(async () => current.setUsername("second-teacher"));
+    expect(current.enableOfflineAccess).toBe(false);
+    auth.login.mockRejectedValueOnce(new Error("synthetic login failure"));
+    await act(async () => { expect(await current.handleLogin()).toBe(false); });
+    expect(current.offlineAccess).toBeNull();
+    expect(current.user).toBeNull();
+    expect(durable.authorizeOfflineAccess).toHaveBeenCalledOnce();
   });
 });

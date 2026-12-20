@@ -1,13 +1,16 @@
 package score
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"edugrade-enterprise/services/api-gateway/internal/pagination"
@@ -194,13 +197,7 @@ func (h *Handler) ExportGrades(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditAction(r, "score.exported", "exam", r.PathValue("examId"), "导出内部核对成绩（非正式版本）")
-	w.Header().Set("Content-Type", result.ContentType)
-	w.Header().Set("Content-Disposition", `attachment; filename="`+result.Filename+`"`)
-	w.Header().Set("X-EduGrade-Watermark", result.Watermark)
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("X-EduGrade-Score-Source", "internal-draft")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(result.Content)
+	writeInternalExportResponse(w, r, result)
 }
 
 func (h *Handler) ExportGradesReport(w http.ResponseWriter, r *http.Request) {
@@ -221,13 +218,21 @@ func (h *Handler) ExportGradesReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditAction(r, "score.report_exported", "exam", r.PathValue("examId"), "导出整场考试内部成绩报表（非正式版本）")
+	writeInternalExportResponse(w, r, result)
+}
+
+func writeInternalExportResponse(w http.ResponseWriter, r *http.Request, result ExportResult) {
 	w.Header().Set("Content-Type", result.ContentType)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+result.Filename+`"`)
 	w.Header().Set("X-EduGrade-Watermark", result.Watermark)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-EduGrade-Score-Source", "internal-draft")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(result.Content)
+	if written, err := io.Copy(w, bytes.NewReader(result.Content)); err != nil {
+		// 附件响应头已发出。记录短写或断开，避免在不完整的文件后追加 JSON。
+		slog.WarnContext(r.Context(), "score_export_response_write_failed", "request_id", logger.RequestID(r.Context()),
+			"exam_id", r.PathValue("examId"), "bytes_written", written, "error", err)
+	}
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {

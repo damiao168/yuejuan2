@@ -24,14 +24,16 @@ export function useRuntimeDiagnostics(
   const [healthResult, setHealthResult] = useState<{ ok: boolean; server: string; elapsedMs: number; message: string } | null>(null);
   const [isCheckingHealth, setIsCheckingHealth] = useState(false);
   const healthRequest = useRef(0);
+  const statusRequest = useRef(0);
   const healthBusy = useRef(false);
   const currentContext = useRef({ serverUrl, durableScopeKey });
   currentContext.current = { serverUrl, durableScopeKey };
   // biome-ignore lint/correctness/useExhaustiveDependencies: 地址或账号是请求失效边界；必须递增代次并清空旧连接结果，即使这里只读取 ref。
   useEffect(() => {
     healthRequest.current += 1; healthBusy.current = false; setIsCheckingHealth(false); setHealthResult(null);
-    // 地址、账号或页面已变化时，迟到的连接结果不能回填到新表单。
-    return () => { healthRequest.current += 1; healthBusy.current = false; };
+    statusRequest.current += 1; setIsCheckingServiceStatus(false); setServiceStatus(null); setDiagnosticError(null);
+    // 地址、账号或页面已变化时，迟到的连接结果和已授权的服务状态都属于旧会话。
+    return () => { healthRequest.current += 1; healthBusy.current = false; statusRequest.current += 1; };
   }, [serverUrl, durableScopeKey]);
 
   const refreshCapabilities = useCallback(async () => {
@@ -88,18 +90,24 @@ export function useRuntimeDiagnostics(
 
   const handleSystemStatusCheck = useCallback(async () => {
     if (!networkAllowed || !navigator.onLine) { setDiagnosticError("当前为离线本机模式，不能读取服务器状态。"); return; }
+    const requestId = ++statusRequest.current;
+    const { serverUrl, durableScopeKey } = currentContext.current;
+    const isCurrent = () => requestId === statusRequest.current
+      && currentContext.current.serverUrl === serverUrl && currentContext.current.durableScopeKey === durableScopeKey;
     setDiagnosticError(null);
     setIsCheckingServiceStatus(true);
     try {
       const result = await client.systemStatus();
+      if (!isCurrent()) return;
       setServiceStatus(result);
       await logEvent("info", "server system status checked", result.status);
     } catch (error) {
+      if (!isCurrent()) return;
       const message = getUserErrorMessage(error, "系统状态检查失败");
       setDiagnosticError(message);
       await logEvent("warning", "server system status check failed", message);
     } finally {
-      setIsCheckingServiceStatus(false);
+      if (isCurrent()) setIsCheckingServiceStatus(false);
     }
   }, [client, logEvent, networkAllowed]);
 

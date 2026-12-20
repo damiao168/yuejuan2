@@ -76,14 +76,10 @@ func TestPostgresSessionLookupKeepsExpiryRevocationAndCredentialFilters(t *testi
 	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	for _, reauthenticate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reauthentication=%t", reauthenticate), func(t *testing.T) {
-			// 重新认证只放宽锁屏条件，过期、撤销和旧安全版本仍由同一查询拒绝。
-			fragments := []string{
-				"s.expires_at > $2", "s.revoked_at IS NULL", "s.security_epoch = u.security_epoch",
-				"t.status = 'active'", "t.deleted_at IS NULL", "u.deleted_at IS NULL", "AND ($3 OR s.locked_at IS NULL)",
-			}
+			// 两条路径必须向同一个受限函数传入哈希、时间和锁屏选项。函数内部的过滤由真实数据库测试覆盖。
 			store, script := sessionBoundaryStore(t, []authBatch49Step{{
-				kind: "query", fragment: "WHERE s.token_hash = $1", args: []any{"invalidated-session", now, reauthenticate}, columns: 16,
-			}}, fragments, 0, nil)
+				kind: "query", fragment: "FROM public.auth_session_identity($1, $2, $3)", args: []any{"invalidated-session", now, reauthenticate}, columns: 17,
+			}}, nil, 0, nil)
 			load := store.FindUserBySession
 			if reauthenticate {
 				load = store.FindUserBySessionForReauthentication

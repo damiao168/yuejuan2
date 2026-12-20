@@ -73,9 +73,10 @@ func (s *PostgresStore) gateTx(ctx context.Context, tx *sql.Tx, tenantID, examID
 		}
 	}
 	if releaseID != "" {
+		// 草稿总分与题分均为 NUMERIC(8,2)，直接核对合计并把无效的 NaN 视为阻断。
 		checks := []struct{ code, message, query string }{
 			{"release_snapshot_incomplete", "release contains an item without question facts", `SELECT COUNT(*) FROM score_release_item item WHERE item.tenant_id = $1 AND item.release_id = $2::uuid AND NOT EXISTS (SELECT 1 FROM score_release_question question WHERE question.tenant_id = item.tenant_id AND question.release_id = item.release_id AND question.submission_id = item.submission_id)`},
-			{"release_snapshot_incomplete", "release snapshot does not reconcile to its question scores", `SELECT COUNT(*) FROM score_release_item item LEFT JOIN LATERAL (SELECT COALESCE(SUM(question.score), 0)::float8 AS total FROM score_release_question question WHERE question.tenant_id = item.tenant_id AND question.release_id = item.release_id AND question.submission_id = item.submission_id) questions ON true WHERE item.tenant_id = $1 AND item.release_id = $2::uuid AND abs(item.total_score::float8 - questions.total) > 0.000001`},
+			{"release_snapshot_incomplete", "release snapshot does not reconcile to its question scores", `SELECT COUNT(*) FROM score_release_item item LEFT JOIN LATERAL (SELECT COALESCE(SUM(question.score), 0) AS total FROM score_release_question question WHERE question.tenant_id = item.tenant_id AND question.release_id = item.release_id AND question.submission_id = item.submission_id) questions ON true WHERE item.tenant_id = $1 AND item.release_id = $2::uuid AND (item.total_score = 'NaN'::numeric OR item.total_score <> questions.total)`},
 		}
 		for _, check := range checks {
 			count, err := scalar(ctx, tx, check.query, tenantID, releaseID)

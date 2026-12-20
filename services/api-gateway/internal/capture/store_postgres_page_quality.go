@@ -5,10 +5,55 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 )
 
 func (s *PostgresStore) ListPages(ctx context.Context, tenantID, batchID string) ([]Page, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+pageColumns+` FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL ORDER BY sequence_no`, tenantID, batchID)
+	return s.queryPages(ctx, `SELECT `+pageColumns+` FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL ORDER BY sequence_no`, tenantID, batchID)
+}
+
+// ListPagesAfter 按授权批次及面板筛选分页。默认使用稳定的创建顺序，按当前页序的面板在改页后需刷新。
+func (s *PostgresStore) ListPagesAfter(ctx context.Context, tenantID, batchID string, filter BatchPageFilter, limit int) ([]Page, error) {
+	if limit < 1 || limit > capturePageMaxLimit+1 {
+		return nil, ErrInvalidInput
+	}
+	query := `SELECT ` + pageColumns + ` FROM capture_page
+WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL`
+	args := []any{tenantID, batchID, limit}
+	switch filter.Scope {
+	case "issues":
+		query += ` AND status IN ('needs_review','quality_rejected','failed')`
+	case "active":
+		query += ` AND status<>'deleted'`
+	case "quality":
+		query += ` AND status<>'deleted' AND submission_page_id IS NOT NULL`
+		if filter.Quality != "" && filter.Quality != "all" {
+			args = append(args, filter.Quality)
+			query += ` AND ` + captureQualityCategory + `=$` + strconv.Itoa(len(args))
+		}
+	}
+	if filter.SubmissionID != "" {
+		args = append(args, filter.SubmissionID)
+		query += ` AND submission_id=$` + strconv.Itoa(len(args)) + `::uuid`
+	}
+	if filter.PageID != "" {
+		args = append(args, filter.PageID)
+		query += ` AND id=$` + strconv.Itoa(len(args)) + `::uuid`
+	}
+	order, cursorValue := "created_at", any(filter.After.CreatedAt)
+	if filter.UseSequence {
+		order, cursorValue = "sequence_no", filter.AfterSequence
+	}
+	if filter.After.ID != "" {
+		next := len(args) + 1
+		query += ` AND (` + order + `, id) > ($` + strconv.Itoa(next) + `, $` + strconv.Itoa(next+1) + `::uuid)`
+		args = append(args, cursorValue, filter.After.ID)
+	}
+	return s.queryPages(ctx, query+` ORDER BY `+order+`, id LIMIT $3`, args...)
+}
+
+func (s *PostgresStore) queryPages(ctx context.Context, query string, args ...any) ([]Page, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

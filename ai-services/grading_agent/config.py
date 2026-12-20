@@ -4,7 +4,9 @@ import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from edugrade_worker_runtime import validate_service_url
+from edugrade_worker_runtime.secrets import secret_from_env
+
+from .grading_receipts import ReceiptConfig
 
 
 def _integer(name, default, minimum, maximum):
@@ -40,19 +42,18 @@ def _boolean(name, default):
 
 @dataclass(frozen=True)
 class Settings:
-    material_callback_base_url: str = ""
     environment: str = "production"
     host: str = "0.0.0.0"
     port: int = 8100
     service_token: str = ""
-    model_base_url: str = "http://127.0.0.1:8087/v1"
+    model_base_url: str = ""
     model_api_key: str = ""
-    model_name: str = "qwen3-4b-q4-k-m"
-    model_version: str = "Qwen/Qwen3-4B-GGUF:Q4_K_M"
-    provider_key: str = "local"
-    deployment_key: str = "local-qwen3-4b-q4-k-m"
-    adapter_type: str = "local_llama_cpp"
-    deployment_region: str = "on_premise"
+    model_name: str = ""
+    model_version: str = ""
+    provider_key: str = "openai_compatible"
+    deployment_key: str = "api-default"
+    adapter_type: str = "openai_compatible"
+    deployment_region: str = "external"
     capability_profile: str = "local-pilot-v1"
     prompt_version: str = "subjective-governed-cn-subject-routing-v6"
     model_timeout_seconds: int = 230
@@ -69,30 +70,33 @@ class Settings:
     max_request_bytes: int = 262144
     idempotency_ttl_seconds: int = 900
     idempotency_max_entries: int = 256
+    receipt_config: ReceiptConfig | None = None
     contract_root: str = "/app/contracts/grading-agent/v1"
     prompt_root: str = "/app/prompts"
     tls_cert_file: str = ""
     tls_key_file: str = ""
     allow_insecure_loopback_http: bool = False
+    workers: int = 1
 
     @classmethod
     def from_env(cls):
+        adapter_type = os.getenv("EDUGRADE_GRADING_ADAPTER_TYPE", "openai_compatible").strip()
         settings = cls(
-            material_callback_base_url=os.getenv("EDUGRADE_GRADING_MATERIAL_CALLBACK_BASE_URL", "").rstrip("/"),
             environment=os.getenv("EDUGRADE_ENV", "production").strip().lower(),
             host=os.getenv("EDUGRADE_GRADING_AGENT_HOST", "0.0.0.0").strip(),
             port=_integer("EDUGRADE_GRADING_AGENT_PORT", 8100, 1, 65535),
-            service_token=os.getenv("EDUGRADE_GRADING_AGENT_TOKEN", ""),
-            model_base_url=os.getenv("EDUGRADE_GRADING_MODEL_BASE_URL", "http://127.0.0.1:8087/v1").rstrip("/"),
-            model_api_key=os.getenv("EDUGRADE_GRADING_MODEL_API_KEY", ""),
-            model_name=os.getenv("EDUGRADE_GRADING_MODEL_NAME", "qwen3-4b-q4-k-m").strip(),
-            model_version=os.getenv("EDUGRADE_GRADING_MODEL_VERSION", "Qwen/Qwen3-4B-GGUF:Q4_K_M").strip(),
-            provider_key=os.getenv("EDUGRADE_GRADING_PROVIDER_KEY", "local").strip(),
+            workers=_integer("EDUGRADE_GRADING_AGENT_WORKERS", 1, 1, 32),
+            service_token=secret_from_env("EDUGRADE_GRADING_AGENT_TOKEN", ""),
+            model_base_url=os.getenv("EDUGRADE_GRADING_MODEL_BASE_URL", "").strip().rstrip("/"),
+            model_api_key=secret_from_env("EDUGRADE_GRADING_MODEL_API_KEY", ""),
+            model_name=os.getenv("EDUGRADE_GRADING_MODEL_NAME", "").strip(),
+            model_version=os.getenv("EDUGRADE_GRADING_MODEL_VERSION", "").strip(),
+            provider_key=os.getenv("EDUGRADE_GRADING_PROVIDER_KEY", adapter_type).strip(),
             deployment_key=os.getenv(
-                "EDUGRADE_GRADING_DEPLOYMENT_KEY", "local-qwen3-4b-q4-k-m"
+                "EDUGRADE_GRADING_DEPLOYMENT_KEY", "api-default"
             ).strip(),
-            adapter_type=os.getenv("EDUGRADE_GRADING_ADAPTER_TYPE", "local_llama_cpp").strip(),
-            deployment_region=os.getenv("EDUGRADE_GRADING_DEPLOYMENT_REGION", "on_premise").strip(),
+            adapter_type=adapter_type,
+            deployment_region=os.getenv("EDUGRADE_GRADING_DEPLOYMENT_REGION", "external").strip(),
             capability_profile=os.getenv(
                 "EDUGRADE_GRADING_CAPABILITY_PROFILE", "local-pilot-v1"
             ).strip(),
@@ -110,6 +114,7 @@ class Settings:
             max_request_bytes=_integer("EDUGRADE_GRADING_MAX_REQUEST_BYTES", 262144, 1024, 2097152),
             idempotency_ttl_seconds=_integer("EDUGRADE_GRADING_IDEMPOTENCY_TTL_SECONDS", 900, 60, 86400),
             idempotency_max_entries=_integer("EDUGRADE_GRADING_IDEMPOTENCY_MAX_ENTRIES", 256, 1, 10000),
+            receipt_config=ReceiptConfig.from_env(),
             contract_root=os.getenv("EDUGRADE_GRADING_CONTRACT_ROOT", "/app/contracts/grading-agent/v1"),
             prompt_root=os.getenv("EDUGRADE_GRADING_PROMPT_ROOT", "/app/prompts"),
             tls_cert_file=os.getenv("EDUGRADE_GRADING_AGENT_TLS_CERT_FILE", "").strip(),
@@ -119,13 +124,12 @@ class Settings:
             ),
         )
         settings._validate_credentials_and_listener()
-        model_url = settings._validate_model_url()
-        settings._validate_model_identity(model_url)
-        if settings.material_callback_base_url:
-            validate_service_url("EDUGRADE_GRADING_MATERIAL_CALLBACK_BASE_URL", settings.material_callback_base_url, settings.environment)
+        settings._validate_model_identity()
         return settings
 
     def _validate_credentials_and_listener(self):
+        if type(self.workers) is not int or not 1 <= self.workers <= 32:
+            raise ValueError("EDUGRADE_GRADING_AGENT_WORKERS must be between 1 and 32")
         if (
             len(self.service_token) < 32
             or self.service_token != self.service_token.strip()
@@ -173,10 +177,31 @@ class Settings:
             or model_url.fragment
         ):
             raise ValueError("EDUGRADE_GRADING_MODEL_BASE_URL must be a valid HTTP(S) URL")
-        validate_service_url("EDUGRADE_GRADING_MODEL_BASE_URL", self.model_base_url, self.environment)
+        if self.is_test_model_url(model_url):
+            return model_url
+        if model_url.scheme != "https":
+            raise ValueError("EDUGRADE_GRADING_MODEL_BASE_URL must use https")
+        hostname = model_url.hostname.rstrip(".").lower()
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if hostname == "localhost" or (address is not None and not address.is_global):
+            raise ValueError("EDUGRADE_GRADING_MODEL_BASE_URL must use a public address")
         return model_url
 
-    def _validate_model_identity(self, model_url):
+    def is_test_model_url(self, model_url):
+        # 仅显式测试可访问本机协议桩或固定的 Compose 桩；开发部署仍使用真实外部 API。
+        if self.environment != "test" or model_url.scheme != "http" or not model_url.hostname:
+            return False
+        if model_url.geturl() == "http://model-stub:8087/v1":
+            return True
+        try:
+            return ipaddress.ip_address(model_url.hostname).is_loopback
+        except ValueError:
+            return False
+
+    def _validate_model_identity(self):
         identity = {
             "EDUGRADE_GRADING_PROVIDER_KEY": self.provider_key,
             "EDUGRADE_GRADING_DEPLOYMENT_KEY": self.deployment_key,
@@ -191,19 +216,22 @@ class Settings:
             for value in identity.values()
         ):
             raise ValueError("provider and deployment identity fields must be non-empty bounded identifiers")
-        if self.adapter_type not in {"local_llama_cpp", "dashscope_native"}:
+        if self.adapter_type not in {"openai_compatible", "dashscope_native"}:
             raise ValueError("EDUGRADE_GRADING_ADAPTER_TYPE is not enabled in this build")
+        if not self.prompt_version:
+            raise ValueError("prompt version must be configured")
+        # 学校可以只使用各自托管的 API。全局配置一旦开始填写，就必须完整有效。
+        if not self.model_base_url:
+            if self.model_api_key or self.model_name or self.model_version or self.adapter_type != "openai_compatible":
+                raise ValueError("EDUGRADE_GRADING_MODEL_BASE_URL must be configured for the global model API")
+            return
+        model_url = self._validate_model_url()
         # 原生协议仅允许固定供应商 HTTPS 根路径；兼容接口不应混用此适配器。
-        if self.adapter_type == "dashscope_native":
-            if model_url.scheme != "https" or model_url.hostname != "dashscope.aliyuncs.com":
-                raise ValueError(
-                    "dashscope_native requires https://dashscope.aliyuncs.com/api/v1"
-                )
-            if model_url.path.rstrip("/") != "/api/v1":
-                raise ValueError(
-                    "dashscope_native requires https://dashscope.aliyuncs.com/api/v1"
-                )
-            if len(self.model_api_key.strip()) < 16:
-                raise ValueError("dashscope_native requires EDUGRADE_GRADING_MODEL_API_KEY")
-        if not self.model_name or not self.model_version or not self.prompt_version:
-            raise ValueError("model and prompt versions must be configured")
+        if self.adapter_type == "dashscope_native" and (
+            model_url.scheme, model_url.hostname, model_url.port or 443, model_url.path.rstrip("/")
+        ) != ("https", "dashscope.aliyuncs.com", 443, "/api/v1"):
+            raise ValueError("dashscope_native requires https://dashscope.aliyuncs.com/api/v1")
+        if not 16 <= len(self.model_api_key.strip()) <= 1024:
+            raise ValueError("EDUGRADE_GRADING_MODEL_API_KEY must contain 16 to 1024 characters")
+        if not self.model_name or not self.model_version:
+            raise ValueError("EDUGRADE_GRADING_MODEL_NAME and EDUGRADE_GRADING_MODEL_VERSION must be configured")

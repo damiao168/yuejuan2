@@ -254,7 +254,9 @@ def _variable_universe(variable: sympy.Symbol, assumptions: dict[str, Any]) -> s
 
 def _defined_domain(node: dict[str, Any], variable: sympy.Symbol, assumptions: dict[str, Any]) -> sympy.Set:
     # 先按实数求定义域，再与声明全集求交；反复对整数范围做差和交集，可能留下形式不同但等价的 SymPy 集合。
-    return _variable_universe(variable, assumptions).intersect(_real_defined_domain(node, variable, assumptions))
+    universe = _variable_universe(variable, assumptions)
+    real_domain = _real_defined_domain(node, variable, assumptions)
+    return universe if real_domain is S.Reals else universe.intersect(real_domain)
 
 
 def _real_defined_domain(node: dict[str, Any], variable: sympy.Symbol, assumptions: dict[str, Any]) -> sympy.Set:
@@ -263,7 +265,10 @@ def _real_defined_domain(node: dict[str, Any], variable: sympy.Symbol, assumptio
     result = S.Reals
     children = node.get("children", [])
     for child in children:
-        result = result.intersect(_real_defined_domain(child, variable, assumptions))
+        # 每个子式都要检查。全实数域不增加限制，省去普通加乘节点反复构造交集的开销。
+        child_domain = _real_defined_domain(child, variable, assumptions)
+        if child_domain is not S.Reals:
+            result = result.intersect(child_domain)
     if node.get("kind") == "fraction":
         denominator = ast_to_sympy(children[1], assumptions)
         excluded = sympy.solveset(denominator, variable, domain=S.Reals)

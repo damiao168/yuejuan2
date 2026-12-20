@@ -22,8 +22,7 @@ func TestStory056TemplateDifferenceCalibrationApprovalAndRevocationE2E(t *testin
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 calibration PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -171,8 +170,7 @@ func TestStory056ApprovedCalibrationIsInheritedByTemplateCloneE2E(t *testing.T) 
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 calibration clone PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -240,8 +238,7 @@ func TestStory056TemplateCloneIsRejectedAfterReadinessConfirmationE2E(t *testing
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 frozen clone PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -266,8 +263,7 @@ func TestReadinessConfirmationSerializesConcurrentConfigurationWriteE2E(t *testi
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping transactional readiness PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")

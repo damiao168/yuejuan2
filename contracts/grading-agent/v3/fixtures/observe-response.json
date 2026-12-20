@@ -1,0 +1,48 @@
+{
+  "schema_version": "grading-image-v3",
+  "request_id": "observe-contract-fixture-v3",
+  "observation": {
+    "model_binding": "29e424578b1c8d4cd993ab96a890b5661424a8a525ac529e441a28ac1a7c4599",
+    "schema_version": "grading-image-v3",
+    "input_version_id": "input-frozen",
+    "crop_sha256": "d126d616641d42ac8b0a07ec302c9fa1ec049f86200931a0a60c8f3080284b77",
+    "prompt_version": "student-observation-v3-20261022-r4",
+    "members": [
+      {
+        "question_id": "question-1",
+        "presence": "present",
+        "association": "matched",
+        "confidence": 0.97,
+        "answer": {"type": "latex", "value": "-1/2 m", "parts": []},
+        "evidence": [{"evidence_id": "student-question-1", "text": "-1/2 m", "bbox": [0.1, 0.2, 0.3, 0.1]}]
+      },
+      {
+        "question_id": "question-2",
+        "presence": "uncertain",
+        "association": "unresolved",
+        "confidence": 0.97,
+        "answer": null,
+        "evidence": []
+      }
+    ]
+  },
+  "telemetry": {
+    "adapter": "openai_compatible",
+    "provider": "fixture",
+    "deployment": "config-v1",
+    "region": "managed",
+    "attempts": 1,
+    "repair_attempted": false,
+    "prior_error_codes": [],
+    "elapsed_ms": 0,
+    "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+    "execution_diagnostics": {
+      "finish_outcome": "completed",
+      "attempts": 1,
+      "provider_request_count": 1,
+      "usage_status": "reported",
+      "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+      "recovery_attempted": false
+    }
+  }
+}

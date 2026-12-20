@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 type HTTPAdapterV2 struct {
@@ -83,7 +85,7 @@ func (a *HTTPAdapterV2) Grade(ctx context.Context, input AdapterInput) (result A
 	}
 	defer built.Clear()
 	if input.ReferenceManifest != nil {
-		wrapper, err := a.materialCapability(ctx)
+		wrapper, err := a.ReferenceMaterialCapability(ctx)
 		if err != nil {
 			return a.base.failureOutput(requestID, err), err
 		}
@@ -139,7 +141,7 @@ func (a *HTTPAdapterV2) request(ctx context.Context, requestID string, body []by
 	if a.base.baseURL == "" || len(a.base.token) < 32 {
 		return gradingAgentV2Response{}, &GradingAgentError{Code: "adapter_not_configured"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base.baseURL+"/grading/grade-v2", bytes.NewReader(body))
+	req, err := httpx.NewInternalRequest(ctx, http.MethodPost, a.base.baseURL+"/grading/grade-v2", bytes.NewReader(body))
 	if err != nil {
 		return gradingAgentV2Response{}, &GradingAgentError{Code: "request_creation_failed", cause: err}
 	}
@@ -317,13 +319,12 @@ func validateMathV2EvidenceIDs(ids []string, knownEvidence map[string]bool) erro
 }
 
 func validateMathV2Risks(flags []string, alternativeSolution bool) error {
-	allowedRisks := map[string]bool{"alternative_solution_candidate": true, "schema_repaired": true, "prompt_injection_suspected": true, "human_review_required": true}
 	if flags == nil || len(flags) > 20 {
 		return &GradingAgentError{Code: "agent_risk_flag_invalid"}
 	}
 	seenRisks := map[string]bool{}
 	for _, flag := range flags {
-		if !allowedRisks[flag] || seenRisks[flag] {
+		if !isGradingV2RiskFlag(flag) || seenRisks[flag] {
 			return &GradingAgentError{Code: "agent_risk_flag_invalid"}
 		}
 		seenRisks[flag] = true

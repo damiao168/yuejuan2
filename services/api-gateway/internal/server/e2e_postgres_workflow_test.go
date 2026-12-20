@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"database/sql"
+	"edugrade-enterprise/services/api-gateway/internal/assessment"
 	"edugrade-enterprise/services/api-gateway/internal/processing"
 	"edugrade-enterprise/services/api-gateway/internal/review"
+	"edugrade-enterprise/services/api-gateway/internal/segment"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
 	"errors"
 	"github.com/google/uuid"
@@ -20,8 +22,7 @@ func TestCoreWorkflowE2EWithPostgresTestDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping PostgreSQL E2E test database workflow")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eAssertSchoolAdminRBACBackfill(t, db)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "school_admin", "teacher", "grader"})
 	e2eActivatePostgresUsers(t, db, "platform", []string{"platform_admin"})
@@ -86,8 +87,8 @@ func TestCoreWorkflowE2EWithPostgresTestDatabase(t *testing.T) {
 	otherStudentToken := e2eLoginProvisionedStudent(t, router, e2eString(t, school, "code"), e2eString(t, otherStudent, "student_no"), "SyntheticStudent123!")
 
 	scope := postgresWorkflowScope{DB: db, Router: router, TenantID: demoTenantID, SchoolID: schoolID, GradeID: gradeID, ClassID: classID, StudentID: studentID, OtherStudentID: otherStudentID, Suffix: suffix, AdminToken: adminToken, TeacherToken: teacherToken, GraderToken: graderToken, StudentToken: studentToken, OtherStudentToken: otherStudentToken, SchoolAdminToken: schoolAdminToken, TeacherID: teacherID, GraderID: graderID, AppealReviewerID: appealReviewerID, AppealReviewerToken: appealReviewerToken}
-	examID := e2ePreparePostgresExamAndFrozenPaper(t, scope)
-	segmentID := e2eCollectPostgresAnswerAndAbstainFromAI(t, scope, examID)
+	examID, questionID := e2ePreparePostgresExamAndFrozenPaper(t, scope)
+	segmentID := e2eCollectPostgresAnswerAndAbstainFromAI(t, scope, examID, questionID)
 	e2eCompletePostgresReviewWithDraftIsolation(t, scope, examID, segmentID)
 	e2eVerifyHistoricalPostgresGradeAndAppeal(t, scope, examID, segmentID)
 }
@@ -101,7 +102,7 @@ type postgresWorkflowScope struct {
 }
 
 // 先冻结考试名单和评估规则再接收答卷；跨学科策略拒绝与正确学科快照分别保留。
-func e2ePreparePostgresExamAndFrozenPaper(t *testing.T, scope postgresWorkflowScope) string {
+func e2ePreparePostgresExamAndFrozenPaper(t *testing.T, scope postgresWorkflowScope) (string, string) {
 	t.Helper()
 	db, router, schoolID, classID, suffix, adminToken := scope.DB, scope.Router, scope.SchoolID, scope.ClassID, scope.Suffix, scope.AdminToken
 	examResp := e2ePostJSON(t, router, http.MethodPost, "/api/v1/exams", adminToken, `{"school_id":"`+schoolID+`","name":"Story 041 Synthetic Exam","subject":"physics","exam_type":"midterm","total_score":5,"grading_mode":"ai_assisted","appeal_enabled":true,"publish_policy":"manual_after_confirmation","class_ids":["`+classID+`"]}`, http.StatusCreated)["exam"].(map[string]any)
@@ -125,7 +126,17 @@ func e2ePreparePostgresExamAndFrozenPaper(t *testing.T, scope postgresWorkflowSc
 		t.Fatalf("expected one senior physics assessment profile, got %#v", profiles)
 	}
 	profileID := e2eString(t, profiles[0].(map[string]any), "id")
-	e2ePostJSON(t, router, http.MethodPut, "/api/v1/exams/"+examID+"/questions/"+questionID+"/assessment-profile", adminToken, `{"subject_profile_id":"`+profileID+`","archetype_code":"short_constructed","allowed_evidence_types":["text_span"],"risk_tier":"R2","scoring_policy":{"mode":"AI_ASSIST","require_evidence":true,"human_review_below_confidence":true},"expected_revision":0}`, http.StatusOK)
+	profilePath := "/api/v1/exams/" + examID + "/questions/" + questionID + "/assessment-profile"
+	profileInput := `{"subject_profile_id":"` + profileID + `","archetype_code":"short_constructed","allowed_evidence_types":["text_span"],"risk_tier":"R2","scoring_policy":{"mode":"AI_ASSIST","require_evidence":true,"human_review_below_confidence":true},"expected_revision":0}`
+	e2ePostJSON(t, router, http.MethodPut, profilePath, adminToken, strings.Replace(profileInput, profileID, "{"+profileID+"}", 1), http.StatusNotFound)
+	e2ePostJSON(t, router, http.MethodPut, profilePath, adminToken, profileInput, http.StatusOK)
+	assessmentStore := assessment.NewPostgresStore(db)
+	if _, err := assessmentStore.FreezeQuestionSnapshot(t.Context(), scope.TenantID, examID, questionID); !errors.Is(err, assessment.ErrInvalidInput) {
+		t.Fatalf("draft exam must not freeze an assessment snapshot: %v", err)
+	}
+	if _, err := assessmentStore.FreezeQuestionSnapshot(t.Context(), scope.TenantID, "{"+examID+"}", questionID); !errors.Is(err, assessment.ErrNotFound) {
+		t.Fatalf("alternate exam ID must retain its previous no-match result: %v", err)
+	}
 	if _, err := db.Exec(`UPDATE exam SET status='ready', updated_at=now() WHERE id=$1::uuid`, examID); err != nil {
 		t.Fatalf("freeze assessment snapshot for PostgreSQL workflow: %v", err)
 	}
@@ -138,7 +149,7 @@ func e2ePreparePostgresExamAndFrozenPaper(t *testing.T, scope postgresWorkflowSc
 		t.Fatalf("test database paper config should be valid: %#v", validation)
 	}
 
-	return examID
+	return examID, questionID
 }
 
 // 考试创建后改名和转班只更新当前学籍，名单仍使用考试时的姓名和班级，历史学籍顺序也必须保留。
@@ -172,8 +183,8 @@ func e2eAssertPostgresExamRosterSnapshot(t *testing.T, scope postgresWorkflowSco
 	}
 }
 
-// 按原顺序完成图像质量、OCR 租约和切题；生产组合没有 AI 资格时必须弃权并要求人工复核。
-func e2eCollectPostgresAnswerAndAbstainFromAI(t *testing.T, scope postgresWorkflowScope, examID string) string {
+// 图像质量通过后完成 OCR 并读取夹具提供的题块；生产组合没有 AI 资格时必须弃权并要求人工复核。
+func e2eCollectPostgresAnswerAndAbstainFromAI(t *testing.T, scope postgresWorkflowScope, examID, questionID string) string {
 	t.Helper()
 	db, router, demoTenantID, studentID, suffix, adminToken := scope.DB, scope.Router, scope.TenantID, scope.StudentID, scope.Suffix, scope.AdminToken
 	answerFileID := e2eUploadSyntheticPDF(t, router, adminToken, "story041-answer-"+suffix+".pdf", "%PDF-1.4\n% story 041 synthetic answer "+suffix+"\n")
@@ -215,12 +226,17 @@ func e2eCollectPostgresAnswerAndAbstainFromAI(t *testing.T, scope postgresWorkfl
 		t.Fatalf("ocr task should complete in test database workflow: %#v", ocrDone)
 	}
 	e2eAssertPostgresProcessingProjectionIsReadOnly(t, scope, examID, ocrTaskID)
-	segmentResult := e2ePostJSON(t, router, http.MethodPost, "/api/v1/submissions/"+submissionID+"/segment-answers", adminToken, `{}`, http.StatusOK)["result"].(map[string]any)
-	segments := segmentResult["segments"].([]any)
-	if len(segments) != 1 {
-		t.Fatalf("test database workflow expected one answer segment, got %#v", segments)
+	// 旧客户端仍可能附带命令键；真实生产路由必须明确退役，且不能先写入题块。
+	retired := e2ePostJSON(t, router, http.MethodPost, "/api/v1/submissions/"+submissionID+"/segment-answers", adminToken, `{}`,
+		http.StatusGone, map[string]string{"Idempotency-Key": "retired-segment-" + suffix})
+	if detail, ok := retired["error"].(map[string]any); !ok || detail["code"] != "legacy_segment_generation_retired" {
+		t.Fatalf("retirement must identify the disabled write: %#v", retired)
 	}
-	segmentID := e2eString(t, segments[0].(map[string]any), "id")
+	beforeFixture, err := segment.NewPostgresStore(db).ListBySubmission(t.Context(), demoTenantID, submissionID)
+	if err != nil || len(beforeFixture) != 0 {
+		t.Fatalf("retired route modified segments: %#v, %v", beforeFixture, err)
+	}
+	segmentID := e2eSeedOCRAnswerSegment(t, router, segment.NewPostgresStore(db), adminToken, demoTenantID, submissionID, pageID, questionID)
 	e2ePostJSON(t, router, http.MethodPut, "/api/v1/answer-segments/"+segmentID+"/answer", adminToken, `{"answer_text":"`+answerText+`","answer_payload":{"answer":"`+answerText+`"},"source":"ocr_text","confidence":0.76}`, http.StatusOK)
 	aiGrade := e2ePostJSON(t, router, http.MethodPost, "/api/v1/answer-segments/"+segmentID+"/subjective-ai-grade", adminToken, `{"model_policy":{"model_version":"mock-llm-story041","prompt_version":"story041-synthetic","min_confidence":0.8}}`, http.StatusCreated)["grade"].(map[string]any)
 	if aiGrade["mock"] != false || aiGrade["needs_human_review"] != true || aiGrade["failure_reason"] != "ai_eligibility_abstained" {
@@ -355,7 +371,7 @@ func e2eCompletePostgresReviewWithDraftIsolation(t *testing.T, scope postgresWor
 		t.Fatalf("restore review task assignment: %v", err)
 	}
 	e2eExpectStatus(t, router, http.MethodPost, "/api/v1/review-tasks/"+reviewTaskID+"/submit", graderToken, `{"expected_revision":2,"score":6,"rubric_selections":[{"point_id":"p1","score":6}],"comments":"over max"}`, http.StatusBadRequest)
-	e2eReviewCommandRecoveryAfterAssignmentEnds(t, router, "/api/v1/review-tasks/"+reviewTaskID+"/submit", graderToken, `{"expected_revision":2,"score":4,"rubric_selections":[{"point_id":"p1","score":4}],"comments":"story041 synthetic human grade","reason":"manual review after mock AI"}`)
+	e2eReviewCommandRecoveryAfterAssignmentEnds(t, scope, reviewTaskID, segmentID, `{"expected_revision":2,"score":4,"rubric_selections":[{"point_id":"p1","score":4}],"comments":"story041 synthetic human grade","reason":"manual review after mock AI"}`)
 
 }
 

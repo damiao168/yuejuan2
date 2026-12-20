@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct{ db *sql.DB }
@@ -32,9 +34,9 @@ SELECT rt.tenant_id, rt.id, rt.answer_segment_id, seg.submission_page_id,
 FROM review_task rt
 JOIN answer_segment seg
   ON seg.tenant_id = rt.tenant_id AND seg.id = rt.answer_segment_id AND seg.deleted_at IS NULL
-WHERE rt.tenant_id = $1::uuid AND rt.id::text = $2 AND rt.deleted_at IS NULL
+WHERE rt.tenant_id = $1::uuid AND rt.id = $2::uuid AND rt.deleted_at IS NULL
 RETURNING `+annotationColumns()+`
-`, tenantID, reviewTaskID, actorID, input.Type, input.Geometry.CoordinateSpace,
+`, tenantID, annotationExactUUID(reviewTaskID), actorID, input.Type, input.Geometry.CoordinateSpace,
 		input.Geometry.X, input.Geometry.Y, input.Geometry.Width, input.Geometry.Height,
 		payload, input.Content, input.Visibility))
 }
@@ -43,9 +45,9 @@ func (s *PostgresStore) ListAnnotations(ctx context.Context, tenantID, reviewTas
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+annotationColumns()+`
 FROM review_annotation
-WHERE tenant_id = $1::uuid AND review_task_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1::uuid AND review_task_id = $2::uuid AND deleted_at IS NULL
 ORDER BY created_at, id
-`, tenantID, reviewTaskID)
+`, tenantID, annotationExactUUID(reviewTaskID))
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +67,8 @@ func (s *PostgresStore) GetAnnotation(ctx context.Context, tenantID, id string) 
 	return scanAnnotation(s.db.QueryRowContext(ctx, `
 SELECT `+annotationColumns()+`
 FROM review_annotation
-WHERE tenant_id = $1::uuid AND id::text = $2 AND deleted_at IS NULL
-`, tenantID, id))
+WHERE tenant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
+`, tenantID, annotationExactUUID(id)))
 }
 
 // 学生列表只在考试已发布且批注标记为 student_after_publish 时返回，查询结果再转换为安全 DTO。
@@ -82,27 +84,21 @@ JOIN submission sub
   ON sub.tenant_id = seg.tenant_id AND sub.id = seg.submission_id AND sub.deleted_at IS NULL
 JOIN exam e
   ON e.tenant_id = sub.tenant_id AND e.id = sub.exam_id AND e.deleted_at IS NULL
-WHERE ra.tenant_id = $1::uuid AND sub.id::text = $2
+WHERE ra.tenant_id = $1::uuid AND sub.id = $2::uuid
   AND e.status = 'published'
   AND ra.visibility = 'student_after_publish' AND ra.deleted_at IS NULL
 ORDER BY ra.created_at, ra.id
-`, tenantID, submissionID)
+`, tenantID, annotationExactUUID(submissionID))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []StudentAnnotation{}
 	for rows.Next() {
-		var item StudentAnnotation
-		if err := rows.Scan(
-			&item.ID, &item.AnswerSegmentID, &item.SubmissionPageID, &item.Type,
-			&item.Geometry.CoordinateSpace, &item.Geometry.X, &item.Geometry.Y,
-			&item.Geometry.Width, &item.Geometry.Height, &item.Content,
-			&item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
+		item, err := scanStudentAnnotation(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.CreatedAt, item.UpdatedAt = item.CreatedAt.UTC(), item.UpdatedAt.UTC()
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -165,7 +161,18 @@ ORDER BY ra.created_at, ra.id
 		return nil, err
 	}
 	defer rows.Close()
-	return scanStudentAnnotations(rows)
+	out := []StudentAnnotation{}
+	for rows.Next() {
+		item, err := scanStudentAnnotation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // UPDATE 把 revision 作为并发条件；影响行数为零时再区分资源不存在和版本过期。
@@ -186,9 +193,9 @@ UPDATE review_annotation
 SET annotation_type = $4, coordinate_space = $5,
     x = $6, y = $7, width = $8, height = $9, payload = $10, content = $11,
     visibility = $12, updated_by = $3::uuid, revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1::uuid AND id::text = $2 AND revision = $13 AND deleted_at IS NULL
+WHERE tenant_id = $1::uuid AND id = $2::uuid AND revision = $13 AND deleted_at IS NULL
 RETURNING `+annotationColumns()+`
-`, tenantID, id, actorID, normalized.Type, normalized.Geometry.CoordinateSpace,
+`, tenantID, annotationExactUUID(id), actorID, normalized.Type, normalized.Geometry.CoordinateSpace,
 		normalized.Geometry.X, normalized.Geometry.Y, normalized.Geometry.Width, normalized.Geometry.Height,
 		payload, normalized.Content, normalized.Visibility, input.ExpectedRevision))
 	if !errors.Is(err, ErrNotFound) {
@@ -197,28 +204,18 @@ RETURNING `+annotationColumns()+`
 	return Annotation{}, s.annotationMutationError(ctx, tenantID, id)
 }
 
-type studentAnnotationRows interface {
-	Next() bool
-	Scan(...any) error
-	Err() error
-}
-
-func scanStudentAnnotations(rows studentAnnotationRows) ([]StudentAnnotation, error) {
-	out := []StudentAnnotation{}
-	for rows.Next() {
-		var item StudentAnnotation
-		if err := rows.Scan(
-			&item.ID, &item.AnswerSegmentID, &item.SubmissionPageID, &item.Type,
-			&item.Geometry.CoordinateSpace, &item.Geometry.X, &item.Geometry.Y,
-			&item.Geometry.Width, &item.Geometry.Height, &item.Content,
-			&item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		item.CreatedAt, item.UpdatedAt = item.CreatedAt.UTC(), item.UpdatedAt.UTC()
-		out = append(out, item)
+func scanStudentAnnotation(row scanner) (StudentAnnotation, error) {
+	var item StudentAnnotation
+	if err := row.Scan(
+		&item.ID, &item.AnswerSegmentID, &item.SubmissionPageID, &item.Type,
+		&item.Geometry.CoordinateSpace, &item.Geometry.X, &item.Geometry.Y,
+		&item.Geometry.Width, &item.Geometry.Height, &item.Content,
+		&item.CreatedAt, &item.UpdatedAt,
+	); err != nil {
+		return StudentAnnotation{}, err
 	}
-	return out, rows.Err()
+	item.CreatedAt, item.UpdatedAt = item.CreatedAt.UTC(), item.UpdatedAt.UTC()
+	return item, nil
 }
 
 // 删除沿用 revision 条件；更新或删除竞争时统一映射为版本冲突，调用方需重新读取。
@@ -230,9 +227,9 @@ func (s *PostgresStore) DeleteAnnotation(ctx context.Context, tenantID, id, acto
 	err := s.db.QueryRowContext(ctx, `
 UPDATE review_annotation
 SET deleted_at = now(), updated_at = now(), updated_by = $3::uuid, revision = revision + 1
-WHERE tenant_id = $1::uuid AND id::text = $2 AND revision = $4 AND deleted_at IS NULL
+WHERE tenant_id = $1::uuid AND id = $2::uuid AND revision = $4 AND deleted_at IS NULL
 RETURNING id::text
-`, tenantID, id, actorID, expectedRevision).Scan(&deletedID)
+`, tenantID, annotationExactUUID(id), actorID, expectedRevision).Scan(&deletedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.annotationMutationError(ctx, tenantID, id)
 	}
@@ -242,14 +239,22 @@ RETURNING id::text
 func (s *PostgresStore) annotationMutationError(ctx context.Context, tenantID, id string) error {
 	var exists bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
-  SELECT 1 FROM review_annotation WHERE tenant_id = $1::uuid AND id::text = $2 AND deleted_at IS NULL
-)`, tenantID, id).Scan(&exists); err != nil {
+  SELECT 1 FROM review_annotation WHERE tenant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
+)`, tenantID, annotationExactUUID(id)).Scan(&exists); err != nil {
 		return err
 	}
 	if exists {
 		return ErrRevisionConflict
 	}
 	return ErrNotFound
+}
+
+// 原文本等值只接受 PostgreSQL 的规范 UUID。其他写法仍走原查询，但用 NULL 匹配零行。
+func annotationExactUUID(value string) any {
+	if db.IsCanonicalUUID(value) {
+		return value
+	}
+	return nil
 }
 
 type scanner interface{ Scan(...any) error }

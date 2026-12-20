@@ -2,8 +2,9 @@ import io
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from edugrade_worker_runtime import TaskLeaseContext
 from ocr_worker.api import APIError, AuthenticationError
 from ocr_worker.engine import OCRBlock
 from ocr_worker.runner import (
@@ -12,6 +13,7 @@ from ocr_worker.runner import (
     _decode_region_page,
     _LeaseHeartbeat,
 )
+from ocr_worker.vision_api import VisionRecognition
 from PIL import Image
 
 
@@ -43,33 +45,33 @@ class FakeAPI:
             },
         }]
 
-    def heartbeat_task(self, runtime_task_id, lease_token, worker_instance_id, lease_seconds, timeout_seconds, *, progress=None):
-        self.heartbeats.append((runtime_task_id, lease_token, worker_instance_id, lease_seconds, timeout_seconds))
+    def heartbeat_task(self, lease, lease_seconds, timeout_seconds, *, progress=None):
+        self.heartbeats.append((lease, lease_seconds, timeout_seconds))
         self.heartbeat_progress.append(progress)
 
-    def start_task(self, task_id):
+    def start_task(self, task_id, lease):
         self.started.append(task_id)
 
-    def get_task_input(self, task_id):
+    def get_task_input(self, task_id, lease):
         return {"pages": [{"id": "page-1", "download_url": "/files/file-1/download", "file_asset_id": "file-1"}]}
 
-    def download(self, url):
+    def download(self, url, lease):
         value = self.downloads.get(url, b"image")
         if isinstance(value, Exception):
             raise value
         return value
 
-    def complete_task(self, task_id, payload):
-        self.completed.append((task_id, payload))
+    def complete_task(self, task_id, lease, payload):
+        self.completed.append((task_id, payload, lease))
 
-    def fail_task(self, task_id, message, runtime_task_id, lease_token, retryable):
+    def fail_task(self, task_id, lease, message, retryable):
         self.failed.append((task_id, message))
-        self.runtime_failed.append((runtime_task_id, lease_token, message, retryable, 0))
+        self.runtime_failed.append((lease.task_id, lease.lease_token, message, retryable, 0))
 
-    def complete_paper_import_ocr(self, import_id, payload):
-        self.paper_completed.append((import_id, payload))
+    def complete_paper_import_ocr(self, import_id, lease, payload):
+        self.paper_completed.append((import_id, payload, lease))
 
-    def fail_paper_import(self, import_id, runtime_task_id, lease_token, error_code, retryable):
+    def fail_paper_import(self, import_id, lease, error_code, retryable):
         self.paper_failed.append((import_id, error_code, retryable))
 
 
@@ -92,9 +94,7 @@ class RunnerTests(unittest.TestCase):
         api = FakeAPI()
         heartbeat = _LeaseHeartbeat(
             api=api,
-            runtime_task_id="runtime-1",
-            lease_token="lease-1",
-            worker_id="worker-a",
+            lease=TaskLeaseContext("runtime-1", "lease-1", "ocr-worker", "worker-a"),
             interval=10,
             lease_seconds=300,
             request_timeout=3,
@@ -181,13 +181,14 @@ class RunnerTests(unittest.TestCase):
         runner = OCRRunner(api=api, engine=FakeEngine([OCRBlock(text="Q1 answer", bbox=[1, 2, 30, 10], confidence=0.7)]), config=WorkerConfig(worker_id="worker-a"))
         self.assertEqual(runner.process_once(), 1)
         self.assertEqual(api.paper_failed, [])
-        import_id, payload = api.paper_completed[0]
+        import_id, payload, lease = api.paper_completed[0]
         self.assertEqual(import_id, "import-1")
+        self.assertIs(lease, api.heartbeats[0][0])
         self.assertEqual({block["source_id"] for block in payload["blocks"]}, {"source-paper", "source-answer"})
         self.assertEqual([block["document_index"] for block in payload["blocks"]], [0, 1])
         self.assertEqual(payload["blocks"][0]["confidence"], 0.7)
 
-    def _paper_runner(self, api, engine=None):
+    def _paper_runner(self, api, engine=None, *, engine_for_task=None):
         api.claim_tasks = lambda *_: [{
             "id": "runtime-paper", "tenant_id": "tenant-1", "source_id": "import-1",
             "source_type": "paper_import_job", "lease_token": "lease-paper",
@@ -195,7 +196,10 @@ class RunnerTests(unittest.TestCase):
                 {"source_id": "source-paper", "document_index": 0, "page_no": 1, "download_url": "/files/paper-page"},
             ]},
         }]
-        return OCRRunner(api=api, engine=engine or FakeEngine([]), config=WorkerConfig(worker_id="worker-a"))
+        return OCRRunner(
+            api=api, engine=engine or (FakeEngine([]) if engine_for_task is None else None),
+            engine_for_task=engine_for_task, config=WorkerConfig(worker_id="worker-a"),
+        )
 
     def test_paper_download_transient_failures_are_retryable_and_sanitized(self):
         cases = [(None, None, True), (503, None, True), (429, None, True), (408, None, True),
@@ -275,18 +279,22 @@ class RunnerTests(unittest.TestCase):
         engine = FakeEngine([OCRBlock(text="student answer", bbox=[1, 2, 30, 10], confidence=0.52)])
         runner = OCRRunner(api=api, engine=engine, config=WorkerConfig(worker_id="worker-a", batch_size=1))
 
-        processed = runner.process_once()
+        with patch.object(engine, "recognize", wraps=engine.recognize) as recognize:
+            processed = runner.process_once()
+        recognize.assert_called_once_with(b"image")
 
         self.assertEqual(processed, 1)
         self.assertEqual(api.started, ["task-1"])
-        self.assertEqual(api.heartbeats, [("runtime-1", "lease-1", "worker-a", 300, 3.0)])
+        lease = TaskLeaseContext("runtime-1", "lease-1", "ocr-worker", "worker-a")
+        self.assertEqual(api.heartbeats, [(lease, 300, 3.0)])
         self.assertEqual(api.failed, [])
-        task_id, payload = api.completed[0]
+        task_id, payload, completed_lease = api.completed[0]
         self.assertEqual(task_id, "task-1")
         self.assertEqual(payload["worker_id"], "worker-a")
         self.assertEqual(payload["model_version"], engine.model_version)
+        self.assertEqual(payload["results"][0]["text"], "student answer")
         self.assertEqual(payload["results"][0]["confidence"], 0.52)
-        self.assertEqual(payload["runtime_task_id"], "runtime-1")
+        self.assertIs(completed_lease, api.heartbeats[0][0])
 
     def test_empty_ocr_result_fails_task(self):
         api = FakeAPI()
@@ -341,6 +349,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(api.completed, [])
         self.assertEqual(api.runtime_failed[0][2:4], ("ocr_engine_failed", True))
 
+    def test_invalid_full_page_input_is_terminal_for_answers_and_paper_import(self):
+        answer_api = FakeAPI()
+        answer_api.downloads["/files/file-1/download"] = b"invalid classroom fixture"
+        paper_api = FakeAPI()
+        paper_api.downloads["/files/paper-page"] = b"invalid paper fixture"
+        gateway = Mock()
+
+        def vision_for_task(lease):
+            return VisionRecognition(gateway, lease)
+
+        runner = OCRRunner(api=answer_api, engine_for_task=vision_for_task, config=WorkerConfig(worker_id="worker-a"))
+        self.assertEqual(runner.process_once(), 1)
+        self.assertEqual(self._paper_runner(paper_api, engine_for_task=vision_for_task).process_once(), 1)
+        gateway.recognize_vision.assert_not_called()
+        self.assertEqual(answer_api.runtime_failed[0][2:4], ("invalid_ocr_image", False))
+        self.assertEqual(paper_api.paper_failed, [("import-1", "invalid_paper_ocr_image", False)])
+
     def test_long_running_ocr_renews_lease_while_engine_is_busy(self):
         api = FakeAPI()
 
@@ -375,11 +400,9 @@ class RunnerTests(unittest.TestCase):
                 self.heartbeat_active = threading.Event()
                 self.terminal_while_heartbeat_active = False
 
-            def heartbeat_task(self, runtime_task_id, lease_token, worker_instance_id, lease_seconds, timeout_seconds, *, progress=None):
+            def heartbeat_task(self, lease, lease_seconds, timeout_seconds, *, progress=None):
                 super().heartbeat_task(
-                    runtime_task_id,
-                    lease_token,
-                    worker_instance_id,
+                    lease,
                     lease_seconds,
                     timeout_seconds,
                     progress=progress,
@@ -391,9 +414,9 @@ class RunnerTests(unittest.TestCase):
                 time.sleep(0.15)
                 self.heartbeat_active.clear()
 
-            def complete_task(self, task_id, payload):
+            def complete_task(self, task_id, lease, payload):
                 self.terminal_while_heartbeat_active = self.heartbeat_active.is_set()
-                super().complete_task(task_id, payload)
+                super().complete_task(task_id, lease, payload)
 
         class FinishWhileHeartbeatIsBlocked(FakeEngine):
             def recognize(self, image_bytes):
@@ -427,11 +450,9 @@ class RunnerTests(unittest.TestCase):
                 super().__init__()
                 self.periodic_attempted = threading.Event()
 
-            def heartbeat_task(self, runtime_task_id, lease_token, worker_instance_id, lease_seconds, timeout_seconds, *, progress=None):
+            def heartbeat_task(self, lease, lease_seconds, timeout_seconds, *, progress=None):
                 super().heartbeat_task(
-                    runtime_task_id,
-                    lease_token,
-                    worker_instance_id,
+                    lease,
                     lease_seconds,
                     timeout_seconds,
                     progress=progress,

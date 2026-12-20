@@ -254,8 +254,8 @@ func writeAgentSuccess(t *testing.T, w http.ResponseWriter, requestID string) {
 		"capability_profile": "local-pilot-v1",
 		"mock":               false,
 		"telemetry": map[string]any{
-			"adapter": "local_llama_cpp", "provider": "local",
-			"deployment": "local-qwen3-4b-q4-k-m", "region": "on_premise",
+			"adapter": "openai_compatible", "provider": "openai_compatible",
+			"deployment": "api-default", "region": "external",
 			"attempts": 1, "repair_attempted": false, "prior_error_codes": []string{}, "elapsed_ms": 100,
 			"usage": map[string]any{"input_tokens": 101, "cached_input_tokens": 40, "output_tokens": 23, "reasoning_tokens": 7, "total_tokens": 124},
 		},

@@ -6,9 +6,30 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
 
 type parallelResearchReader func(context.Context, string) (WebPageContent, error)
+
+func TestWebResearchReaderPanicReturnsFailedPageToCoordinator(t *testing.T) {
+	service := NewConversationService(NewService(Dependencies{}), ConversationDependencies{
+		Reader: parallelResearchReader(func(context.Context, string) (WebPageContent, error) { panic("synthetic read failure") }),
+		ReportPanic: func(_ context.Context, name, _ string) {
+			if name != "school_public_page_read" {
+				t.Errorf("unexpected panic name %s", name)
+			}
+		},
+	})
+	results := make(chan pageReadResult, 1)
+	service.startPublicPageRead(t.Context(), 3, "https://example.test/page", results)
+	result := <-results
+	source := Source{Excerpt: "原搜索摘要"}
+	event := finishPublicPageRead(&source, result)
+	if result.index != 3 || !errors.Is(result.err, safego.ErrPanic) || event.Status != "failed" || source.Excerpt != "原搜索摘要" {
+		t.Fatalf("failed read did not preserve the search source: result=%+v event=%+v", result, event)
+	}
+}
 
 func (read parallelResearchReader) Read(ctx context.Context, address string) (WebPageContent, error) {
 	return read(ctx, address)

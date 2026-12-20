@@ -148,6 +148,116 @@ func TestResumableCaptureUploadRejectsHashMismatchWithoutCaptureFile(t *testing.
 	}
 }
 
+type uploadFailureStore struct {
+	Store
+	fail         func(ctx context.Context, tenantID, uploadID, code, token string) error
+	cleanupToken string
+}
+
+func (s *uploadFailureStore) Fail(ctx context.Context, tenantID, uploadID, code, token string) error {
+	return s.fail(ctx, tenantID, uploadID, code, token)
+}
+
+func (s *uploadFailureStore) Resume(ctx context.Context, tenantID, uploadID, code, token string) error {
+	s.cleanupToken = token
+	return s.Store.Resume(ctx, tenantID, uploadID, code, token)
+}
+
+func TestResumableCaptureUploadReturnsFailedStateWriteError(t *testing.T) {
+	commitError := errors.New("simulated failure committing upload state")
+	for _, tc := range []struct {
+		name         string
+		payload      []byte
+		wrongHash    bool
+		replaceLease bool
+		failureCode  string
+		wantErr      error
+	}{
+		{
+			name:        "hash commit failure",
+			payload:     []byte("\x89PNG\r\n\x1a\nwrong page"),
+			wrongHash:   true,
+			failureCode: "final_hash_mismatch",
+			wantErr:     commitError,
+		},
+		{
+			name:        "content type commit failure",
+			payload:     []byte("%PDF-1.4\nwrong file type"),
+			failureCode: "content_type_mismatch",
+			wantErr:     commitError,
+		},
+		{
+			name:         "replaced completion lease",
+			payload:      []byte("\x89PNG\r\n\x1a\nwrong page"),
+			wrongHash:    true,
+			replaceLease: true,
+			failureCode:  "final_hash_mismatch",
+			wantErr:      ErrConflict,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, service, captures, _, _, batchID := newTestService(t)
+			input := testInitInput(tc.payload, batchID)
+			if tc.wrongHash {
+				input.SHA256 = sha256Hex([]byte("expected original"))
+			}
+			started, err := service.Init(ctx, testTenant, testActor, input)
+			if err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			uploadID := started.RemoteUploadID
+			if _, err := service.AppendChunk(ctx, testTenant, uploadID, ChunkInput{SHA256: sha256Hex(tc.payload), Data: tc.payload}); err != nil {
+				t.Fatalf("append: %v", err)
+			}
+
+			backing := service.store
+			var oldToken, newToken string
+			store := &uploadFailureStore{Store: backing}
+			store.fail = func(ctx context.Context, tenantID, id, code, token string) error {
+				if tenantID != testTenant || id != uploadID || code != tc.failureCode || token == "" {
+					t.Fatalf("fail transition tenant=%q upload=%q code=%q token=%q", tenantID, id, code, token)
+				}
+				oldToken = token
+				if !tc.replaceLease {
+					return commitError
+				}
+				// 校验后、记录失败前另一请求已取得新租约。旧请求的退出恢复也必须保留新租约。
+				if err := backing.Resume(ctx, tenantID, id, "simulated_takeover", token); err != nil {
+					t.Fatalf("release old lease: %v", err)
+				}
+				newAttempt, acquired, err := backing.BeginComplete(ctx, tenantID, id)
+				if err != nil || !acquired || newAttempt.CompletionToken == "" || newAttempt.CompletionToken == token {
+					t.Fatalf("begin replacement lease: acquired=%v err=%v", acquired, err)
+				}
+				newToken = newAttempt.CompletionToken
+				return backing.Fail(ctx, tenantID, id, code, token)
+			}
+			service.store = store
+			if _, err := service.Complete(ctx, testTenant, testActor, uploadID, CompleteInput{}); !errors.Is(err, tc.wantErr) {
+				t.Errorf("complete error=%v want state write error %v", err, tc.wantErr)
+			}
+			if oldToken == "" || store.cleanupToken != oldToken {
+				t.Fatalf("completion cleanup token=%q want original lease %q", store.cleanupToken, oldToken)
+			}
+			current, err := service.Get(ctx, testTenant, uploadID)
+			if err != nil || current.ConfirmedOffset != input.Size {
+				t.Fatalf("get confirmed upload: %+v err=%v", current, err)
+			}
+			if tc.replaceLease {
+				if current.Status != "finalizing" || current.CompletionToken != newToken {
+					t.Fatalf("old completion changed replacement lease: %+v", current)
+				}
+			} else if current.Status != "uploading" || current.ErrorCode != "completion_interrupted" {
+				t.Fatalf("failed commit did not leave the owned upload retryable: %+v", current)
+			}
+			captureFiles, err := captures.ListFiles(ctx, testTenant, batchID)
+			if err != nil || len(captureFiles) != 0 {
+				t.Fatalf("invalid upload created capture files: %v err=%v", captureFiles, err)
+			}
+		})
+	}
+}
+
 func TestResumableCaptureUploadRejectsOffsetGap(t *testing.T) {
 	ctx, service, _, _, _, batchID := newTestService(t)
 	service.chunkSize = 4

@@ -49,14 +49,19 @@ func completionFingerprint(input CompleteTaskInput, storedPrecision bool) (strin
 }
 
 func sameCompletion(task Task, input CompleteTaskInput) bool {
-	fingerprint, err := completionFingerprint(input, task.CompletionPayloadHash == "")
+	if task.CompletionPayloadHash != "" {
+		fingerprint, err := completionFingerprint(input, false)
+		return err == nil && fingerprint == task.CompletionPayloadHash
+	}
+	// 升级前没有原始指纹，只能比较历史实际保存的精度；不能恢复亚精度差异。
+	return matchesPersistedCompletion(task, input)
+}
+
+func matchesPersistedCompletion(task Task, input CompleteTaskInput) bool {
+	fingerprint, err := completionFingerprint(input, true)
 	if err != nil {
 		return false
 	}
-	if task.CompletionPayloadHash != "" {
-		return fingerprint == task.CompletionPayloadHash
-	}
-	// 升级前没有原始指纹，只能比较历史实际保存的精度；不能恢复亚精度差异。
 	previous := CompleteTaskInput{ModelVersion: task.ModelVersion, ConfigHash: task.ConfigHash, InputHash: task.InputHash, DurationMS: task.DurationMS, WorkerID: task.WorkerID}
 	for _, result := range task.Results {
 		if len(previous.Results) > 0 && previous.PreprocessProfile != result.PreprocessProfile {

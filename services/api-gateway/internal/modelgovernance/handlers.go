@@ -3,14 +3,15 @@ package modelgovernance
 import (
 	"context"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/deps"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 )
 
 const (
@@ -22,17 +23,21 @@ type Handler struct {
 	store                   Store
 	audit                   auth.AuditRecorder
 	secrets                 SecretReferenceResolver
-	baseline                LocalBaseline
 	prompts                 RuntimePromptSource
 	managedAPIProber        ManagedAPIProber
 	managedAPIProbeObserver ManagedAPIProbeObserver
 	managedAPIChatter       ManagedAPIChatter
-	chatMu                  sync.Mutex
-	activeChats             map[string]int
+	reportPanic             safego.Reporter
+	managedChatLimiter      deps.ScopedRequestLimiter
+	managedChatQuota        managedChatRequestQuota
 }
 
-func NewHandler(store Store, audit auth.AuditRecorder, secrets SecretReferenceResolver, baseline LocalBaseline) *Handler {
-	return &Handler{store: store, audit: audit, secrets: secrets, baseline: baseline, managedAPIProber: NewHTTPManagedAPIProber(0)}
+func NewHandler(store Store, audit auth.AuditRecorder, secrets SecretReferenceResolver) *Handler {
+	return &Handler{
+		store: store, audit: audit, secrets: secrets,
+		managedAPIProber:   NewHTTPManagedAPIProber(0),
+		managedChatLimiter: deps.NewMemoryScopedRequestLimiter(managedChatLimit),
+	}
 }
 
 func (h *Handler) WithRuntimePromptSource(source RuntimePromptSource) *Handler {
@@ -42,6 +47,19 @@ func (h *Handler) WithRuntimePromptSource(source RuntimePromptSource) *Handler {
 
 func (h *Handler) WithManagedAPIChatter(chatter ManagedAPIChatter) *Handler {
 	h.managedAPIChatter = chatter
+	return h
+}
+
+// WithManagedChatLimiter 让同步和流式入口共用额度，内存装配可保留各自的限流器。
+func (h *Handler) WithManagedChatLimiter(limiter deps.ScopedRequestLimiter) *Handler {
+	if limiter != nil {
+		h.managedChatLimiter = limiter
+	}
+	return h
+}
+
+func (h *Handler) WithPanicReporter(report safego.Reporter) *Handler {
+	h.reportPanic = report
 	return h
 }
 

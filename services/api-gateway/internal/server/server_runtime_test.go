@@ -34,7 +34,7 @@ func TestWorkerRuntimeSeparatesReadAndExecutePermissions(t *testing.T) {
 		t.Fatalf("system reader must not claim worker tasks, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	executeRouter := NewRouter(testConfig(), logger.New(io.Discard, "error"), nil, testWorkerAuthStore(t, []string{"ocr:manage"}), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
+	executeRouter := NewRouter(testConfig(), logger.New(io.Discard, "error"), nil, testWorkerAuthStore(t, []string{"worker:execute"}), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
 	executeToken := serverWorkerLogin(t, executeRouter)
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/internal/worker/tasks/claim", strings.NewReader(`{"queue_name":"ocr","worker_service":"ocr-worker","worker_instance_id":"worker-1","limit":1,"lease_seconds":60}`))
 	req.Header.Set("Authorization", "Bearer "+executeToken)

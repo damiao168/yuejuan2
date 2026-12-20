@@ -17,9 +17,9 @@ vi.mock("antd", () => ({
   Input: (props: object) => <input {...props} />,
   Button: ({ children, loading: _loading, type: _type, ...props }: { children: ReactNode; loading?: boolean; type?: string }) => <button {...props}>{children}</button>
 }));
-vi.mock("../../../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
-vi.mock("./FrozenQuestionReference", () => ({ referenceText: (value: unknown) => String(value ?? "") }));
-vi.mock("../../SharedScoreControl", () => ({ SharedScoreControl: ({ value, disabled, rubricPoints, onChange }: {
+vi.mock("../../../../components/common/DeferredMathMarkdown", () => ({ DeferredMathMarkdown: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("../../../shared/referenceText", () => ({ referenceText: (value: unknown) => String(value ?? "") }));
+vi.mock("../../../shared/SharedScoreControl", () => ({ SharedScoreControl: ({ value, disabled, rubricPoints, onChange }: {
   value: { score: number | null }; disabled: boolean; rubricPoints: { id: string }[];
   onChange: (value: { score: number; rubricSelections: Record<string, number> }) => void;
 }) => <div><output aria-label="当前得分">{value.score ?? "未评分"}</output>{[0, 2, 4].map(score => <button key={score} disabled={disabled}
@@ -80,6 +80,22 @@ describe("整区共图独立录分", () => {
   }
   async function settle() { await act(async () => { await vi.advanceTimersByTimeAsync(1200); }); }
   async function confirm() { let result = false; await act(async () => { result = await submitRegion!(); }); return result; }
+  it("整区交分收到精简回执时保留各题的答卷和分派信息", async () => {
+    api.submit.mockImplementation(async (id: string) => ({ task: { id, status: "submitted", revision: 100 } }));
+    await mount(); await click(12, "0分"); await click(13, "2分"); await click(14, "4分");
+    expect(await confirm()).toBe(true);
+    for (const no of [12, 13, 14]) {
+      expect(api.submitted).toHaveBeenCalledWith({ ...context(no).task, status: "submitted", revision: 100 });
+    }
+  });
+  it("其它租户的回执不能更新当前题或继续提交后续题", async () => {
+    api.submit.mockResolvedValueOnce({ task: { id: "t12", tenant_id: "other", status: "submitted", revision: 100 } });
+    await mount(); await click(12, "0分"); await click(13, "2分"); await click(14, "4分");
+    expect(await confirm()).toBe(false);
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    expect(api.submitted).not.toHaveBeenCalled();
+    expect(row(12).textContent).toContain("本题未能提交");
+  });
   it("整区保存保留未改分的采纳事实，当前题和其它题手工改分都清除旧事实", async () => {
     const withAdoption = (no: number) => {
       const value = context(no);
@@ -116,8 +132,8 @@ describe("整区共图独立录分", () => {
     api.submit.mockImplementation(async (id: string) => ({ task: { ...withAdoption(Number(id.slice(1))).task, status: "submitted", revision: 100 } }));
     await mount(withAdoption(12));
     expect(await confirm()).toBe(true);
-    expect(api.submit).toHaveBeenCalledWith("t12", expect.objectContaining({ ai_adoption: { ai_grade_id: "model12", accepted: true } }));
-    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ ai_adoption: { ai_grade_id: "model13", accepted: false } }));
+    expect(api.submit).toHaveBeenCalledWith("t12", expect.objectContaining({ ai_adoption: { ai_grade_id: "model12", accepted: true } }), "tenant");
+    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ ai_adoption: { ai_grade_id: "model13", accepted: false } }), "tenant");
     expect(api.submit.mock.calls.find(([id]) => id === "t14")![1]).not.toHaveProperty("ai_adoption");
   });
   it("整区停止录分只保存各题草稿，重新打开仍恢复零分及其它已存输入", async () => {
@@ -162,7 +178,7 @@ describe("整区共图独立录分", () => {
     await act(async () => { waiting.resolve(); expect(await pending).toBe(true); });
     expect(api.submit).toHaveBeenCalledTimes(3);
     expect(api.save).toHaveBeenCalledWith("t12", expect.objectContaining({ score: 2, expected_revision: 1 }));
-    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score: 0, score_only: true }));
+    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score: 0, score_only: true }), "tenant");
   });
   it("草稿网络失败只重试保存，不出现提交重试或自动交分", async () => {
     api.save.mockRejectedValueOnce(new Error("network"));
@@ -196,7 +212,7 @@ describe("整区共图独立录分", () => {
     expect(api.submit).not.toHaveBeenCalled();
     expect(await confirm()).toBe(false);
     expect(api.save).toHaveBeenCalledWith("t12", expect.objectContaining({ score: 2, expected_revision: 0, rubric_selections: [{ point_id: "p12", score: 2 }] }));
-    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score_only: true, score: 0, expected_revision: 13, rubric_selections: [] }));
+    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score_only: true, score: 0, expected_revision: 13, rubric_selections: [] }), "tenant");
     expect(row(12).textContent).toContain("已提交");
     expect(row(13).textContent).toContain("已提交");
     expect(row(14).querySelector("output")?.textContent).toBe("4");
@@ -241,7 +257,7 @@ describe("整区共图独立录分", () => {
     expect(api.submit).not.toHaveBeenCalled();
     await click(12, "0分"); await click(14, "2分");
     expect(await confirm()).toBe(true);
-    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score: 4, score_only: true, rubric_selections: [] }));
+    expect(api.submit).toHaveBeenCalledWith("t13", expect.objectContaining({ score: 4, score_only: true, rubric_selections: [] }), "tenant");
   });
 
   it("历史已提交行缺少正式得分时不展示空草稿为未评分", async () => {

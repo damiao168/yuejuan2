@@ -2,13 +2,15 @@ package subjective
 
 import (
 	"crypto/sha256"
-	"edugrade-enterprise/services/api-gateway/internal/aieligibility"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"encoding/hex"
 	"encoding/json"
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"edugrade-enterprise/services/api-gateway/internal/aieligibility"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
 // 标识检查后按题目、细则、模型策略的顺序检查评分上下文，多个缺陷仍返回原来的首个错误。
@@ -25,10 +27,8 @@ func validateGradingAgentV2Context(input AdapterInput, policy ModelPolicy) error
 		!gradingAgentV2QuestionTypes[questionType] ||
 		!boundedNonBlank(input.Question.Stem, 12_000) ||
 		!boundedNonBlank(input.AnswerText, 20_000) ||
-		math.IsNaN(input.Question.Score) ||
-		math.IsInf(input.Question.Score, 0) ||
-		input.Question.Score <= 0 ||
-		input.Question.Score > 1_000 {
+		input.Question.Score == 0 ||
+		gradingevidence.CheckTotalScore(input.Question.Score, 1_000) != "" {
 		return &GradingAgentError{Code: "grading_context_incomplete"}
 	}
 	if !boundedNonBlank(rubricID, 128) ||
@@ -37,11 +37,7 @@ func validateGradingAgentV2Context(input AdapterInput, policy ModelPolicy) error
 		len(input.Rubric.Points) > 100 ||
 		len(input.Rubric.Deductions) > 100 ||
 		len(input.Rubric.Examples) > 100 ||
-		math.IsNaN(input.Rubric.MaxScore) ||
-		math.IsInf(input.Rubric.MaxScore, 0) ||
-		input.Rubric.MaxScore <= 0 ||
-		input.Rubric.MaxScore > 1_000 ||
-		!almostEqual(input.Rubric.MaxScore, input.Question.Score) {
+		!gradingevidence.SameStoredScore(input.Rubric.MaxScore, input.Question.Score) {
 		return &GradingAgentError{Code: "rubric_context_incomplete"}
 	}
 	if !boundedNonBlank(modelVersion, 256) ||
@@ -88,23 +84,17 @@ func validateGradingAgentV2OutputRules(guard PromptGuard, constraint aieligibili
 // 细则点按原顺序投影；ID去空白后判重，各点分值相加仍须等于冻结细则的满分。
 func gradingAgentV2RubricPoints(rubric paper.Rubric) ([]gradingAgentRubricPoint, error) {
 	points := make([]gradingAgentRubricPoint, 0, len(rubric.Points))
-	pointIDs := make(map[string]bool, len(rubric.Points))
-	pointTotal := 0.0
+	normalized := make([]paper.RubricPoint, 0, len(rubric.Points))
 	for _, point := range rubric.Points {
-		pointID := strings.TrimSpace(point.ID)
-		if !boundedNonBlank(pointID, 128) ||
+		point.ID = strings.TrimSpace(point.ID)
+		if !boundedNonBlank(point.ID, 128) ||
 			!boundedNonBlank(point.Description, 4_000) ||
-			pointIDs[pointID] ||
-			math.IsNaN(point.Score) ||
-			math.IsInf(point.Score, 0) ||
-			point.Score <= 0 ||
 			point.Score > 1_000 {
 			return nil, &GradingAgentError{Code: "rubric_context_invalid"}
 		}
-		pointIDs[pointID] = true
-		pointTotal += point.Score
+		normalized = append(normalized, point)
 		points = append(points, gradingAgentRubricPoint{
-			ID:               pointID,
+			ID:               point.ID,
 			Description:      point.Description,
 			Score:            point.Score,
 			Required:         point.Required,
@@ -113,7 +103,7 @@ func gradingAgentV2RubricPoints(rubric paper.Rubric) ([]gradingAgentRubricPoint,
 			MatchPolicy:      "semantic",
 		})
 	}
-	if !almostEqual(pointTotal, rubric.MaxScore) {
+	if total, valid := gradingevidence.RubricPointsTotal(normalized); !valid || !gradingevidence.SameStoredScore(total.Float64(), rubric.MaxScore) {
 		return nil, &GradingAgentError{Code: "rubric_context_invalid"}
 	}
 	return points, nil

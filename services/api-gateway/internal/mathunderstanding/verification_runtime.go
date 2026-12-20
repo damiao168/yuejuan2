@@ -18,6 +18,7 @@ type verifiedRuntimeCompletion struct {
 	Quality            map[string]any
 	LeaseToken         string
 	DurationMS         int
+	PayloadHash        string
 }
 
 // 激活验证结果与完成 worker 租约必须一起成功。
@@ -52,22 +53,37 @@ func (s *MemoryStore) completeVerifiedRuntime(ctx context.Context, runtime *work
 	defer s.mu.Unlock()
 	corrections.mu.RLock()
 	defer corrections.mu.RUnlock()
-	activation, err := s.memoryVerificationActivationLocked(corrections, completion)
-	if err != nil {
-		return Artifact{}, false, err
-	}
 	var derived Artifact
-	err = runtime.RunAtomic(func(tx *workerruntime.MemoryTx) error {
-		var activationErr error
-		derived, activationErr = s.activateMemoryVerificationLocked(completion, activation.superseded)
-		if activationErr != nil {
-			return activationErr
+	var superseded bool
+	err := runtime.RunAtomic(func(tx *workerruntime.MemoryTx) error {
+		task, err := tx.LockTaskForCompletion(ctx, completion.Task.TenantID, completion.Task.ID, completion.LeaseToken)
+		if err != nil {
+			return err
 		}
-		_, err := tx.Complete(ctx, completion.Task.TenantID, completion.Task.ID, verificationCompleteInput(completion.Parent, derived, completion.CorrectionRevision, activation.superseded, completion.LeaseToken, completion.DurationMS))
+		if err := matchMathCompletionAttempt(ctx, task); err != nil {
+			return err
+		}
+		if task.Status == workerruntime.StatusSucceeded {
+			derived, superseded, err = replayVerificationCompletion(task, completion.LeaseToken, completion.PayloadHash, s.mathArtifactLocked(task.TenantID))
+			return err
+		}
+		activation, err := s.memoryVerificationActivationLocked(corrections, completion)
+		if err != nil {
+			return err
+		}
+		superseded = activation.superseded
+		derived, err = s.activateMemoryVerificationLocked(completion, superseded)
+		if err == nil {
+			var receipt workerruntime.CompleteInput
+			receipt, err = completion.receipt(derived, superseded)
+			if err == nil {
+				_, err = tx.Complete(ctx, task.TenantID, task.ID, receipt)
+			}
+		}
+		s.restoreMemoryVerificationActivationLocked(completion, activation, derived, err)
 		return err
 	})
-	s.restoreMemoryVerificationActivationLocked(completion, activation, derived, err)
-	return cloneArtifact(derived), activation.superseded, err
+	return cloneArtifact(derived), superseded, err
 }
 
 func (s *MemoryStore) memoryVerificationActivationLocked(corrections *MemoryCorrectionStore, completion verifiedRuntimeCompletion) (memoryVerificationActivation, error) {
@@ -116,15 +132,24 @@ func (s *MemoryStore) restoreMemoryVerificationActivationLocked(completion verif
 
 func (s *PostgresStore) completeVerifiedRuntime(ctx context.Context, completion verifiedRuntimeCompletion) (Artifact, bool, error) {
 	task, parent, revision := completion.Task, completion.Parent, completion.CorrectionRevision
-	input, quality, lease, duration := completion.Contract, completion.Quality, completion.LeaseToken, completion.DurationMS
+	input, quality := completion.Contract, completion.Quality
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Artifact{}, false, err
 	}
 	defer tx.Rollback()
-	var segmentID string
-	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM answer_segment WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE`, task.TenantID, parent.AnswerSegmentID).Scan(&segmentID); err != nil {
+	if err := lockMathCompletionSegment(ctx, tx, task.TenantID, parent.AnswerSegmentID); err != nil {
 		return Artifact{}, false, err
+	}
+	task, err = workerruntime.LockTaskForCompletionInTx(ctx, tx, task.TenantID, task.ID, completion.LeaseToken)
+	if err != nil {
+		return Artifact{}, false, err
+	}
+	if err := matchMathCompletionAttempt(ctx, task); err != nil {
+		return Artifact{}, false, err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		return replayVerificationCompletion(task, completion.LeaseToken, completion.PayloadHash, s.mathArtifactInTx(ctx, tx, task.TenantID))
 	}
 	var current bool
 	if err = tx.QueryRowContext(ctx, `SELECT is_current FROM math_understanding_artifact WHERE tenant_id=$1::uuid AND id=$2::uuid FOR UPDATE`, task.TenantID, parent.ID).Scan(&current); err != nil {
@@ -138,7 +163,7 @@ func (s *PostgresStore) completeVerifiedRuntime(ctx context.Context, completion 
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM math_understanding_artifact WHERE tenant_id=$1::uuid AND parent_artifact_id=$2::uuid AND correction_revision=$3 AND stage='verified')`, task.TenantID, parent.ID, revision).Scan(&existing); err != nil {
 		return Artifact{}, false, err
 	}
-	// 已有同版本结果允许幂等重试；否则父记录已被替代或修订号改变，都不能再激活本次结果。
+	// 同版本证据可能已由其他任务生成。父记录被替代且没有同版本结果，或修订号已改变时，不能激活本次结果。
 	superseded := latestRevision != revision || (!current && !existing)
 	var derived Artifact
 	if !superseded {
@@ -150,7 +175,11 @@ func (s *PostgresStore) completeVerifiedRuntime(ctx context.Context, completion 
 			return Artifact{}, false, workerruntime.ErrConflict
 		}
 	}
-	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, task.TenantID, task.ID, verificationCompleteInput(parent, derived, revision, superseded, lease, duration)); err != nil {
+	receipt, err := completion.receipt(derived, superseded)
+	if err != nil {
+		return Artifact{}, false, err
+	}
+	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, task.TenantID, task.ID, receipt); err != nil {
 		return Artifact{}, false, err
 	}
 	return derived, superseded, tx.Commit()
@@ -164,12 +193,32 @@ func sameDerivedResult(derived Artifact, input CreateArtifactInput, quality map[
 	return errors.Join(err, inputErr, qualityErr, incomingErr) == nil && bytes.Equal(existing, incoming) && bytes.Equal(existingQuality, incomingQuality)
 }
 
-func verificationCompleteInput(parent, derived Artifact, revision int64, superseded bool, lease string, duration int) workerruntime.CompleteInput {
-	result := map[string]any{"correction_revision": revision, "superseded": superseded}
+func (completion verifiedRuntimeCompletion) receipt(derived Artifact, superseded bool) (workerruntime.CompleteInput, error) {
+	result := map[string]any{"correction_revision": completion.CorrectionRevision, "superseded": superseded}
 	if superseded {
-		result["artifact_id"], result["artifact_version"] = parent.ID, parent.Version
+		result["artifact_id"], result["artifact_version"] = completion.Parent.ID, completion.Parent.Version
 	} else {
-		result["artifact_id"], result["artifact_version"], result["parent_artifact_id"] = derived.ID, derived.Version, parent.ID
+		result["artifact_id"], result["artifact_version"], result["parent_artifact_id"] = derived.ID, derived.Version, completion.Parent.ID
 	}
-	return workerruntime.CompleteInput{LeaseToken: lease, ResultSchemaVersion: "math-verification-result-v1", Result: result, DurationMS: duration}
+	if err := recordMathCompletion(result, completion.PayloadHash, derived); err != nil {
+		return workerruntime.CompleteInput{}, err
+	}
+	return workerruntime.CompleteInput{
+		LeaseToken: completion.LeaseToken, ResultSchemaVersion: verificationResultSchema, Result: result, DurationMS: completion.DurationMS,
+	}, nil
+}
+
+func replayVerificationCompletion(task workerruntime.Task, lease, payloadHash string, load mathArtifactLoader) (Artifact, bool, error) {
+	if err := checkMathCompletion(task, lease, verificationResultSchema, payloadHash); err != nil {
+		return Artifact{}, false, err
+	}
+	superseded, ok := task.Result["superseded"].(bool)
+	if !ok {
+		return Artifact{}, false, workerruntime.ErrConflict
+	}
+	if superseded {
+		return Artifact{}, true, nil
+	}
+	artifact, err := replayMathArtifact(task, load)
+	return artifact, false, err
 }

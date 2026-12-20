@@ -96,6 +96,37 @@ func (h *Handler) authorizeManagedBodyResource(w http.ResponseWriter, r *http.Re
 	return true
 }
 
+func (h *Handler) authorizeManagedReviewTasks(w http.ResponseWriter, r *http.Request, taskIDs []string) bool {
+	resolver, supported := h.audit.(auth.ReviewTaskManagementBoundaryResolver)
+	// 内存仓储和旧适配器继续使用单对象解析。空批次沿用存储的输入校验。
+	if !supported || len(taskIDs) == 0 {
+		for _, id := range taskIDs {
+			if !h.authorizeManagedBodyResource(w, r, "review_task", id) {
+				return false
+			}
+		}
+		return true
+	}
+	scope, ok := auth.AccessScopeFromContext(r.Context())
+	if !ok {
+		writeStoreError(w, r, ErrForbidden)
+		return false
+	}
+	boundaries, err := resolver.ResolveReviewTaskManagementBoundaries(r.Context(), scope, taskIDs)
+	if err != nil {
+		writeStoreError(w, r, ErrForbidden)
+		return false
+	}
+	// 所有任务都必须位于当前管理学校，导航可见或已有个人分派均不扩大管理范围。
+	for _, id := range taskIDs {
+		if !auth.AllowsManagedResourceBoundary(scope, boundaries[id]) {
+			writeStoreError(w, r, ErrForbidden)
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) authorizeArbitrationManager(w http.ResponseWriter, r *http.Request, user auth.User) bool {
 	if arbitrationManagerScoped(user) {
 		return true
@@ -109,9 +140,7 @@ func canViewOriginalReviewImage(user auth.User) bool {
 	if !hasAnyRole(user, "platform_admin", "tenant_admin", "school_admin") {
 		return false
 	}
-	return auth.HasPermission(user, "review:manage") ||
-		auth.HasPermission(user, "evidence:manage") ||
-		auth.HasPermission(user, "tenant:manage")
+	return auth.HasPermission(user, "review:manage") || auth.HasPermission(user, "evidence:manage")
 }
 
 func hasAnyRole(user auth.User, roles ...string) bool {

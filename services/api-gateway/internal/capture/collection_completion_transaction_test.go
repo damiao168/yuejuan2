@@ -76,6 +76,13 @@ type collectionSQLConnection struct {
 	activeTx *collectionSQLTransaction
 }
 
+func (*collectionSQLConnection) CheckNamedValue(value *driver.NamedValue) error {
+	if _, ok := value.Value.([]string); ok {
+		return nil
+	}
+	return driver.ErrSkip
+}
+
 func (c *collectionSQLConnection) Prepare(string) (driver.Stmt, error) {
 	return nil, c.probe.reject("unexpected collection prepared statement")
 }

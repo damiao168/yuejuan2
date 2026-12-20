@@ -116,9 +116,6 @@ func importDataset(
 		return importResult{}, fmt.Errorf("lock answer sheet template: %w", err)
 	}
 	templateHash := nestedStringField(lockedResponse, "template", "content_hash")
-	if err = addAnswerAreaCompatibilityAliases(ctx, db, tenantID, examID); err != nil {
-		return importResult{}, err
-	}
 	if _, err = client.json(ctx, http.MethodPost, examRoutePrefix+examID+"/readiness/confirm", map[string]any{}, http.StatusOK); err != nil {
 		return importResult{}, fmt.Errorf("confirm exam readiness: %w", err)
 	}
@@ -261,10 +258,7 @@ func createImportQuestions(ctx context.Context, client *apiClient, examID, paper
 		if !ok {
 			return importQuestionBindings{}, fmt.Errorf("missing region for %s", question.QuestionNo)
 		}
-		pageNo := 1
-		if questionNumber(question.QuestionNo) >= 17 {
-			pageNo = 2
-		}
+		pageNo := simulationQuestionPage(question.QuestionNo)
 		response, createErr := client.json(ctx, http.MethodPost, examRoutePrefix+examID+"/questions", map[string]any{
 			"exam_paper_id":    paperID,
 			"question_no":      question.QuestionNo,

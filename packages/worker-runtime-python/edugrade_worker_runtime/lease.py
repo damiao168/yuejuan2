@@ -1,12 +1,46 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Self
 
+from .health import WorkerHealth, active_worker_health
+from .tracing import validated_trace_id
+
 LEASE_LOST_HTTP_STATUSES = frozenset({403, 404, 409})
+
+
+@dataclass(frozen=True, slots=True)
+class TaskLeaseContext:
+    """记录一次任务认领的租约身份和追踪信息，供心跳和业务请求共用。"""
+
+    task_id: str
+    lease_token: str = field(repr=False)
+    worker_service: str
+    worker_id: str
+    trace_id: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trace_id", validated_trace_id(self.trace_id))
+
+    def capability_headers(self) -> dict[str, str]:
+        # 追踪值只用于关联日志，不能参与租约授权。
+        return {
+            "X-EduGrade-Worker-Task-ID": self.task_id,
+            "X-EduGrade-Worker-Lease-Token": self.lease_token,
+            "X-EduGrade-Worker-Service": self.worker_service,
+            "X-EduGrade-Worker-Instance-ID": self.worker_id,
+        }
+
+    def failure_idempotency_key(self) -> str:
+        """通用任务失败由网关按键检查重放。同一租约复用键，重新认领后使用新键。"""
+        identity = json.dumps([self.task_id, self.lease_token], separators=(",", ":"))
+        return "worker-failure:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def validate_lease_timing(lease_seconds: int, heartbeat_interval: float, heartbeat_timeout: float) -> None:
@@ -54,11 +88,13 @@ class LeaseHeartbeat:
         self._thread: threading.Thread | None = None
         self._error: Exception | None = None
         self._last_success = time.monotonic()
+        self._worker_health: WorkerHealth | None = None
 
     def __enter__(self) -> Self:
+        # 后台线程不会继承轮询上下文，续租开始前捕获当前 Worker 的健康标记。
+        self._worker_health = active_worker_health.get()
         # 先同步确认能续租，再让调用方开始处理；首次失败不交给后台线程吞掉。
-        self._send_callback()
-        self._last_success = time.monotonic()
+        self._renew()
         self._thread = threading.Thread(target=self._run, name=self.thread_name, daemon=True)
         self._thread.start()
         return self
@@ -90,12 +126,18 @@ class LeaseHeartbeat:
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
             try:
-                self._send_callback()
-                self._last_success = time.monotonic()
+                self._renew()
             except Exception as exc:  # noqa: BLE001 - 传输层可能抛出不同类型的失败。
                 if lease_is_lost(exc) or self._renewal_window_exhausted():
                     self._error = exc
                     return
+
+    def _renew(self) -> None:
+        self._send_callback()
+        self._last_success = time.monotonic()
+        # 持有活跃租约的长任务在轮询暂停时仍可报告健康。已停止续租的任务忽略迟到的响应。
+        if self._worker_health is not None and not self._stop.is_set():
+            self._worker_health.record()
 
     def _renewal_window_exhausted(self) -> bool:
         # 秒数预算须容纳下一次等待和完整请求；单调时钟不受系统时间校准影响。

@@ -10,6 +10,9 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+
+	"github.com/google/uuid"
 )
 
 type Handler struct {
@@ -70,17 +73,42 @@ func (h *Handler) ListObservations(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusForbidden, "seed_quality_access_denied", "authenticated collection scope is required")
 		return
 	}
+	query := r.URL.Query()
+	limit, err := pagination.Limit(query.Get("limit"), 100, 200)
+	if err != nil {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "limit must be between 1 and 200")
+		return
+	}
+	cursor, err := pagination.Decode(query.Get("cursor"))
+	if err == nil && cursor.ID != "" {
+		var id uuid.UUID
+		id, err = uuid.Parse(cursor.ID)
+		cursor.ID = id.String()
+	}
+	if err != nil {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	resolver, _ := h.audit.(auth.ResourceBoundaryResolver)
 	items, err := h.service.ListObservations(r.Context(), user.TenantID, ObservationFilter{
-		Access: auth.ExamCollectionAccess{Scope: &scope, Resolver: resolver, Management: true},
-		ExamID: strings.TrimSpace(r.URL.Query().Get("exam_id")), QuestionID: strings.TrimSpace(r.URL.Query().Get("question_id")),
-		GraderID: strings.TrimSpace(r.URL.Query().Get("grader_id")),
+		Access:     auth.ExamCollectionAccess{Scope: &scope, Resolver: resolver, Management: true},
+		ExamID:     strings.TrimSpace(query.Get("exam_id")),
+		QuestionID: strings.TrimSpace(query.Get("question_id")),
+		GraderID:   strings.TrimSpace(query.Get("grader_id")),
+		Limit:      limit + 1,
+		After:      cursor,
 	})
 	if err != nil {
 		writeHandlerError(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"observations": items})
+	hasMore, nextCursor := len(items) > limit, ""
+	if hasMore {
+		items = items[:limit]
+		last := items[len(items)-1]
+		nextCursor = pagination.Encode(last.ObservedAt, last.ID)
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"observations": items, "has_more": hasMore, "next_cursor": nextCursor})
 }
 
 func currentUser(w http.ResponseWriter, r *http.Request) (auth.User, bool) {

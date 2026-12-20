@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"github.com/google/uuid"
 )
@@ -24,10 +25,19 @@ type ResourceBoundary struct {
 	StudentID    string
 	SubmissionID string
 	AssignedTo   string
+	// 仲裁收据绑定双评会话和题段。其它资源不填这两列，保留已有 v2 指纹。
+	DoubleMarkSessionID string `json:",omitempty"`
+	AnswerSegmentID     string `json:",omitempty"`
+	// 提交状态决定只回放还是允许执行，不参与请求指纹。
+	TaskStatus string `json:"-"`
 }
 
 type ResourceBoundaryResolver interface {
 	ResolveResourceBoundary(ctx context.Context, scope AccessScope, resourceType, resourceID string) (ResourceBoundary, error)
+}
+
+type ReviewTaskManagementBoundaryResolver interface {
+	ResolveReviewTaskManagementBoundaries(ctx context.Context, scope AccessScope, taskIDs []string) (map[string]ResourceBoundary, error)
 }
 
 // AllowsManagedResourceBoundary 用于整校业务管理，不能用考试可见或具体任务分派代替管理授权。
@@ -190,11 +200,29 @@ var resourceSegmentTypes = map[string]string{
 	"math-understanding": "math_understanding", "ai-human-disagreements": "ai_human_disagreement",
 }
 
-// RequireRequestResourceBoundary 对 ServeMux 注册且可识别的路径变量统一执行对象边界检查；
-// 集合路由和工作器内部路由不解释为对象 ID。
+// RequireRequestResourceBoundary 逐个核对路径变量的声明，再解析通用对象的边界。
+// 领域委托的参数由具体入口检查，工作器内部路由由任务能力约束。
 func RequireRequestResourceBoundary(resolver ResourceBoundaryResolver) func(http.Handler) http.Handler {
+	return requireRequestResourceBoundary(resolver, "")
+}
+
+// RequireReviewSubmissionBoundary 只供阅卷提交路由使用。下游幂等层须处理仅允许重放的授权，不能直接调用写入处理器。
+func RequireReviewSubmissionBoundary(resolver ResourceBoundaryResolver) func(http.Handler) http.Handler {
+	return requireRequestResourceBoundary(resolver, "review_task")
+}
+
+// RequireArbitrationSubmissionBoundary 只供仲裁提交入口使用。已提交任务仅允许下游幂等层查本人终分回执。
+func RequireArbitrationSubmissionBoundary(resolver ResourceBoundaryResolver) func(http.Handler) http.Handler {
+	return requireRequestResourceBoundary(resolver, "arbitration_task")
+}
+
+func requireRequestResourceBoundary(resolver ResourceBoundaryResolver, submissionType string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !requestParameterPolicyAllows(r) {
+				writeUndeclaredRequestParameters(w, r)
+				return
+			}
 			if resolver == nil || strings.HasPrefix(r.URL.Path, "/api/v1/internal/") {
 				next.ServeHTTP(w, r)
 				return
@@ -204,47 +232,68 @@ func RequireRequestResourceBoundary(resolver ResourceBoundaryResolver) func(http
 				httpx.Error(w, r, http.StatusForbidden, "access_scope_forbidden", "resource is outside the current data access scope")
 				return
 			}
-			if !checkRequestResourceBoundaries(resolver, w, r, scope) {
+			boundaries, submission, ok := checkRequestResourceBoundaries(resolver, w, r, scope, submissionType)
+			if !ok {
 				return
 			}
-			next.ServeHTTP(w, r)
+			if submission.boundary.ResourceID != "" {
+				r = r.WithContext(context.WithValue(r.Context(), taskSubmissionBoundaryKey{}, submission))
+			}
+			next.ServeHTTP(w, withAuthorizedRequestBoundaries(r, scope, resolver, boundaries))
 		})
 	}
 }
 
-func checkRequestResourceBoundaries(resolver ResourceBoundaryResolver, w http.ResponseWriter, r *http.Request, scope AccessScope) bool {
-	for _, target := range requestBoundaryTargets(r) {
-		boundary, err := resolver.ResolveResourceBoundary(r.Context(), scope, target.resourceType, target.resourceID)
+func checkRequestResourceBoundaries(resolver ResourceBoundaryResolver, w http.ResponseWriter, r *http.Request, scope AccessScope, submissionType string) (requestBoundaries, taskSubmissionBoundary, bool) {
+	targets := requestBoundaryTargets(r)
+	var submission taskSubmissionBoundary
+	if len(targets) == 0 {
+		return nil, submission, true
+	}
+	previous := authorizedRequestBoundariesForScope(r.Context(), scope, resolver)
+	boundaries := make(requestBoundaries, len(targets))
+	for _, target := range targets {
+		if _, exists := boundaries[target]; exists {
+			continue
+		}
+		boundary, found := previous[target]
+		var err error
+		if !found {
+			boundary, err = resolver.ResolveResourceBoundary(r.Context(), scope, target.resourceType, target.resourceID)
+		}
 		if errors.Is(err, ErrResourceBoundaryNotFound) {
 			httpx.Error(w, r, http.StatusNotFound, "resource_not_found", "resource not found")
-			return false
+			return nil, submission, false
 		}
 		if err != nil {
 			httpx.Error(w, r, http.StatusInternalServerError, "resource_scope_lookup_failed", "failed to resolve resource data scope")
-			return false
+			return nil, submission, false
 		}
+		// 归属可复用，普通读取、管理写入与阅卷提交的权限仍各自判断。
 		allowed := AllowsResourceBoundary(scope, boundary)
 		if requestNeedsManagement(r, boundary) {
 			allowed = AllowsManagedResourceBoundary(scope, boundary)
 		}
-		if !allowed {
-			var historyErr error
-			allowed, historyErr = allowsSubmittedReviewTaskRead(resolver, r, scope, boundary)
-			if historyErr != nil {
-				httpx.Error(w, r, http.StatusInternalServerError, "resource_scope_lookup_failed", "failed to resolve resource data scope")
-				return false
-			}
+		if submissionType != "" && boundary.ResourceType == submissionType && !scope.syntheticUnbounded {
+			submission, allowed, err = authorizeTaskSubmission(resolver, r, scope, boundary, allowed)
+		} else if !allowed {
+			allowed, err = allowsSubmittedReviewTaskRead(resolver, r, scope, boundary)
+		}
+		if err != nil {
+			httpx.Error(w, r, http.StatusInternalServerError, "resource_scope_lookup_failed", "failed to resolve resource data scope")
+			return nil, submission, false
 		}
 		if !allowed {
 			httpx.Error(w, r, http.StatusForbidden, "access_scope_forbidden", "resource is outside the current data access scope")
-			return false
+			return nil, submission, false
 		}
 		// 先检查访问权限再读取归档事实，不能向越权请求泄露考试是否已归档。
 		if !checkExamArchiveBoundary(resolver, w, r, scope, boundary) {
-			return false
+			return nil, submission, false
 		}
+		boundaries[target] = boundary
 	}
-	return true
+	return boundaries, submission, true
 }
 
 func allowsSubmittedReviewTaskRead(resolver ResourceBoundaryResolver, r *http.Request, scope AccessScope, boundary ResourceBoundary) (bool, error) {
@@ -260,13 +309,18 @@ func allowsSubmittedReviewTaskRead(resolver ResourceBoundaryResolver, r *http.Re
 	return reader.CanReadSubmittedReviewTask(r.Context(), scope.TenantID, boundary.ResourceID, scope.ActorID)
 }
 
-// 本人阅卷、仲裁和申诉处理有独立分派边界；其余对象写操作必须管理所属学校。
+// 本人阅卷、校准、仲裁和申诉处理有独立分派边界；其余对象写操作必须管理所属学校。
 func requestNeedsManagement(r *http.Request, boundary ResourceBoundary) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return false
 	}
 	// 学生申诉只作用于本人已发布成绩，不能要求学生持有整校管理权限。
 	if strings.HasPrefix(r.URL.Path, "/api/v1/student/") {
+		return false
+	}
+	// 阅卷员可以从已分派的考试开启本人校准。替他人开启由处理器检查考试和题目的管理边界。
+	if r.Pattern == "POST /api/v1/exams/{examId}/questions/{questionId}/calibration-sessions" &&
+		(boundary.ResourceType == "exam" || boundary.ResourceType == "question") {
 		return false
 	}
 	switch boundary.ResourceType {
@@ -284,19 +338,38 @@ func requestNeedsManagement(r *http.Request, boundary ResourceBoundary) bool {
 func RequireManagedRequestResourceBoundary(resolver ResourceBoundaryResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !requestParameterPolicyAllows(r) {
+				writeUndeclaredRequestParameters(w, r)
+				return
+			}
 			scope, ok := AccessScopeFromContext(r.Context())
 			if !ok || resolver == nil {
 				httpx.Error(w, r, http.StatusForbidden, "access_scope_forbidden", "management scope is required")
 				return
 			}
-			for _, target := range requestBoundaryTargets(r) {
-				boundary, err := resolver.ResolveResourceBoundary(r.Context(), scope, target.resourceType, target.resourceID)
+			previous := authorizedRequestBoundariesForScope(r.Context(), scope, resolver)
+			targets := requestBoundaryTargets(r)
+			var boundaries requestBoundaries
+			if len(targets) > 0 {
+				boundaries = make(requestBoundaries, len(targets))
+			}
+			for _, target := range targets {
+				if _, exists := boundaries[target]; exists {
+					continue
+				}
+				boundary, found := previous[target]
+				var err error
+				if !found {
+					boundary, err = resolver.ResolveResourceBoundary(r.Context(), scope, target.resourceType, target.resourceID)
+				}
+				// 复用的是归属查询结果；管理权限仍按当前范围单独判断。
 				if err != nil || !AllowsManagedResourceBoundary(scope, boundary) {
 					httpx.Error(w, r, http.StatusForbidden, "access_scope_forbidden", "resource is outside the current management scope")
 					return
 				}
+				boundaries[target] = boundary
 			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withAuthorizedRequestBoundaries(r, scope, resolver, boundaries))
 		})
 	}
 }
@@ -311,15 +384,21 @@ func requestBoundaryTargets(r *http.Request) []requestBoundaryTarget {
 	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
 	out := []requestBoundaryTarget{}
 	for index, part := range patternParts {
-		if index == 0 || !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
+		if index == 0 {
 			continue
 		}
-		resourceType, recognized := resourceSegmentTypes[patternParts[index-1]]
-		if !recognized {
+		param := requestParameterName(part)
+		resourceType := routeResourceParameter(patternParts[index-1], part)
+		if r.Pattern == studentReportRoute && param == "examId" {
+			// 学生转校后，教职工读取报告仍需属于原考试的读取范围。学生自己的已发布历史由报告入口校验。
+			user, _ := UserFromContext(r.Context())
+			if HasPermission(user, "report:read") {
+				resourceType = "exam"
+			}
+		}
+		if resourceType == "" {
 			continue
 		}
-		param := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-		param = strings.TrimSuffix(param, "...")
 		if id := strings.TrimSpace(r.PathValue(param)); id != "" {
 			out = append(out, requestBoundaryTarget{resourceType: resourceType, resourceID: id})
 		}
@@ -338,12 +417,24 @@ func (s *PostgresStore) ResolveResourceBoundary(ctx context.Context, scope Acces
 	boundary := ResourceBoundary{ResourceType: resourceType, ResourceID: resourceID}
 	args := []any{scope.TenantID, resourceID}
 	if strings.Contains(query, "$3") {
-		args = append(args, scope.StudentID)
+		// 旧授权只匹配规范 UUID 文本。空值和非规范值不能取得学生关系，但仍需解析考试的学校和班级。
+		var studentID any
+		if db.IsCanonicalUUID(scope.StudentID) {
+			studentID = scope.StudentID
+		}
+		args = append(args, studentID)
 	}
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(
+	fields := []any{
 		&boundary.TenantID, &boundary.SchoolID, &boundary.GradeID, pqArray(&boundary.ClassIDs),
 		&boundary.ExamID, &boundary.StudentID, &boundary.SubmissionID, &boundary.AssignedTo,
-	)
+	}
+	if resourceType == "review_task" || resourceType == "arbitration_task" {
+		fields = append(fields, &boundary.TaskStatus)
+	}
+	if resourceType == "arbitration_task" {
+		fields = append(fields, &boundary.DoubleMarkSessionID, &boundary.AnswerSegmentID)
+	}
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) && resourceType == "review_task" {
 		boundary.ResourceType = "seed_task"
 		err = s.db.QueryRowContext(ctx, `SELECT st.tenant_id::text,e.school_id::text,''::text,
@@ -362,7 +453,61 @@ WHERE st.tenant_id=$1::uuid AND st.id=$2::uuid GROUP BY st.id,e.id`, scope.Tenan
 	return boundary, err
 }
 
-const examProjection = `e.tenant_id::text,COALESCE(e.school_id::text,''),''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),e.id::text,COALESCE((SELECT $3 WHERE $3<>'' AND EXISTS(SELECT 1 FROM student st LEFT JOIN exam_class x ON x.tenant_id=st.tenant_id AND x.class_id=st.class_id AND x.exam_id=e.id WHERE st.tenant_id=e.tenant_id AND st.id::text=$3 AND (x.id IS NOT NULL OR EXISTS(SELECT 1 FROM submission sx WHERE sx.tenant_id=e.tenant_id AND sx.exam_id=e.id AND sx.student_id=st.id AND sx.deleted_at IS NULL)) AND st.deleted_at IS NULL)),''),''::text,''::text`
+// ResolveReviewTaskManagementBoundaries 提供管理门禁所需的租户和考试学校。普通任务优先，
+// 仅在普通任务不存在时沿用单任务解析的暗样本查找规则。
+func (s *PostgresStore) ResolveReviewTaskManagementBoundaries(ctx context.Context, scope AccessScope, taskIDs []string) (map[string]ResourceBoundary, error) {
+	boundaries := make(map[string]ResourceBoundary, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return boundaries, nil
+	}
+	for _, id := range taskIDs {
+		if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
+			return nil, ErrResourceBoundaryNotFound
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `
+WITH requested AS (
+  SELECT DISTINCT id, id::uuid AS task_id FROM unnest($2::text[]) AS ids(id)
+), ordinary AS (
+  SELECT r.id,t.tenant_id,e.school_id
+  FROM requested r
+  JOIN review_task t ON t.tenant_id=$1::uuid AND t.id=r.task_id AND t.deleted_at IS NULL
+  JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id
+)
+SELECT id,tenant_id::text,school_id::text FROM ordinary
+UNION ALL
+SELECT r.id,t.tenant_id::text,e.school_id::text
+FROM requested r
+JOIN seed_task t ON t.tenant_id=$1::uuid AND t.id=r.task_id
+JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id AND e.deleted_at IS NULL
+WHERE NOT EXISTS (SELECT 1 FROM ordinary WHERE ordinary.id=r.id)
+`, scope.TenantID, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var boundary ResourceBoundary
+		if err := rows.Scan(&boundary.ResourceID, &boundary.TenantID, &boundary.SchoolID); err != nil {
+			return nil, err
+		}
+		boundaries[boundary.ResourceID] = boundary
+	}
+	return boundaries, rows.Err()
+}
+
+// 班级退出考试后，学生仍可凭本人的有效答卷通过考试边界。软删条件放在连接中，避免一并排除这类学生。
+const examProjection = `e.tenant_id::text,COALESCE(e.school_id::text,''),''::text,
+COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),e.id::text,
+COALESCE((SELECT $3::uuid::text WHERE $3::uuid IS NOT NULL AND EXISTS(
+  SELECT 1 FROM student st
+  LEFT JOIN exam_class x ON x.tenant_id=st.tenant_id AND x.class_id=st.class_id AND x.exam_id=e.id AND x.deleted_at IS NULL
+  WHERE st.tenant_id=e.tenant_id AND st.id=$3::uuid AND st.deleted_at IS NULL
+    AND (x.id IS NOT NULL OR EXISTS(
+      SELECT 1 FROM submission sx
+      WHERE sx.tenant_id=e.tenant_id AND sx.exam_id=e.id AND sx.student_id=st.id AND sx.deleted_at IS NULL
+    ))
+)),''),''::text,''::text`
 
 // 每个资源族保留独立查询，未知类型返回空串，由解析入口按资源不存在处理。
 // 查询均使用认证租户作为 $1；考试材料还保留 $3 的学生关系校验。
@@ -441,9 +586,9 @@ func submissionResourceBoundaryQuery(resourceType string) string {
 func gradingResourceBoundaryQuery(resourceType string) string {
 	switch resourceType {
 	case "review_task":
-		return taskBoundaryQuery("review_task")
+		return taskBoundaryQuery("review_task", ",t.status")
 	case "arbitration_task":
-		return taskBoundaryQuery("arbitration_task")
+		return taskBoundaryQuery("arbitration_task", ",t.status,t.double_mark_session_id::text,t.answer_segment_id::text")
 	case "double_mark_session":
 		return examOwnedBoundaryQuery("double_mark_session")
 	case "scoring_rule":
@@ -541,8 +686,8 @@ func capturePageBoundaryQuery(predicate string) string {
 	return `SELECT cp.tenant_id::text,e.school_id::text,''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),e.id::text,COALESCE(s.student_id::text,''),COALESCE(s.id::text,''),''::text FROM capture_page cp JOIN capture_batch b ON b.tenant_id=cp.tenant_id AND b.id=cp.capture_batch_id JOIN exam e ON e.tenant_id=b.tenant_id AND e.id=b.exam_id LEFT JOIN submission s ON s.tenant_id=cp.tenant_id AND s.id=cp.submission_id LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL WHERE cp.tenant_id=$1::uuid AND ` + predicate + ` AND cp.deleted_at IS NULL GROUP BY cp.id,e.id,s.id`
 }
 
-func taskBoundaryQuery(table string) string {
-	return `SELECT t.tenant_id::text,e.school_id::text,''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),t.exam_id::text,COALESCE(s.student_id::text,''),t.submission_id::text,COALESCE(t.assigned_to::text,'') FROM ` + table + ` t JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id LEFT JOIN submission s ON s.tenant_id=t.tenant_id AND s.id=t.submission_id LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL WHERE t.tenant_id=$1::uuid AND t.id=$2::uuid AND t.deleted_at IS NULL GROUP BY t.id,e.id,s.id`
+func taskBoundaryQuery(table string, extraFields string) string {
+	return `SELECT t.tenant_id::text,e.school_id::text,''::text,COALESCE(array_agg(DISTINCT ec.class_id::text) FILTER(WHERE ec.class_id IS NOT NULL),'{}'),t.exam_id::text,COALESCE(s.student_id::text,''),t.submission_id::text,COALESCE(t.assigned_to::text,'')` + extraFields + ` FROM ` + table + ` t JOIN exam e ON e.tenant_id=t.tenant_id AND e.id=t.exam_id LEFT JOIN submission s ON s.tenant_id=t.tenant_id AND s.id=t.submission_id LEFT JOIN exam_class ec ON ec.tenant_id=e.tenant_id AND ec.exam_id=e.id AND ec.deleted_at IS NULL WHERE t.tenant_id=$1::uuid AND t.id=$2::uuid AND t.deleted_at IS NULL GROUP BY t.id,e.id,s.id`
 }
 
 func examOwnedBoundaryQuery(table string) string {

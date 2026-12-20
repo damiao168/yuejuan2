@@ -17154,24 +17154,7 @@
             "exams": {
               "type": "array",
               "items": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "name",
-                  "status"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": true
+                "$ref": "#/components/schemas/ExamSessionChild"
               }
             }
           }
@@ -17192,24 +17175,7 @@
             "submissions": {
               "type": "array",
               "items": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "exam_id",
-                  "status"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "exam_id": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": true
+                "$ref": "#/components/schemas/ExamSubmissionRow"
               }
             }
           }
@@ -26905,8 +26871,7 @@
       "required": [
         "subject",
         "total_score",
-        "duration_minutes",
-        "sections"
+        "duration_minutes"
       ],
       "properties": {
         "subject": {
@@ -41396,6 +41361,91 @@
         }
       },
       "additionalProperties": false
+    },
+    "ExamSubmissionRow": {
+      "type": "object",
+      "required": [
+        "id",
+        "tenant_id",
+        "exam_id",
+        "source_type",
+        "status",
+        "expected_page_count",
+        "actual_page_count",
+        "quality_status",
+        "quality_issues",
+        "collected_by",
+        "revision",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tenant_id": {
+          "type": "string"
+        },
+        "exam_id": {
+          "type": "string"
+        },
+        "student_id": {
+          "type": "string"
+        },
+        "candidate_no": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "expected_page_count": {
+          "type": "integer"
+        },
+        "actual_page_count": {
+          "type": "integer"
+        },
+        "quality_status": {
+          "type": "string"
+        },
+        "quality_issues": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "collected_by": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
     }
   }
 }

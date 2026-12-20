@@ -15,7 +15,7 @@ vi.mock("antd", async () => {
     Space: (props: Record<string, unknown>) => React.createElement("div", {}, props.children as ReactNode)
   };
 });
-vi.mock("../../../../components/ResponsiveTable", () => ({ ResponsiveTable: () => <div>各题进度表</div> }));
+vi.mock("../../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: () => <div>各题进度表</div> }));
 
 function reviewItems(): ScoringRunItem[] {
   const items = [

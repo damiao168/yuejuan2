@@ -1,6 +1,8 @@
+mod desktop_accounts;
 mod durable_commands;
 mod durable_store;
 mod scanner;
+mod sqlite_migrations;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -18,10 +20,6 @@ const MAX_SERVER_URL_BYTES: usize = 2 * 1024;
 const MAX_TENANT_CODE_BYTES: usize = 128;
 const MAX_USERNAME_BYTES: usize = 256;
 const MAX_PASSWORD_BYTES: usize = 1024;
-#[cfg(windows)]
-const CREDENTIAL_SERVICE: &str = "com.edugrade.enterprise.desktop";
-#[cfg(windows)]
-const CREDENTIAL_ACCOUNT: &str = "desktop-auto-login";
 
 static SENSITIVE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -52,7 +50,7 @@ struct RuntimeDiagnostics {
 }
 
 #[derive(Deserialize, Serialize)]
-struct StoredDesktopCredentials {
+pub(crate) struct StoredDesktopCredentials {
     server_url: String,
     tenant_code: String,
     username: String,
@@ -134,6 +132,13 @@ fn validate_server_url(value: &str) -> Result<(), String> {
     let parsed = Url::parse(value.trim()).map_err(|_| "credential server_url is invalid")?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("credential server_url must not contain user information".into());
+    }
+    if parsed.query().is_some_and(|query| !query.is_empty())
+        || parsed
+            .fragment()
+            .is_some_and(|fragment| !fragment.is_empty())
+    {
+        return Err("credential server_url must not contain a query or fragment".into());
     }
     match parsed.scheme() {
         "https" => Ok(()),
@@ -301,67 +306,6 @@ fn reject_symbolic_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn save_desktop_credentials(credentials: StoredDesktopCredentials) -> Result<(), String> {
-    credentials.validate()?;
-    #[cfg(windows)]
-    {
-        let entry = credential_entry()?;
-        let mut payload = serde_json::to_string(&credentials).map_err(|err| err.to_string())?;
-        let result = entry.set_password(&payload).map_err(|err| err.to_string());
-        payload.zeroize();
-        result
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Windows Credential Manager is unavailable on this platform".into())
-    }
-}
-
-#[tauri::command]
-fn load_desktop_credentials() -> Result<Option<StoredDesktopCredentials>, String> {
-    #[cfg(windows)]
-    {
-        let entry = credential_entry()?;
-        let mut payload = match entry.get_password() {
-            Ok(payload) => payload,
-            Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let parsed = serde_json::from_str::<StoredDesktopCredentials>(&payload)
-            .map_err(|_| "stored desktop credentials are invalid".to_string());
-        payload.zeroize();
-        let credentials = parsed?;
-        credentials.validate()?;
-        Ok(Some(credentials))
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Windows Credential Manager is unavailable on this platform".into())
-    }
-}
-
-#[tauri::command]
-fn delete_desktop_credentials() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let entry = credential_entry()?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Windows Credential Manager is unavailable on this platform".into())
-    }
-}
-
-#[cfg(windows)]
-fn credential_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_ACCOUNT).map_err(|err| err.to_string())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(error) = tauri::Builder::default()
@@ -373,7 +317,6 @@ pub fn run() {
             durable_commands::list_archived_cleanup_candidates,
             durable_commands::cleanup_archived_originals,
             durable_commands::authorize_offline_access,
-            durable_commands::read_offline_access,
             durable_commands::unlock_offline_access,
             durable_commands::revoke_offline_access,
             capability_statuses,
@@ -400,9 +343,10 @@ pub fn run() {
             runtime_diagnostics,
             append_local_log,
             clear_local_logs,
-            save_desktop_credentials,
-            load_desktop_credentials,
-            delete_desktop_credentials
+            desktop_accounts::list_desktop_accounts,
+            desktop_accounts::save_desktop_credentials,
+            desktop_accounts::load_desktop_credentials,
+            desktop_accounts::delete_desktop_credentials
         ])
         .run(tauri::generate_context!())
     {
@@ -446,5 +390,6 @@ mod tests {
         assert!(validate_server_url("http://[::ffff:127.0.0.1]").is_err());
         assert!(validate_server_url("http://grading.example.edu").is_err());
         assert!(validate_server_url("https://user:password@example.edu").is_err());
+        assert!(validate_server_url("https://example.edu?session=value").is_err());
     }
 }

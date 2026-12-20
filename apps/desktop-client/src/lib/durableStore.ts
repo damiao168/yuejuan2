@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeNative as invoke, invokeNativeScoped, invokeRawSpoolChunk, type NativeResult, type ScopedArgs, type ScopedCommand } from "./nativeInvoke";
 import { sha256ForFile, type CaptureUploadSource } from "../api/captureUploads";
 import type { OfflineDraftRecord, OfflineSyncStatus, ScanQualityCheck, SyncQueueItem } from "../types";
-import { isTauriRuntime } from "./localRuntime";
+import { isTauriRuntime, type DesktopAccountScope } from "./localRuntime";
 
 /**
  * Windows 扫描站的原生存储边界。
@@ -37,7 +37,7 @@ export interface DurableSpoolFile {
   chunkSize: number;
 }
 
-interface SpoolAssetSession {
+export interface SpoolAssetSession {
   localAssetId: string;
   chunkSize: number;
   confirmedOffset: number;
@@ -49,6 +49,8 @@ export function hasDurableDesktopStore() {
 }
 
 let activeSessionId: string | null = null;
+// 退出命令在绑定队列尾部读取该值，涵盖原生绑定成功但尚未发布到页面的续期租约。
+let nativeSessionId: string | null = null;
 // 原生绑定按顺序执行，版本号只允许最后一次登录接管当前会话，避免快速切换账号时串用本地数据。
 let transitionVersion = 0;
 let sessionTransition: Promise<void> = Promise.resolve();
@@ -58,9 +60,9 @@ function requireSessionId(): string {
   return activeSessionId;
 }
 
-export function invokeScoped<T>(command: string, args: Record<string, unknown> = {}, sessionId = requireSessionId()): Promise<T> {
+export function invokeScoped<Name extends ScopedCommand>(command: Name, args: ScopedArgs<Name>, sessionId = requireSessionId()): Promise<NativeResult<Name>> {
   if (activeSessionId !== sessionId) return Promise.reject(new Error("登录账号已切换，本地操作已停止。"));
-  return invoke<T>(command, { ...args, sessionId });
+  return invokeNativeScoped(command, args, sessionId);
 }
 
 export async function bindDurableSession(server: string, tenantId: string, actorId: string): Promise<string> {
@@ -69,7 +71,8 @@ export async function bindDurableSession(server: string, tenantId: string, actor
   activeSessionId = null;
   let boundSessionId: string | null = null;
   sessionTransition = sessionTransition.catch(() => undefined).then(async () => {
-    const sessionId = await invoke<string>("bind_durable_session", { server, tenantId, actorId });
+    const sessionId = await invoke("bind_durable_session", { server, tenantId, actorId });
+    nativeSessionId = sessionId;
     if (version === transitionVersion) {
       activeSessionId = sessionId;
       boundSessionId = sessionId;
@@ -80,18 +83,19 @@ export async function bindDurableSession(server: string, tenantId: string, actor
   return boundSessionId;
 }
 
-export async function clearDurableSession(): Promise<void> {
+export async function clearDurableSession(scope?: DesktopAccountScope): Promise<void> {
   if (!isTauriRuntime()) return;
   ++transitionVersion;
   activeSessionId = null;
-  sessionTransition = sessionTransition.catch(() => undefined).then(() => invoke<void>("clear_durable_session"));
+  sessionTransition = sessionTransition.catch(() => undefined).then(async () => {
+    if (scope) await invoke("clear_durable_session", { scope, sessionId: nativeSessionId });
+    else await invoke("clear_durable_session");
+    nativeSessionId = null;
+  });
   await sessionTransition;
 }
 
-export interface OfflineAccess {
-  server: string;
-  tenantId: string;
-  actorId: string;
+export interface OfflineAccess extends DesktopAccountScope {
   tenantCode: string;
   username: string;
   displayName: string;
@@ -101,16 +105,12 @@ export interface OfflineAccess {
 
 export async function authorizeOfflineAccess(access: OfflineAccess, sessionId: string): Promise<OfflineAccess> {
   requireDurableRuntime();
-  return invokeScoped<OfflineAccess>("authorize_offline_access", { access }, sessionId);
+  return invokeScoped("authorize_offline_access", { access }, sessionId);
 }
-export async function readOfflineAccess(): Promise<OfflineAccess | null> {
+export async function revokeOfflineAccess(scope: DesktopAccountScope, sessionId?: string): Promise<void> {
   requireDurableRuntime();
-  return invoke<OfflineAccess | null>("read_offline_access");
-}
-export async function revokeOfflineAccess(sessionId?: string): Promise<void> {
-  requireDurableRuntime();
-  if (sessionId) await invokeScoped("revoke_offline_access", {}, sessionId);
-  else await invoke("revoke_offline_access", { sessionId: null });
+  if (sessionId) await invokeScoped("revoke_offline_access", { scope }, sessionId);
+  else await invoke("revoke_offline_access", { scope, sessionId: null });
 }
 export async function unlockOfflineAccess(access: OfflineAccess): Promise<{ sessionId: string; access: OfflineAccess }> {
   requireDurableRuntime();
@@ -118,7 +118,8 @@ export async function unlockOfflineAccess(access: OfflineAccess): Promise<{ sess
   activeSessionId = null;
   let result: { sessionId: string; access: OfflineAccess } | null = null;
   sessionTransition = sessionTransition.catch(() => undefined).then(async () => {
-    const [sessionId, stored] = await invoke<[string, OfflineAccess]>("unlock_offline_access", { server: access.server, tenantId: access.tenantId, actorId: access.actorId });
+    const [sessionId, stored] = await invoke("unlock_offline_access", { server: access.server, tenantId: access.tenantId, actorId: access.actorId });
+    nativeSessionId = sessionId;
     if (version === transitionVersion) { activeSessionId = sessionId; result = { sessionId, access: stored }; }
   });
   await sessionTransition;
@@ -131,11 +132,14 @@ export async function claimLegacyDurableStore(expectedSessionId: string): Promis
   await invokeScoped("claim_legacy_durable_store", {}, expectedSessionId);
 }
 
+const LEGACY_UPLOAD_PART_BYTES = 4 * 1024 * 1024;
+const NATIVE_UPLOAD_PART_BYTES = 5 * 1024 * 1024;
+
 export async function spoolScanAsset(input: SpoolAssetInput, expectedSessionId?: string): Promise<SyncQueueItem> {
   requireDurableRuntime();
   const sessionId = expectedSessionId ?? requireSessionId();
   const sha256 = await sha256ForFile(input.file);
-  const session = await invokeScoped<SpoolAssetSession>("begin_spool_local_asset", {
+  const session = await invokeScoped("begin_spool_local_asset", {
     input: {
       filename: input.file.name,
       mime: input.file.type || inferContentType(input.file.name),
@@ -155,20 +159,28 @@ export async function spoolScanAsset(input: SpoolAssetInput, expectedSessionId?:
   let offset = session.confirmedOffset;
   // 续写位置以原生存储已确认的偏移为准；只有完整写入后才把扫描原件加入队列。
   while (offset < input.file.size) {
-    const end = Math.min(offset + session.chunkSize, input.file.size);
-    const bytes = Array.from(new Uint8Array(await input.file.slice(offset, end).arrayBuffer()));
-    offset = await invokeScoped<number>("write_spool_local_asset_chunk", {
-      localAssetId: session.localAssetId,
-      offset,
-      bytes
-    }, sessionId);
+    // 写片不要跨越两种网关分片的边界，避免续传相邻分片时反复解密同一个密文块。
+    const end = Math.min(
+      input.file.size,
+      offset + session.chunkSize,
+      offset + LEGACY_UPLOAD_PART_BYTES - (offset % LEGACY_UPLOAD_PART_BYTES),
+      offset + NATIVE_UPLOAD_PART_BYTES - (offset % NATIVE_UPLOAD_PART_BYTES)
+    );
+    const bytes = await input.file.slice(offset, end).arrayBuffer();
+    // 文件切片等待期间可能已经换了账号。会话 ID 放在请求头，正文只传原始字节。
+    if (activeSessionId !== sessionId) throw new Error("登录账号已切换，本地操作已停止。");
+    offset = await invokeRawSpoolChunk(bytes, {
+      "x-edugrade-session-id": sessionId,
+      "x-edugrade-local-asset-id": session.localAssetId,
+      "x-edugrade-chunk-offset": String(offset)
+    });
   }
-  return invokeScoped<SyncQueueItem>("complete_spool_local_asset", { localAssetId: session.localAssetId }, sessionId);
+  return invokeScoped("complete_spool_local_asset", { localAssetId: session.localAssetId }, sessionId);
 }
 
 export async function listDurableScanQueue(expectedSessionId?: string): Promise<SyncQueueItem[]> {
   requireDurableRuntime();
-  return invokeScoped<SyncQueueItem[]>("list_durable_scan_queue", {}, expectedSessionId);
+  return invokeScoped("list_durable_scan_queue", {}, expectedSessionId);
 }
 
 export interface DurableStorageUsage { spoolBytes: number; databaseBytes: number; freeBytes: number | null; assetCount: number }
@@ -203,7 +215,7 @@ export async function removeUnstartedScanQueueItem(id: string, sessionId: string
 export async function loadDurableSpoolFile(localAssetId: string, expectedSessionId?: string): Promise<CaptureUploadSource> {
   requireDurableRuntime();
   const sessionId = expectedSessionId ?? requireSessionId();
-  const stored = await invokeScoped<DurableSpoolFile>("read_durable_local_asset", { localAssetId }, sessionId);
+  const stored = await invokeScoped("read_durable_local_asset", { localAssetId }, sessionId);
   return {
     name: stored.filename,
     type: stored.mime,
@@ -215,10 +227,10 @@ export async function loadDurableSpoolFile(localAssetId: string, expectedSession
       let offset = start;
       while (offset < end) {
         const length = Math.min(stored.chunkSize, end - offset);
-        const bytes = await invokeScoped<number[]>("read_durable_local_asset_chunk", { localAssetId, offset, length }, sessionId);
-        if (bytes.length !== length) throw new Error("本地扫描原件分块不完整");
-        parts.push(new Uint8Array(bytes));
-        offset += bytes.length;
+        const bytes = await invokeScoped("read_durable_local_asset_chunk", { localAssetId, offset, length }, sessionId);
+        if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== length) throw new Error("本地扫描原件分块不完整");
+        parts.push(bytes);
+        offset += bytes.byteLength;
       }
       return new Blob(parts, { type: stored.mime });
     }
@@ -232,12 +244,12 @@ export async function saveDurableDraft(record: OfflineDraftRecord, expectedSessi
 
 export async function listDurableDraftEnvelopes(expectedSessionId?: string): Promise<DurableDraftEnvelope[]> {
   requireDurableRuntime();
-  return invokeScoped<DurableDraftEnvelope[]>("list_durable_drafts", {}, expectedSessionId);
+  return invokeScoped("list_durable_drafts", {}, expectedSessionId);
 }
 
 export async function loadDurableDraft(taskId: string, expectedSessionId?: string): Promise<OfflineDraftRecord | null> {
   requireDurableRuntime();
-  return invokeScoped<OfflineDraftRecord | null>("load_durable_draft", { taskId }, expectedSessionId);
+  return invokeScoped("load_durable_draft", { taskId }, expectedSessionId);
 }
 
 export async function updateDurableDraftStatus(taskId: string, patch: { syncStatus: OfflineSyncStatus; syncMessage?: string }, expectedSessionId?: string): Promise<void> {
@@ -247,7 +259,7 @@ export async function updateDurableDraftStatus(taskId: string, patch: { syncStat
 
 export async function purgeExpiredDurableDrafts(now = new Date(), expectedSessionId?: string): Promise<number> {
   requireDurableRuntime();
-  return invokeScoped<number>("purge_expired_durable_drafts", { now: now.toISOString() }, expectedSessionId);
+  return invokeScoped("purge_expired_durable_drafts", { now: now.toISOString() }, expectedSessionId);
 }
 
 export interface DurableDraftEnvelope {

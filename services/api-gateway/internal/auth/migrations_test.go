@@ -216,7 +216,7 @@ func TestAuthorizationHardeningDefinesFinalRoleMatrix(t *testing.T) {
 	wantScopes := map[string]string{
 		"platform_admin": "platform", "tenant_admin": "tenant", "school_admin": "school",
 		"teacher": "exam_task", "grader": "exam_task", "arbitrator": "exam_task",
-		"student": "self", "auditor": "tenant", "page_processing_worker": "service",
+		"student": "self", "auditor": "tenant", "page_processing_worker": "service", "ocr_worker": "service", "image_quality_worker": "service",
 	}
 	for role, scope := range wantScopes {
 		if contract[role].Scope != scope {
@@ -306,6 +306,11 @@ func compactMigrationSQL(value string) string {
 // 学校管理员保留管理授权；阅卷角色和服务角色分别受人工职责边界约束。
 func assertAuthorizationContractPermissionBoundaries(t *testing.T, contract map[string]authorizationRoleContract) {
 	t.Helper()
+	for _, role := range []string{"tenant_admin", "school_admin"} {
+		if authorizationPermissionPresent(contract[role].Permissions, "tenant:manage") {
+			t.Fatalf("%s retains cross-tenant management permission", role)
+		}
+	}
 	for _, permission := range []string{"org:manage", "exam:manage", "file:manage", "submission:manage", "capture:manage", "review:manage", "review:work", "arbitration:manage", "score:manage", "report:read", "appeal:manage", "audit:read", "dashboard:read"} {
 		if !authorizationPermissionPresent(contract["school_admin"].Permissions, permission) {
 			t.Fatalf("school_admin contract missing %s", permission)
@@ -318,8 +323,11 @@ func assertAuthorizationContractPermissionBoundaries(t *testing.T, contract map[
 			}
 		}
 	}
-	if contract["page_processing_worker"].Human || contract["page_processing_worker"].ManagedUserAssignable {
-		t.Fatal("service role must not be human managed-user assignable")
+	for _, role := range []string{"page_processing_worker", "ocr_worker", "image_quality_worker"} {
+		policy := contract[role]
+		if policy.Human || policy.ManagedUserAssignable || len(policy.Permissions) != 1 || policy.Permissions[0] != "worker:execute" {
+			t.Fatalf("unexpected processing worker permissions for %s: %+v", role, policy)
+		}
 	}
 }
 

@@ -34,6 +34,7 @@
             "idempotency_conflict",
             "capability_not_supported",
             "model_unavailable",
+            "model_provider_circuit_open",
             "model_timeout",
             "model_output_invalid",
             "evidence_verification_failed",
@@ -41,7 +42,10 @@
             "model_request_rejected",
             "model_auth_failed",
             "model_rate_limited",
-            "unsupported_subject_question_type"
+            "unsupported_subject_question_type",
+            "reference_material_capability_unavailable",
+            "material_permit_unavailable",
+            "material_dispatch_unknown"
           ]
         },
         "message": {

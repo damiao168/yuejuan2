@@ -143,8 +143,7 @@ Go import 图也不是全部业务依赖图：很多跨域关系通过 SQL JOIN�
 | services/api-gateway/openapi | OpenAPI 规范与 route-coverage 索引 |
 | services/*-worker | OCR、图像质量、页面处理、主观题执行、数学校验；每个含代码、依赖、测试、部署入口 |
 | ai-services | Grading Agent、试卷解析、模型 adapter、schema／能力矩阵、HTTP 边界及测试 |
-| packages/sdk | OpenAPI 生成 client／types，手写 transport 协议、path/query、assessment 适配 |
-| packages/shared-types | 通用概念类型；其枚举不能覆盖实际 Go／SDK 状态，需确认消费点 |
+| packages/sdk | OpenAPI 生成请求、响应和状态类型，维护 transport、path/query 与 assessment 适配 |
 | packages/ui、design-tokens | 共享工作区组件、状态与设计 token；不是业务权限层 |
 | packages/worker-runtime-python | 公共响应读取／校验、LeaseHeartbeat；所有 worker 的基础运行时 |
 | contracts | Grading Agent v1/v2 schema／能力定义、OpenAPI breaking baseline／例外、响应样例 |
@@ -525,7 +524,7 @@ Compose 声明 PostgreSQL、Redis、MinIO、Qdrant、API、web-admin、AI servic
 | Playwright | tests/e2e/specs、playwright.config.ts、playwright.real.config.ts | mock UI 与 real 环境需区分；截图不代表完整真实阅卷验收 |
 | Python | 各 worker/tests、ai-services/tests | engine／runner／lease／provider contract；模型 stub 不代表实模型质量 |
 | Rust | durable_store.rs 等内置 tests，CI cargo check/test/clippy | 加密／状态／持久化逻辑；Windows keyring／WIA 仍有平台边界 |
-| lab／AI eval | lab/tests、evals、tests/ai-evaluation、reports | 数据与配置范围内的模型／schema／证据表现 |
+| lab／AI eval | lab/tests、lab/evals、reports | 数据与配置范围内的模型／schema／证据表现 |
 | CI | .github/workflows/ci.yml | web build／unit／E2E、Go test／选定 race／Postgres、Python、供应链、Compose；配置不等于本轮执行结果 |
 
 本轮没有运行测试或生成 SDK，以免写入额外产物，也不把已有 verification-status／reports 当本轮测试结果。

@@ -3,9 +3,9 @@ package dashboard
 import (
 	"context"
 	"database/sql"
-	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // ActivityStore 是运维投影，不是合规审计读取器；实现必须在每次查询中强制应用服务端派生的作用域。
@@ -26,17 +26,18 @@ func (s *PostgresActivityStore) ListRecent(ctx context.Context, tenantID string,
 	if limit <= 0 || limit > 20 {
 		limit = 5
 	}
+	// 只把规范的服务端范围 ID 传给 uuid[]，避免改用原生比较后扩大可见范围。
 	mode := scope.QueryMode()
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text,event_type,target_type,COALESCE(target_id::text,''),title,summary,severity,happened_at,action_path
 FROM activity_event
 WHERE tenant_id=$1::uuid
   AND ($2 IN ('platform','tenant')
-    OR ($2='school' AND school_id::text = ANY(string_to_array(NULLIF($3,''),',')))
-    OR ($2='class' AND exam_id::text = ANY(string_to_array(NULLIF($4,''),','))))
+    OR ($2='school' AND school_id=ANY($3::uuid[]))
+    OR ($2='class' AND exam_id=ANY($4::uuid[])))
 ORDER BY happened_at DESC,id DESC
 LIMIT $5
-`, tenantID, mode, strings.Join(scope.SchoolIDs, ","), strings.Join(scope.ExamIDs, ","), limit)
+`, tenantID, mode, db.CanonicalUUIDFilters(scope.SchoolIDs), db.CanonicalUUIDFilters(scope.ExamIDs), limit)
 	if err != nil {
 		return nil, err
 	}

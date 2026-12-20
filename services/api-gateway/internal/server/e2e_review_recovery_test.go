@@ -341,7 +341,7 @@ func e2eAssertTerminalQualityRetryAtomicity(t *testing.T, ctx context.Context, f
 	}
 	retry := repairQualityRetry{Quality: quality, Runtime: runtime, Run: runs[0]}
 	first := e2eClaimRepairQualityTask(t, ctx, fixture, retry)
-	_, err = quality.SubmitResultCommand(ctx, f.TenantID, f.AdminID, runs[0].ID, imagequality.ResultInput{LeaseToken: first.LeaseToken, AttemptNo: first.AttemptCount, ResultVersion: "repair-failed-v1", ProcessingStatus: imagequality.ProcessingTerminalError, ErrorCode: "decode_failed"})
+	_, _, err = quality.SubmitResultCommand(ctx, f.TenantID, f.AdminID, runs[0].ID, imagequality.ResultInput{LeaseToken: first.LeaseToken, AttemptNo: first.AttemptCount, ResultVersion: "repair-failed-v1", ProcessingStatus: imagequality.ProcessingTerminalError, ErrorCode: "decode_failed"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func e2eAssertTerminalQualityRetryAtomicity(t *testing.T, ctx context.Context, f
 	if second.LeaseToken == first.LeaseToken {
 		t.Fatal("old worker lease reused")
 	}
-	_, err = quality.SubmitResultCommand(ctx, f.TenantID, f.AdminID, runs[0].ID, imagequality.ResultInput{LeaseToken: second.LeaseToken, AttemptNo: second.AttemptCount, ResultVersion: "repair-completed-v2", ProcessingStatus: imagequality.ProcessingCompleted, QualityStatus: imagequality.QualityReview})
+	_, _, err = quality.SubmitResultCommand(ctx, f.TenantID, f.AdminID, runs[0].ID, imagequality.ResultInput{LeaseToken: second.LeaseToken, AttemptNo: second.AttemptCount, ResultVersion: "repair-completed-v2", ProcessingStatus: imagequality.ProcessingCompleted, QualityStatus: imagequality.QualityReview})
 	if err != nil {
 		t.Fatal(err)
 	}

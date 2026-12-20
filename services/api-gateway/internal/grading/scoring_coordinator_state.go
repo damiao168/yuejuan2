@@ -53,7 +53,18 @@ FROM projected p WHERE item.tenant_id=$1::uuid AND item.id=p.id
 }
 
 func (s *PostgresStore) decorateScoringPlanItems(ctx context.Context, tenantID, runID, examID string, items []ScoringRunItem) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON(item.answer_segment_id) item.answer_segment_id::text,item.input_version_id::text,item.route,item.stage,item.processing_status,item.decision_status,item.next_action,item.revision,item.recognition_completed,item.model_invoked,item.retryable,item.artifact_ids,item.reason_code,COALESCE(item.runtime_task_id::text,''),COALESCE(wt.status,''),COALESCE(wt.error_code,''),item.assessment_snapshot_id::text FROM scoring_run_item item JOIN scoring_run sr ON sr.tenant_id=item.tenant_id AND sr.id=item.scoring_run_id LEFT JOIN agent_worker_task wt ON wt.tenant_id=item.tenant_id AND wt.id=item.runtime_task_id WHERE item.tenant_id=$1::uuid AND ((NULLIF($2,'')::uuid IS NOT NULL AND item.scoring_run_id=NULLIF($2,'')::uuid) OR ($2='' AND sr.exam_id=$3::uuid)) ORDER BY item.answer_segment_id,sr.created_at DESC,item.plan_generation DESC`, tenantID, runID, examID)
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT ON(item.answer_segment_id)
+ item.answer_segment_id::text,item.input_version_id::text,item.route,item.stage,item.processing_status,
+ item.decision_status,item.next_action,item.revision,item.recognition_completed,item.model_invoked,
+ item.retryable,item.artifact_ids,item.reason_code,COALESCE(item.runtime_task_id::text,''),
+ COALESCE(wt.status,''),COALESCE(wt.error_code,''),item.assessment_snapshot_id::text,item.id::text
+FROM scoring_run_item item
+JOIN scoring_run sr ON sr.tenant_id=item.tenant_id AND sr.id=item.scoring_run_id AND sr.deleted_at IS NULL
+LEFT JOIN agent_worker_task wt ON wt.tenant_id=item.tenant_id AND wt.id=item.runtime_task_id
+WHERE item.tenant_id=$1::uuid
+ AND ((NULLIF($2,'')::uuid IS NOT NULL AND item.scoring_run_id=NULLIF($2,'')::uuid) OR ($2='' AND sr.exam_id=$3::uuid))
+ORDER BY item.answer_segment_id,sr.created_at DESC,item.plan_generation DESC,sr.id DESC`, tenantID, runID, examID)
 	if err != nil {
 		return err
 	}
@@ -66,7 +77,7 @@ func (s *PostgresStore) decorateScoringPlanItems(ctx context.Context, tenantID, 
 		var item ScoringRunItem
 		var raw []byte
 		var invoked sql.NullBool
-		if err = rows.Scan(&item.AnswerSegmentID, &item.InputVersionID, &item.Route, &item.Stage, &item.ProcessingStatus, &item.DecisionStatus, &item.NextAction, &item.Revision, &item.RecognitionCompleted, &invoked, &item.Retryable, &raw, &item.ReasonCode, &item.RuntimeTaskID, &item.RuntimeStatus, &item.ErrorCode, &item.AssessmentSnapshotID); err != nil {
+		if err = rows.Scan(&item.AnswerSegmentID, &item.InputVersionID, &item.Route, &item.Stage, &item.ProcessingStatus, &item.DecisionStatus, &item.NextAction, &item.Revision, &item.RecognitionCompleted, &invoked, &item.Retryable, &raw, &item.ReasonCode, &item.RuntimeTaskID, &item.RuntimeStatus, &item.ErrorCode, &item.AssessmentSnapshotID, &item.ScoringRunItemID); err != nil {
 			return err
 		}
 		i, ok := index[item.AnswerSegmentID]
@@ -74,6 +85,8 @@ func (s *PostgresStore) decorateScoringPlanItems(ctx context.Context, tenantID, 
 			continue
 		}
 		current := &items[i]
+		// 界面按本次计划条目读历史，不能从可能被重复使用的作答版本推断评分运行。
+		current.ScoringRunItemID = item.ScoringRunItemID
 		current.InputVersionID = item.InputVersionID
 		current.AssessmentSnapshotID = item.AssessmentSnapshotID
 		current.Route = item.Route

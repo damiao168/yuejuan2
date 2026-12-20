@@ -172,7 +172,10 @@ func (s *MemoryStore) Export(ctx context.Context, tenantID string, examID string
 	classes := buildClassReports(data)
 	questions := buildQuestionAnalysis(data)
 	quality := s.qualityLocked(examID, data)
-	result := buildExportCSV(tenantID, examID, actorID, overview, classes, questions, quality)
+	result, err := buildExportCSV(tenantID, examID, actorID, overview, classes, questions, quality)
+	if err != nil {
+		return ExportResult{}, err
+	}
 	result.ReportID = s.id("report")
 	s.exports = append(s.exports, result)
 	if err := s.receipts.Save(ctx, tenantID, actorID, "report.export", examID, nil, result); err != nil {

@@ -12,6 +12,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/questionbank"
 	"edugrade-enterprise/services/api-gateway/internal/review"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
 	"edugrade-enterprise/services/api-gateway/internal/workspace"
@@ -63,13 +64,14 @@ type ExamPreparationDependencies struct {
 	Processing             workspace.ProcessingReader
 	DocumentModelResolver  func(context.Context, string) (*paper.DocumentModelConfig, error)
 	TemplateVisionResolver func(context.Context, string) (*paper.DocumentModelConfig, error)
+	ReportPanic            safego.Reporter
 }
 
 // 试卷导入、分段图片和工作区共享同一组文件/对象存储；这样读到的资源边界与写入导入状态保持一致。
 func NewExamPreparationModule(cfg config.Config, stores ExamPreparationStores, dependencies ExamPreparationDependencies) *ExamPreparationModule {
 	fileHandler := files.NewHandler(stores.Files, dependencies.ObjectStore, dependencies.AuthStore, cfg.Files).WithReconciliationReader(dependencies.Reconciliation)
-	segmentHandler := segment.NewHandler(stores.Segments, stores.Paper, stores.Submissions, dependencies.AuthStore, stores.Files, dependencies.ObjectStore)
-	paperImportService := paper.NewDocumentImportService(stores.Paper, stores.Files, dependencies.ObjectStore, cfg.AIService.URL, cfg.AIService.Token, cfg.AIService.Timeout)
+	segmentHandler := segment.NewHandler(stores.Segments, stores.Submissions, dependencies.AuthStore, stores.Files, dependencies.ObjectStore)
+	paperImportService := paper.NewDocumentImportService(stores.Paper, stores.Files, dependencies.ObjectStore, cfg.AIService.DocumentServiceURL(), cfg.AIService.Token, cfg.AIService.Timeout)
 	paperHandler := paper.NewHandler(stores.Paper, dependencies.AuthStore).WithDocumentImport(paperImportService).WithQuestionRubricExams(stores.Exam).WithTemplateLibraryExams(stores.Exam)
 	paperHandler.WithTemplateLibraryVisualMatcher(paper.NewTemplateLibraryVisualMatcher(paperImportService, dependencies.ObjectStore))
 	paperHandler.WithReferenceMaterials(paper.NewReferenceMaterialsService(dependencies.DB, stores.Files, dependencies.ObjectStore, cfg.Files.Bucket))
@@ -79,7 +81,7 @@ func NewExamPreparationModule(cfg config.Config, stores ExamPreparationStores, d
 	if dependencies.TemplateVisionResolver != nil {
 		paperHandler.WithTemplateVisionResolver(dependencies.TemplateVisionResolver)
 	}
-	rubricDraftJobs := paper.NewRubricDraftJobs(stores.Paper, stores.Exam, paperImportService, cfg.AIService.Timeout)
+	rubricDraftJobs := paper.NewRubricDraftJobs(stores.Paper, stores.Exam, paperImportService, cfg.AIService.Timeout).WithPanicReporter(dependencies.ReportPanic)
 	paperHandler.WithRubricDraftJobs(rubricDraftJobs)
 	// 同一读服务同时承接工作区和助手；助手只解释投影，不另写考试进度规则。
 	workspaceService := workspace.NewService(workspace.Dependencies{

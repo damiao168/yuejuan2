@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -49,7 +50,10 @@ func ApplyPageQualityProjectionInTx(ctx context.Context, tx *sql.Tx, tenantID st
 	if status == "ready_for_ocr" || status == "rejected" || input.SourceFileAssetID != "" && current.FileAssetID != input.SourceFileAssetID || input.LatestQualityRunID != "" && current.LatestQualityRunID == input.LatestQualityRunID {
 		return current, false, nil
 	}
-	issuesJSON, _ := json.Marshal(input.QualityIssues)
+	issuesJSON, err := json.Marshal(input.QualityIssues)
+	if err != nil {
+		return SubmissionPage{}, false, fmt.Errorf("encode page quality issues: %w", err)
+	}
 	row := tx.QueryRowContext(ctx, `
 UPDATE submission_page
 SET latest_quality_run_id = NULLIF($4, '')::uuid,

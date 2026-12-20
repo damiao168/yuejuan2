@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AnswerSheetTemplatePage } from "../../pages/AnswerSheetTemplatePage";
+import { AnswerSheetTemplatePage } from "./AnswerSheetTemplatePage";
 import type {
 	OMRCalibrationCase,
 	OMRCalibrationSession,
@@ -75,7 +75,7 @@ vi.mock("./editor/useAnswerSheetSourceUpload", () => ({
 vi.mock("../../router/useUnsavedChangesGuard", () => ({
 	useUnsavedChangesGuard: mocks.guard
 }));
-vi.mock("../../components/PageState", () => ({
+vi.mock("../../components/common/PageState", () => ({
 	EmptyState: ({
 		title,
 		description
@@ -90,7 +90,7 @@ vi.mock("../../components/PageState", () => ({
 		<div>{message}</div>
 	)
 }));
-vi.mock("../../components/StatusTag", () => ({
+vi.mock("../../components/common/StatusTag", () => ({
 	StatusTag: ({
 		children,
 		tone

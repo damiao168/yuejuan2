@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"sync"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/assessment"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"github.com/google/uuid"
 )
 
@@ -55,6 +55,7 @@ type rubricDraftJobRecord struct {
 	Scope       auth.AccessScope
 	Fingerprint string
 	ModelHash   string
+	// 旧任务的标记用于原库约束和结算。新任务不再使用本地模型。
 	Local       bool
 	LeaseToken  string
 	LeaseUntil  time.Time
@@ -72,11 +73,12 @@ type rubricDraftJobStore interface {
 }
 
 type RubricDraftJobs struct {
-	store     rubricDraftJobStore
-	questions QuestionRepository
-	exams     QuestionRubricExamReader
-	service   *DocumentImportService
-	timeout   time.Duration
+	store       rubricDraftJobStore
+	questions   QuestionRepository
+	exams       QuestionRubricExamReader
+	service     *DocumentImportService
+	timeout     time.Duration
+	reportPanic safego.Reporter
 }
 
 type rubricDraftExamBoundary interface {
@@ -106,6 +108,14 @@ func NewRubricDraftJobs(store Store, exams QuestionRubricExamReader, service *Do
 	return &RubricDraftJobs{store: repository, questions: store, exams: exams, service: service, timeout: timeout}
 }
 
+// WithPanicReporter 在启动执行器前接入统一日志和指标；内存装配也可以不配置。
+func (s *RubricDraftJobs) WithPanicReporter(report safego.Reporter) *RubricDraftJobs {
+	if s != nil {
+		s.reportPanic = report
+	}
+	return s
+}
+
 func (s *RubricDraftJobs) model(ctx context.Context, tenantID string) (*DocumentModelConfig, string, error) {
 	var model *DocumentModelConfig
 	var err error
@@ -114,6 +124,9 @@ func (s *RubricDraftJobs) model(ctx context.Context, tenantID string) (*Document
 	}
 	if err != nil {
 		return nil, "", err
+	}
+	if model == nil {
+		return nil, "", ErrRubricDraftModelRequired
 	}
 	// 只持久化摘要，用于拒绝排队期间变更的模型或密钥；执行时重新解析受管配置。
 	data, err := json.Marshal([]any{rubricDraftRevision, model})
@@ -197,15 +210,11 @@ func (s *RubricDraftJobs) Create(ctx context.Context, scope auth.AccessScope, ex
 	}
 	hash := sha256.Sum256(data)
 	now := time.Now().UTC()
-	name := "本地模型"
-	if model != nil {
-		name = model.ModelName
-	}
 	record := rubricDraftJobRecord{
 		Job: RubricDraftJob{ID: uuid.NewString(), ExamID: examID, QuestionID: questionID, QuestionNo: input.ExpectedQuestion.QuestionNo,
-			Status: "queued", RequestID: input.RequestID, Input: input.QuestionMathRubricDraftInput, ModelName: name, CreatedAt: now, UpdatedAt: now},
+			Status: "queued", RequestID: input.RequestID, Input: input.QuestionMathRubricDraftInput, ModelName: model.ModelName, CreatedAt: now, UpdatedAt: now},
 		TenantID: scope.TenantID, ActorID: scope.ActorID, Scope: scope, Fingerprint: hex.EncodeToString(hash[:]), ModelHash: modelHash,
-		Local: model == nil, AvailableAt: now,
+		AvailableAt: now,
 	}
 	return s.store.createRubricDraftJob(ctx, record, input.Regenerate)
 }
@@ -215,56 +224,64 @@ func (s *RubricDraftJobs) Result(ctx context.Context, tenantID, actorID, examID,
 	if err != nil {
 		return RubricDraftJob{}, err
 	}
-	if record.Job.Status == "succeeded" {
-		_, modelHash, modelErr := s.model(ctx, tenantID)
-		if modelErr != nil {
-			return RubricDraftJob{}, modelErr
-		}
-		validationErr := s.validate(ctx, record.Scope, examID, record.Job.QuestionID, record.Job.Input)
-		if validationErr != nil && !errors.Is(validationErr, ErrConflict) && !errors.Is(validationErr, ErrNotFound) && !errors.Is(validationErr, ErrRubricLocked) && !errors.Is(validationErr, ErrExamFrozen) && !errors.Is(validationErr, ErrInvalidInput) {
-			return RubricDraftJob{}, validationErr
-		}
-		if modelHash != record.ModelHash || validationErr != nil {
-			if err := s.store.staleRubricDraftJob(ctx, tenantID, actorID, examID, id); err != nil {
-				return RubricDraftJob{}, err
-			}
-			record.Job.Status, record.Job.Result, record.Job.Error = "stale", nil, "题目、答案、细则或模型已变更，请重新生成"
+	// 未完成的任务只返回这次读到的状态，避免第二次读取恰好返回未经校验的成功结果。
+	if record.Job.Status != "succeeded" {
+		return record.Job, nil
+	}
+	_, modelHash, modelErr := s.model(ctx, tenantID)
+	if modelErr != nil && !errors.Is(modelErr, ErrRubricDraftModelRequired) {
+		return RubricDraftJob{}, modelErr
+	}
+	validationErr := s.validate(ctx, record.Scope, examID, record.Job.QuestionID, record.Job.Input)
+	if validationErr != nil && !errors.Is(validationErr, ErrConflict) && !errors.Is(validationErr, ErrNotFound) && !errors.Is(validationErr, ErrRubricLocked) && !errors.Is(validationErr, ErrExamFrozen) && !errors.Is(validationErr, ErrInvalidInput) {
+		return RubricDraftJob{}, validationErr
+	}
+	if errors.Is(modelErr, ErrRubricDraftModelRequired) || modelHash != record.ModelHash || validationErr != nil {
+		if err := s.store.staleRubricDraftJob(ctx, tenantID, actorID, examID, id); err != nil {
+			return RubricDraftJob{}, err
 		}
 	}
-	// 期间可能完成整场归档；最终读取在仓储的考试锁内决定是否仍可采用结果。
+	// 校验期间可能完成归档或标记建议失效。最终快照重新检查这两项状态。
 	latest, err := s.store.getRubricDraftJob(ctx, tenantID, actorID, examID, id)
 	return latest.Job, err
 }
 
 // Run 的生命周期属于进程，浏览器断开和换题不会取消任务。
-// 多副本使用数据库领取锁共同限制最多 5 个未结束调用；本地模型再限制为 1 个。
+// 多副本在数据库中共用 5 个调用槽。
 func (s *RubricDraftJobs) Run(ctx context.Context, onError func(error)) {
 	if s == nil {
 		return
 	}
-	var workers sync.WaitGroup
-	for i := 0; i < RubricDraftConcurrency; i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+	var workers [RubricDraftConcurrency]<-chan error
+	for index := range workers {
+		workers[index] = safego.Go(ctx, s.reportPanic, "rubric_draft", func(ctx context.Context) error {
 			for ctx.Err() == nil {
-				record, err := s.store.claimRubricDraftJob(ctx, s.timeout+time.Minute, "")
-				if err != nil && onError != nil {
-					onError(err)
-				}
+				var record *rubricDraftJobRecord
+				// 每轮单独隔离领取和回调故障，不能因一条任务损失整个工作池的执行名额。
+				err := safego.Run(ctx, s.reportPanic, "rubric_draft", func() error {
+					var err error
+					record, err = s.store.claimRubricDraftJob(ctx, s.timeout+time.Minute, "")
+					if err == nil && record != nil {
+						s.execute(ctx, *record, onError)
+					}
+					return err
+				})
+				s.reportError(ctx, onError, err)
 				if err == nil && record != nil {
-					s.execute(ctx, *record, onError)
 					continue
 				}
 				select {
 				case <-ctx.Done():
-					return
+					return nil
 				case <-time.After(500 * time.Millisecond):
 				}
 			}
-		}()
+			return nil
+		})
 	}
-	workers.Wait()
+	for _, done := range workers {
+		<-done
+	}
 }
 
 func (s *RubricDraftJobs) execute(parent context.Context, record rubricDraftJobRecord, onError func(error)) {
@@ -273,35 +290,49 @@ func (s *RubricDraftJobs) execute(parent context.Context, record rubricDraftJobR
 	status, message := "failed", "生成失败，可重试或按解答步骤配分"
 	var result *MathRubricDraftResponse
 	var retryAt time.Time
-	err := s.validate(ctx, record.Scope, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
-	model, modelHash, modelErr := s.model(ctx, record.TenantID)
-	if err == nil && modelErr != nil {
-		err = modelErr
-	}
-	if err == nil && modelHash != record.ModelHash {
-		err = ErrConflict
-	}
-	if err == nil {
-		// 不复制含锁的导入服务；只构造推断所需的解析器与已校验模型，避免二次解析换用另一配置。
-		service := &DocumentImportService{parser: s.service.parser, modelResolver: func(context.Context, string) (*DocumentModelConfig, error) { return model, nil }}
-		var response MathRubricDraftResponse
-		response, err = suggestQuestionMathRubricDraft(ctx, s.questions, service, record.TenantID, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
-		if err == nil {
-			err = s.validate(ctx, record.Scope, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
+	err := safego.Run(ctx, s.reportPanic, "rubric_draft", func() error {
+		// 历史本地任务只能结算为过期，不能自动换用受管模型重新请求。
+		if record.Local {
+			return ErrConflict
+		}
+		err := s.validate(ctx, record.Scope, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
+		model, modelHash, modelErr := s.model(ctx, record.TenantID)
+		if err == nil && modelErr != nil {
+			err = modelErr
+		}
+		if err == nil && modelHash != record.ModelHash {
+			err = ErrConflict
 		}
 		if err == nil {
-			_, latestHash, resolveErr := s.model(ctx, record.TenantID)
-			err = resolveErr
-			if err == nil && latestHash != record.ModelHash {
-				err = ErrConflict
+			// 不复制含锁的导入服务；只构造推断所需的解析器与已校验模型，避免二次解析换用另一配置。
+			service := &DocumentImportService{parser: s.service.parser, modelResolver: func(context.Context, string) (*DocumentModelConfig, error) { return model, nil }}
+			var response MathRubricDraftResponse
+			response, err = suggestQuestionMathRubricDraft(ctx, s.questions, service, record.TenantID, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
+			if err == nil {
+				err = s.validate(ctx, record.Scope, record.Job.ExamID, record.Job.QuestionID, record.Job.Input)
+			}
+			if err == nil {
+				_, latestHash, resolveErr := s.model(ctx, record.TenantID)
+				err = resolveErr
+				if err == nil && latestHash != record.ModelHash {
+					err = ErrConflict
+				}
+			}
+			if err == nil {
+				status, message, result = "succeeded", "", &response
 			}
 		}
-		if err == nil {
-			status, message, result = "succeeded", "", &response
-		}
+		return err
+	})
+	if errors.Is(err, safego.ErrPanic) {
+		// panic 可能发生在付费调用返回后；只结算当前租约为失败，不能自动重放。
+		status, result, message = "failed", nil, "执行异常，请手动重试；上次调用可能已计费"
 	}
 	if errors.Is(err, ErrConflict) || errors.Is(err, ErrExamFrozen) || errors.Is(err, ErrRubricLocked) || errors.Is(err, ErrNotFound) {
 		status, message = "stale", "题目、答案、细则或考试状态已变更，请核对后重新生成"
+	}
+	if errors.Is(err, ErrRubricDraftModelRequired) {
+		status, message = "stale", "请配置试卷解析模型后重新生成"
 	}
 	var upstream *rubricDraftHTTPError
 	if errors.As(err, &upstream) && upstream.Status == 429 && record.Job.Attempt < 3 {
@@ -314,9 +345,25 @@ func (s *RubricDraftJobs) execute(parent context.Context, record rubricDraftJobR
 	// 停机时也要用独立短上下文落失败状态；租约令牌阻止过期执行者提交。
 	finishCtx, finishCancel := context.WithTimeout(db.WithTenant(context.Background(), record.TenantID), 5*time.Second)
 	defer finishCancel()
-	if finishErr := s.store.finishRubricDraftJob(finishCtx, record, status, result, message, retryAt); finishErr != nil && onError != nil {
-		onError(finishErr)
+	// 仓储本身不可用时保留原租约，由下一轮领取按到期规则结算，不能提前释放并发占位。
+	finishErr := safego.Run(finishCtx, s.reportPanic, "rubric_draft", func() error {
+		return s.store.finishRubricDraftJob(finishCtx, record, status, result, message, retryAt)
+	})
+	s.reportError(finishCtx, onError, finishErr)
+	if errors.Is(err, safego.ErrPanic) {
+		s.reportError(ctx, onError, err)
 	}
+}
+
+func (s *RubricDraftJobs) reportError(ctx context.Context, onError func(error), err error) {
+	if err == nil || onError == nil {
+		return
+	}
+	// 错误回调的 panic 已由统一报告器记录，不能再递归调用同一回调。
+	safego.Run(ctx, s.reportPanic, "rubric_draft", func() error {
+		onError(err)
+		return nil
+	})
 }
 
 type rubricDraftHTTPError struct{ Status int }

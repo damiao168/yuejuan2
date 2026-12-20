@@ -13,9 +13,9 @@ import {
   type AssignableRole,
   type ManagedUser
 } from "../../../api/users";
-import { displayNameOrUsername, type SessionUser } from "../../../auth/session";
-import { ErrorState, LoadingState } from "../../../components/PageState";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
+import { normalizeDisplayName, type SessionUser } from "../../../auth/session";
+import { ErrorState, LoadingState } from "../../../components/common/PageState";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
 import { isStepUpCancelledError, useStepUp } from "../../../auth/stepUpContext";
 import { AdministratorConfigurationNotice, MemberCreationFields, MemberManagementHeading, MemberStatus, recentUsage, teacherRoles, taskStaffRoleCodes, type CreateMode } from "./TeacherManagementViews";
 import { MemberProfileDialog } from "./MemberProfileDialog";
@@ -25,10 +25,11 @@ type MemberView = "teachers" | "administrators";
 
 // 操作直接展开并允许换行，其余列共享剩余宽度，避免窄屏被动作按钮撑出横向滚动。
 const memberColumnWidths = {
-  phone: "14%",
-  recent: "16%",
+  username: "22%",
+  phone: "13%",
+  recent: "14%",
   status: 80,
-  actions: 264
+  actions: "24%"
 };
 
 function memberDialogPresentation(createMode: CreateMode) {
@@ -110,17 +111,27 @@ export function TeacherManagementPage({ currentUser }: Readonly<{ currentUser: S
     </Space>;
   };
 
-  // 表格与侧栏使用同一登录账号；历史乱码姓名不能让当前账号看起来像第三个人。
   const identityColumns: TableColumnsType<ManagedUser> = [
-    { title: "用户", key: "identity", render: (_, user) => {
-      const name = displayNameOrUsername(user.display_name, user.username);
-      return <span className="member-login-identity"><span>{user.username}</span>{name !== user.username ? <small>{name}</small> : null}{user.id === currentUser.id ? <small>当前登录</small> : null}</span>;
-    } },
+    {
+      title: "用户名", dataIndex: "username", width: memberColumnWidths.username,
+      render: (username: string, user) => <span className="member-username">
+        <span className="member-identity-value" title={username}>{username}</span>
+        {user.id === currentUser.id ? <small>当前登录</small> : null}
+      </span>
+    },
+    {
+      title: "姓名", dataIndex: "display_name",
+      render: (displayName: string) => {
+        // 历史乱码与缺失姓名都显示为未填写，便于管理员识别需要补充的资料。
+        const name = normalizeDisplayName(displayName);
+        return <span className="member-identity-value" title={name || undefined}>{name || "未填写"}</span>;
+      }
+    },
     { title: "手机号", dataIndex: "phone_masked", width: memberColumnWidths.phone, render: (value?: string) => value || "未填写" }
   ];
   const teacherColumns: TableColumnsType<ManagedUser> = [
     ...identityColumns,
-    { title: "任教学科", dataIndex: "teaching_subjects", render: (subjects: string[] | undefined, user) => isSubjectManagedTeacher(user.roles) ? <Space size={6} wrap><span>{teachingSubjectsLabel(subjects)}</span>{canManageUser(user) ? <Button type="link" size="small" disabled={loading || Boolean(error) || saving || Boolean(updatingUserID)} onClick={() => { if (canManageUser(user)) setProfileUser(user); }}>{subjects?.length ? "修改学科" : "设置学科"}</Button> : null}</Space> : "—" },
+    { title: "任教学科", dataIndex: "teaching_subjects", render: (subjects: string[] | undefined, user) => isSubjectManagedTeacher(user.roles) ? teachingSubjectsLabel(subjects) : "—" },
     { title: "状态", dataIndex: "status", width: memberColumnWidths.status, render: (status: string, user) => <MemberStatus status={status} mustChangePassword={user.must_change_password} /> },
     { title: "最近使用", key: "last_login_at", width: memberColumnWidths.recent, render: (_, user) => recentUsage(user) },
     { title: "操作", key: "actions", width: memberColumnWidths.actions, render: (_, item) => renderActions(item) }
@@ -257,7 +268,7 @@ export function TeacherManagementPage({ currentUser }: Readonly<{ currentUser: S
       ]} />
       {!isTeacherView ? <AdministratorConfigurationNotice schoolsNeedingBackup={schoolsNeedingBackup} canCreateAdministrator={canCreateAdministrator} /> : null}
       <div className="member-management-filters"><Input.Search allowClear value={query} placeholder="搜索姓名、用户名、手机号或工号" onChange={(event) => setQuery(event.target.value)} />{isTeacherView ? <Select aria-label="按任教学科筛选" allowClear value={subjectFilter || undefined} placeholder="全部学科" options={[{ value: "unset", label: "未设置学科" }, ...teachingSubjectOptions]} onChange={(value) => setSubjectFilter(value || "")} /> : null}<span>共 {visible.length} 人</span></div>
-      <ResponsiveTable className="dense-data-table member-management-table" rowKey="id" size="small" columns={isTeacherView ? teacherColumns : administratorColumns} dataSource={visible} pagination={{ pageSize: 20 }} />
+      <ResponsiveTable className="dense-data-table member-management-table" rowKey="id" size="small" columns={isTeacherView ? teacherColumns : administratorColumns} dataSource={visible} mobilePrimaryCount={4} pagination={{ pageSize: 20 }} />
     </section>
     {profileUser ? <MemberProfileDialog key={profileUser.id} user={profileUser} onCancel={() => setProfileUser(null)} onSaved={(user) => {
       setUsers((current) => current.map((item) => item.id === user.id ? user : item));

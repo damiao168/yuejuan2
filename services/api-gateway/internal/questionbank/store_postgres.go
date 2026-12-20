@@ -8,6 +8,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -499,19 +500,21 @@ func (s *PostgresStore) ListBanks(ctx context.Context, scope auth.AccessScope, f
 		return page, err
 	}
 	defer tx.Rollback()
-	where := ` FROM question_bank b WHERE b.tenant_id=$1::uuid AND ` + bankSchoolScopeSQL("b.school_id", "$1", "$4", "$2", "$3") + ` AND (question_bank_actor_has_action(b.tenant_id,b.id,$4::uuid,'read') OR question_bank_actor_has_action(b.tenant_id,b.id,$4::uuid,'manage')) AND (b.name ILIKE '%'||$5||'%' OR b.description ILIKE '%'||$5||'%')`
-	args := []any{scope.TenantID, scope.TenantWide, scope.SchoolIDs, scope.ActorID, f.Query}
-	if err = tx.QueryRowContext(ctx, `SELECT count(*)`+where, args...).Scan(&page.Total); err != nil {
+	where := ` FROM question_bank b WHERE b.tenant_id=$1::uuid AND ` + bankSchoolScopeSQL("b.school_id", "$1", "$4", "$2", "$3") + `
+AND EXISTS (SELECT 1 FROM actor_bank_actions a WHERE a.bank_id=b.id AND a.action IN ('read','manage'))
+AND (b.name ILIKE '%'||$5||'%' ESCAPE E'\\' OR b.description ILIKE '%'||$5||'%' ESCAPE E'\\')`
+	args := []any{scope.TenantID, scope.TenantWide, scope.SchoolIDs, scope.ActorID, db.EscapeLikePattern(f.Query)}
+	if err = tx.QueryRowContext(ctx, actorBankActionsCTE+`SELECT count(*)`+where, args...).Scan(&page.Total); err != nil {
 		return page, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+bankCols+where+` ORDER BY b.created_at DESC,b.id LIMIT $6 OFFSET $7`, append(args, f.Limit, f.Offset)...)
+	rows, err := tx.QueryContext(ctx, actorBankActionsCTE+`SELECT `+bankCols+where+` ORDER BY b.created_at DESC,b.id LIMIT $6 OFFSET $7`, append(args, f.Limit, f.Offset)...)
 	if err != nil {
 		return page, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		b, e := scanBank(rows)
 		if e != nil {
-			rows.Close()
 			return page, e
 		}
 		page.Banks = append(page.Banks, b)
@@ -538,18 +541,19 @@ func (s *PostgresStore) ListItems(ctx context.Context, scope auth.AccessScope, b
 	if kind == "" {
 		kind = "question"
 	}
-	where := ` FROM question_bank_item WHERE tenant_id=$1::uuid AND bank_id=$2::uuid AND item_code ILIKE '%'||$3||'%' AND kind=$4`
-	if err = tx.QueryRowContext(ctx, `SELECT count(*)`+where, scope.TenantID, bankID, f.Query, kind).Scan(&page.Total); err != nil {
+	where := ` FROM question_bank_item WHERE tenant_id=$1::uuid AND bank_id=$2::uuid AND item_code ILIKE '%'||$3||'%' ESCAPE E'\\' AND kind=$4`
+	query := db.EscapeLikePattern(f.Query)
+	if err = tx.QueryRowContext(ctx, `SELECT count(*)`+where, scope.TenantID, bankID, query, kind).Scan(&page.Total); err != nil {
 		return page, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+itemCols+where+` ORDER BY created_at DESC,id LIMIT $5 OFFSET $6`, scope.TenantID, bankID, f.Query, kind, f.Limit, f.Offset)
+	rows, err := tx.QueryContext(ctx, `SELECT `+itemCols+where+` ORDER BY created_at DESC,id LIMIT $5 OFFSET $6`, scope.TenantID, bankID, query, kind, f.Limit, f.Offset)
 	if err != nil {
 		return page, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		i, e := scanItem(rows)
 		if e != nil {
-			rows.Close()
 			return page, e
 		}
 		page.Items = append(page.Items, i)
@@ -579,10 +583,10 @@ func (s *PostgresStore) ListVersions(ctx context.Context, scope auth.AccessScope
 	if err != nil {
 		return page, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		v, e := scanVersion(rows)
 		if e != nil {
-			rows.Close()
 			return page, e
 		}
 		page.Versions = append(page.Versions, v)

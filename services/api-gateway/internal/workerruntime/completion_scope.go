@@ -22,7 +22,11 @@ func (s *PostgresStore) AuthorizeCompletedLease(ctx context.Context, taskID, lea
 	if taskID == "" || leaseToken == "" || workerService == "" || workerInstanceID == "" {
 		return Task{}, ErrInvalidInput
 	}
-	task, err := scanTask(s.db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM agent_worker_task
+	pool, ctx, err := s.leaseAuthorizationDB(ctx)
+	if err != nil {
+		return Task{}, err
+	}
+	task, err := scanTask(pool.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM agent_worker_task
 WHERE id=$1::uuid AND tenant_id IN (SELECT id FROM tenant WHERE status='active' AND deleted_at IS NULL)
   AND status='succeeded' AND attempt_count>0 AND lease_token=$2 AND worker_service=$3 AND worker_instance_id=$4`,
 		taskID, leaseToken, workerService, workerInstanceID))

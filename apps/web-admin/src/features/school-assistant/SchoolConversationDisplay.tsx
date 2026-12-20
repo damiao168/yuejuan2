@@ -3,7 +3,7 @@ import { Button, Tooltip } from "antd";
 import { Bot, Check, ChevronDown, Copy, FileText, MessageSquareText, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type { SessionUser } from "../../auth/session";
 import type { SchoolChatMessage, SchoolChatModel } from "../../api/schoolAiChat";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { ConversationEvidenceView } from "./ConversationEvidenceView";
 import { canPreviewConversationImage, ConversationImage } from "./ConversationImage";
 import type { ConversationEvidence } from "./conversationState";

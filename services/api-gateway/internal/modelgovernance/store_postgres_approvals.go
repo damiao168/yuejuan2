@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (s *PostgresStore) ListModelApprovals(ctx context.Context, tenantID string) ([]ModelApproval, error) {
@@ -88,8 +90,8 @@ SELECT EXISTS (
   SELECT 1
   FROM model_approval
   WHERE tenant_id = $1
-    AND ((NULLIF($2, '') IS NOT NULL AND managed_model_api_config_id::text = $2)
-         OR (NULLIF($2, '') IS NULL AND deployment_id::text = $3))
+    AND ((NULLIF($2, '') IS NOT NULL AND managed_model_api_config_id = NULLIF($2, '')::uuid)
+         OR (NULLIF($2, '') IS NULL AND deployment_id = NULLIF($3, '')::uuid))
     AND model_version = $4
     AND prompt_version = $5
     AND rubric_version = $6
@@ -160,6 +162,10 @@ func (s *PostgresStore) RevokeModelApproval(
 	if strings.TrimSpace(input.Reason) == "" || input.ExpectedRevision < 1 {
 		return ModelApproval{}, ErrInvalidPromotion
 	}
+	// 保留旧文本查询的匹配范围，非规范 ID 不能定位到已有审批。
+	if !db.IsCanonicalUUID(id) {
+		return ModelApproval{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE model_approval
 SET revoked_at = now(),
@@ -167,7 +173,7 @@ SET revoked_at = now(),
     revocation_reason = $4,
     revision = revision + 1
 WHERE tenant_id = $1
-  AND id::text = $2
+  AND id = $2::uuid
   AND revoked_at IS NULL
   AND revision = $5
 RETURNING id::text, tenant_id::text, evaluation_run_id::text,
@@ -183,7 +189,7 @@ RETURNING id::text, tenant_id::text, evaluation_run_id::text,
 		var currentRevision int64
 		var revokedAt sql.NullTime
 		checkErr := s.db.QueryRowContext(ctx,
-			`SELECT revision, revoked_at FROM model_approval WHERE tenant_id = $1 AND id::text = $2`,
+			`SELECT revision, revoked_at FROM model_approval WHERE tenant_id = $1 AND id = $2::uuid`,
 			tenantID, id,
 		).Scan(&currentRevision, &revokedAt)
 		if errors.Is(checkErr, sql.ErrNoRows) {

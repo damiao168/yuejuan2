@@ -168,11 +168,14 @@ func (s *MemoryStore) appealWithinAccessScope(item Appeal, scope *auth.AccessSco
 	if scope.TenantID != item.TenantID {
 		return false
 	}
-	// 受派人员仍需通过 handler 的本人受派筛选，不能借管理权限扩大组织边界。
+	seed := s.submissions[key(item.ExamID, item.StudentID)]
+	// 先应用与申诉详情一致的管理学校限制，兼任评卷人员的旧分派不能扩大读取范围。
+	if scope.RestrictsToManagedSchools() {
+		return scope.ManagesSchool(seed.SchoolID)
+	}
 	if scope.AssignedOnly && scope.ActorID != "" && item.AssignedTo == scope.ActorID {
 		return true
 	}
-	seed := s.submissions[key(item.ExamID, item.StudentID)]
 	return auth.AllowsResourceBoundary(*scope, auth.ResourceBoundary{
 		ResourceType: "appeal", ResourceID: item.ID, TenantID: item.TenantID,
 		SchoolID: seed.SchoolID, ClassIDs: seed.ClassIDs, ExamID: item.ExamID,

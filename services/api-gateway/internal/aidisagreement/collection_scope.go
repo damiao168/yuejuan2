@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func allowsCollectionDisagreement(ctx context.Context, tenantID string, access auth.ExamCollectionAccess, item Disagreement) (bool, error) {
@@ -28,10 +29,14 @@ func disagreementCollectionArgs(tenantID string, access auth.ExamCollectionAcces
 		return nil, err
 	}
 	if access.Scope == nil || access.Management || access.Scope.RestrictsToManagedSchools() {
-		return append(args, []string{}, "", false), nil
+		return append(args, []string{}, nil, false), nil
 	}
 	scope := *access.Scope
-	return append(args, append([]string{}, scope.SubmissionIDs...), scope.StudentID, scope.AssignedOnly), nil
+	student, validStudent := db.OptionalCanonicalUUIDFilter(scope.StudentID)
+	if !validStudent {
+		student = nil
+	}
+	return append(args, db.CanonicalUUIDFilters(scope.SubmissionIDs), student, scope.AssignedOnly), nil
 }
 
 // 学校管理员的集合查询只使用管理学校。纯阅卷人员的分派只授权具体答卷。
@@ -40,7 +45,7 @@ const disagreementCollectionPredicate = `($2 OR EXISTS(
  SELECT 1 FROM submission collection_submission
  JOIN exam collection_exam ON collection_exam.tenant_id=collection_submission.tenant_id AND collection_exam.id=collection_submission.exam_id
  WHERE collection_submission.tenant_id=$1::uuid AND collection_submission.id=ai_human_disagreement.submission_id AND collection_submission.deleted_at IS NULL
- AND (collection_submission.id::text=ANY($6::text[]) OR ($7<>'' AND collection_submission.student_id::text=$7)
- OR ((NOT $8 OR collection_exam.school_id::text=ANY($3::text[]))
- AND (collection_exam.school_id::text=ANY($3::text[]) OR collection_exam.id::text=ANY($5::text[])
- OR EXISTS(SELECT 1 FROM exam_class collection_class WHERE collection_class.tenant_id=collection_exam.tenant_id AND collection_class.exam_id=collection_exam.id AND collection_class.deleted_at IS NULL AND collection_class.class_id::text=ANY($4::text[])))))))`
+ AND (collection_submission.id=ANY($6::uuid[]) OR collection_submission.student_id=$7::uuid
+ OR ((NOT $8 OR collection_exam.school_id=ANY($3::uuid[]))
+ AND (collection_exam.school_id=ANY($3::uuid[]) OR collection_exam.id=ANY($5::uuid[])
+ OR EXISTS(SELECT 1 FROM exam_class collection_class WHERE collection_class.tenant_id=collection_exam.tenant_id AND collection_class.exam_id=collection_exam.id AND collection_class.deleted_at IS NULL AND collection_class.class_id=ANY($4::uuid[])))))))`

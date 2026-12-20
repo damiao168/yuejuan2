@@ -129,6 +129,38 @@ func TestPostgresCredentialIssuanceChecksAuthorityBeforeReplacingToken(t *testin
 	}
 }
 
+func credentialTenantStep(table, tokenHash string) authBatch49Step {
+	return authBatch49Step{kind: "query", fragment: "SELECT tenant_id::text FROM public." + table + "_tenant($1)",
+		args: []any{tokenHash}, columns: 1, rows: [][]driver.Value{{"owner-tenant"}}, beforeTransaction: true}
+}
+
+func TestPostgresCredentialTenantLookupStopsBeforeTransaction(t *testing.T) {
+	failure := errors.New("tenant lookup failed")
+	for _, tc := range []struct {
+		name                                 string
+		queryErr, activationErr, recoveryErr error
+	}{
+		{"unknown token", nil, ErrActivationInvalid, ErrRecoveryInvalid},
+		{"storage failure", failure, failure, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			activation := credentialTenantStep("auth_activation", "activation-hash")
+			recovery := credentialTenantStep("auth_recovery", "recovery-hash")
+			activation.rows, recovery.rows = nil, nil
+			activation.err, recovery.err = tc.queryErr, tc.queryErr
+			store, script := openAuthBatch49Store(t, []authBatch49Step{activation, recovery})
+			script.requireTransaction = true
+			if got, err := store.ActivateUser(t.Context(), "activation-hash", "unused", time.Now()); got != (ActivationResult{}) || !errors.Is(err, tc.activationErr) {
+				t.Fatalf("activation result=%+v error=%v, want %v", got, err, tc.activationErr)
+			}
+			if got, err := store.CompleteRecovery(t.Context(), "recovery-hash", "unused", time.Now()); got != (RecoveryResult{}) || !errors.Is(err, tc.recoveryErr) {
+				t.Fatalf("recovery result=%+v error=%v, want %v", got, err, tc.recoveryErr)
+			}
+			assertAuthBatch49Script(t, script, "")
+		})
+	}
+}
+
 func TestPostgresCredentialPreviewRejectsInvalidTokenAndMasksContact(t *testing.T) {
 	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	expires := now.Add(time.Hour)
@@ -143,8 +175,8 @@ func TestPostgresCredentialPreviewRejectsInvalidTokenAndMasksContact(t *testing.
 		{name: "storage failure", queryErr: readFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			activation := authBatch49Step{kind: "query", fragment: "activation.used_at IS NULL", args: []any{"activation-hash", now}, columns: 6, err: tc.queryErr}
-			recovery := authBatch49Step{kind: "query", fragment: "recovery.security_epoch=u.security_epoch", args: []any{"recovery-hash", now}, columns: 5, err: tc.queryErr}
+			activation := authBatch49Step{kind: "query", fragment: "activation.used_at IS NULL", args: []any{"activation-hash", now, "owner-tenant"}, columns: 6, err: tc.queryErr}
+			recovery := authBatch49Step{kind: "query", fragment: "recovery.security_epoch=u.security_epoch", args: []any{"recovery-hash", now, "owner-tenant"}, columns: 5, err: tc.queryErr}
 			wantActivation, wantRecovery := ActivationPreview{}, RecoveryPreview{}
 			wantActivationErr, wantRecoveryErr := tc.queryErr, tc.queryErr
 			switch {
@@ -156,7 +188,10 @@ func TestPostgresCredentialPreviewRejectsInvalidTokenAndMasksContact(t *testing.
 			case tc.queryErr == nil:
 				wantActivationErr, wantRecoveryErr = ErrActivationInvalid, ErrRecoveryInvalid
 			}
-			store, script := openAuthBatch49Store(t, []authBatch49Step{activation, recovery})
+			store, script := openAuthBatch49Store(t, []authBatch49Step{
+				credentialTenantStep("auth_activation", "activation-hash"), activation,
+				credentialTenantStep("auth_recovery", "recovery-hash"), recovery,
+			})
 			if got, err := store.FindActivation(context.Background(), "activation-hash", now); got != wantActivation || !errors.Is(err, wantActivationErr) {
 				t.Fatalf("activation = %+v, %v, want %+v, %v", got, err, wantActivation, wantActivationErr)
 			}
@@ -165,6 +200,14 @@ func TestPostgresCredentialPreviewRejectsInvalidTokenAndMasksContact(t *testing.
 			}
 			assertAuthBatch49Script(t, script, "")
 		})
+	}
+}
+
+func TestPostgresCredentialUpdateRequiresOneAffectedRow(t *testing.T) {
+	for _, result := range []driver.Result{driver.RowsAffected(0), driver.RowsAffected(2), driver.ResultNoRows} {
+		if err := requireCredentialUpdate(result, nil); err == nil {
+			t.Fatalf("accepted credential write without exactly one affected row: %v", result)
+		}
 	}
 }
 
@@ -195,9 +238,9 @@ func TestPostgresCredentialCompletionKeepsPasswordAndRevocationsTogether(t *test
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					steps := []authBatch49Step{
-						{kind: "query", fragment: "FOR UPDATE OF " + name + ", u", args: []any{"token-hash", now}, columns: 2, rows: [][]driver.Value{{"owner-tenant", "owner"}}},
+						{kind: "query", fragment: "FOR UPDATE OF " + name + ", u", args: []any{"token-hash", now, "owner-tenant"}, columns: 1, rows: [][]driver.Value{{"owner"}}},
 						{kind: "exec", fragment: "security_epoch=security_epoch+1", args: []any{"owner-tenant", "owner", "new-password-hash", now}},
-						{kind: "exec", fragment: "UPDATE " + table, args: []any{"token-hash", now}},
+						{kind: "exec", fragment: "UPDATE " + table, args: []any{"owner-tenant", "owner", "token-hash", now}},
 						{kind: "exec", fragment: "revoke_reason='" + revokeReason + "'", args: []any{"owner-tenant", "owner", now}},
 					}
 					if recovery {
@@ -211,6 +254,7 @@ func TestPostgresCredentialCompletionKeepsPasswordAndRevocationsTogether(t *test
 						steps = steps[:tc.failedStep+1]
 						steps[tc.failedStep].err = failure
 					}
+					steps = append([]authBatch49Step{credentialTenantStep(table, "token-hash")}, steps...)
 					store, script := openAuthBatch49Store(t, steps)
 					script.requireTransaction = true
 					// 入口尚未认证。所有写入只能归属数据库锁住的令牌账号。

@@ -29,6 +29,7 @@ from .grading_prompts import (
     PromptRegistry,
     grading_output_schema,
 )
+from .provider_circuit import generation_circuit, provider_key, record_response_status
 from .structured_output import (
     _decode_structured_content,
     _validate_structured_output,
@@ -112,7 +113,7 @@ def describe_model_usage(model, usage, request_count=1):
     return normalized
 
 
-def _map_model_http_error(exc, request_id, provider="local model"):
+def _map_model_http_error(exc, request_id, provider="model API"):
     if exc.code in {400, 422}:
         return AgentError(
             "model_request_rejected",
@@ -163,7 +164,11 @@ def _default_transport(url, payload, headers, timeout):
     req = urlrequest.Request(url, data=body, headers=headers, method="POST")
     try:
         with _open_model_request(req, timeout=timeout) as response:
+            record_response_status(response.status)
             return json.loads(read_json_response(response).decode("utf-8"))
+    except urlerror.HTTPError as exc:
+        record_response_status(exc.code)
+        raise
     except ResponseValidationError as exc:
         raise AgentError(
             "model_output_invalid",
@@ -173,13 +178,6 @@ def _default_transport(url, payload, headers, timeout):
 
 
 class _ExecutionFactsAdapter:
-    @contextmanager
-    def material_execution(self, observer):
-        self._usage.material_observer = observer
-        try:
-            yield
-        finally:
-            self._usage.material_observer = None
     def last_provider_request_id(self):
         """只供服务端日志关联；不能并入教师或评分诊断 DTO。"""
         return getattr(self._usage, "provider_request_id", "")
@@ -195,6 +193,16 @@ class _ExecutionFactsAdapter:
 
     def _dispatched(self):
         self._usage.diagnostics.update(attempts=1, provider_request_count=1)
+
+    def _send_generation(self, request_id, endpoint, payload, headers):
+        if not self.settings.model_base_url:
+            raise AgentError("model_api_not_configured", "global model API is not configured", status=503,
+                             request_id=request_id)
+        # 生成熔断按供应商和模型归并；就绪探测不消耗半开探测配额。
+        key = provider_key(self.settings.provider_key, self.settings.model_base_url, self.settings.model_name)
+        with generation_circuit.generation(key, request_id, self.last_execution_diagnostics()):
+            self._dispatched()
+            return self.transport(endpoint, payload, headers, self.settings.model_timeout_seconds)
 
     def _invalid_transport_envelope(self, request_id):
         facts = dict(self._usage.diagnostics)
@@ -215,9 +223,6 @@ class _ExecutionFactsAdapter:
         # 旧用量接口与材料调用回执只接受原有字段；新计数留在诊断中，避免改变结算输入。
         self._usage.value = {key: value for key, value in facts.get("usage", {}).items()
                              if key in LEGACY_TOKEN_FIELDS}
-        observer = getattr(self._usage, "material_observer", None)
-        if observer is not None:
-            observer.response(self._usage.value, facts.get("usage_status", "unavailable"))
         try:
             content = completed_content(response, facts, request_id, native=native, native_parts=native)
             output = _decode_structured_content(content, request_id)
@@ -230,7 +235,7 @@ class _ExecutionFactsAdapter:
             raise
 
 
-class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
+class OpenAICompatibleAdapter(_ExecutionFactsAdapter):
     def __init__(self, settings, transport=None, ready_transport=None):
         self.settings = settings
         self.prompt_registry = PromptRegistry(
@@ -238,7 +243,6 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         )
         self.transport = transport or _default_transport
         self.ready_transport = ready_transport
-        self._semaphore = threading.BoundedSemaphore(value=1)
         # 用量保存在请求线程上下文，避免并行 HTTP 请求读取另一请求的供应商统计。
         self._usage = threading.local()
 
@@ -246,22 +250,8 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         return dict(getattr(self._usage, "value", {}))
 
     @contextmanager
-    def session(self, request_id):
-        acquired = self._semaphore.acquire(
-            timeout=self.settings.model_queue_timeout_seconds
-        )
-        if not acquired:
-            raise AgentError(
-                "model_unavailable",
-                "local model is busy and the grading queue wait limit was reached",
-                status=503,
-                retryable=True,
-                request_id=request_id,
-            )
-        try:
-            yield
-        finally:
-            self._semaphore.release()
+    def session(self, _request_id):
+        yield
 
     def request(self, grading_request, repair_reason=None):
         request_id = grading_request["request_id"]
@@ -273,7 +263,6 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
             "temperature": self.settings.model_temperature,
             "seed": self.settings.model_seed,
             "max_tokens": self.settings.model_max_output_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -287,12 +276,11 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         if self.settings.model_api_key:
             headers["Authorization"] = f"Bearer {self.settings.model_api_key}"
         try:
-            self._dispatched()
-            response = self.transport(
+            response = self._send_generation(
+                request_id,
                 f"{self.settings.model_base_url}/chat/completions",
                 payload,
                 headers,
-                self.settings.model_timeout_seconds,
             )
         except AgentError as exc:
             if exc.code == "model_output_invalid" and not exc.execution_diagnostics:
@@ -301,7 +289,7 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         except TimeoutError as exc:
             raise AgentError(
                 "model_timeout",
-                "local model request timed out",
+                "model API request timed out",
                 status=504,
                 retryable=True,
                 request_id=request_id,
@@ -313,7 +301,7 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         except OSError as exc:
             raise AgentError(
                 "model_unavailable",
-                "local model request failed",
+                "model API request failed",
                 status=503,
                 retryable=True,
                 request_id=request_id,
@@ -329,22 +317,15 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
             "temperature": 0,
             "seed": self.settings.model_seed,
             "max_tokens": max(self.settings.model_max_output_tokens, 4096),
-            "chat_template_kwargs": {"enable_thinking": False},
             "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}},
         }
         headers = {"Content-Type": JSON_CONTENT_TYPE}
         if self.settings.model_api_key:
             headers["Authorization"] = f"Bearer {self.settings.model_api_key}"
         try:
-            observer = getattr(self._usage, "material_observer", None)
-            if observer is not None:
-                observer.consume(payload)
-            self._dispatched()
-            try:
-                response = self.transport(f"{self.settings.model_base_url}/chat/completions", payload, headers, self.settings.model_timeout_seconds)
-            finally:
-                if observer is not None:
-                    observer.attempted()
+            response = self._send_generation(
+                request_id, f"{self.settings.model_base_url}/chat/completions", payload, headers,
+            )
             return self._validated_output(response, request_id, schema)
         except AgentError as exc:
             if exc.code == "model_output_invalid" and not exc.execution_diagnostics:
@@ -359,19 +340,9 @@ class LocalLlamaCppAdapter(_ExecutionFactsAdapter):
         except OSError as exc:
             raise AgentError("model_unavailable", "document parsing model request failed", status=503, retryable=True, request_id=request_id) from exc
 
-    def _parse_content(self, response, request_id):
-        try:
-            content = response["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise AgentError(
-                "model_output_invalid",
-                "local model response contained no structured content",
-                status=502,
-                request_id=request_id,
-            ) from exc
-        return _decode_structured_content(content, request_id)
-
     def ready(self):
+        if not self.settings.model_base_url:
+            return False
         if self.ready_transport:
             return bool(self.ready_transport())
         headers = {}
@@ -420,8 +391,8 @@ class DashScopeNativeAdapter(_ExecutionFactsAdapter):
                 seed=self.settings.model_seed,
                 repair_reason=repair_reason,
             )
-            self._dispatched()
-            response = self.transport(
+            response = self._send_generation(
+                request_id,
                 f"{self.settings.model_base_url}{DASHSCOPE_TEXT_GENERATION_PATH}",
                 payload,
                 {
@@ -430,7 +401,6 @@ class DashScopeNativeAdapter(_ExecutionFactsAdapter):
                     "Content-Type": JSON_CONTENT_TYPE,
                     "X-DashScope-SSE": "disable",
                 },
-                self.settings.model_timeout_seconds,
             )
             return self._validated_output(response, request_id, grading_output_schema(grading_request), native=True)
         except AgentError as exc:
@@ -475,11 +445,10 @@ class DashScopeNativeAdapter(_ExecutionFactsAdapter):
             messages = [*messages, {"role": "user", "content": [{"text": "Return JSON matching this schema: " + json.dumps(schema, ensure_ascii=False)}]}]
         payload = {"model": self.settings.model_name, "input": {"messages": messages}, "parameters": parameters}
         try:
-            self._dispatched()
-            response = self.transport(
+            response = self._send_generation(
+                request_id,
                 endpoint, payload,
                 {"Accept": JSON_CONTENT_TYPE, "Authorization": f"Bearer {self.settings.model_api_key}", "Content-Type": JSON_CONTENT_TYPE, "X-DashScope-SSE": "disable"},
-                self.settings.model_timeout_seconds,
             )
             return self._validated_output(response, request_id, schema, native=True)
         except AgentError as exc:
@@ -513,6 +482,7 @@ class DashScopeNativeAdapter(_ExecutionFactsAdapter):
             )
         req = urlrequest.Request(url, data=body, headers=headers, method="POST")
         with _open_model_request(req, timeout=timeout) as response:
+            record_response_status(response.status)
             try:
                 raw = read_json_response(response, MAX_DASHSCOPE_RESPONSE_BYTES)
             except ResponseValidationError as exc:

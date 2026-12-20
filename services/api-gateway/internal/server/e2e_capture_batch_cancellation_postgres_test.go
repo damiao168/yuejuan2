@@ -8,16 +8,23 @@ import (
 	"os"
 	"testing"
 
+	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/capture"
 	"edugrade-enterprise/services/api-gateway/internal/captureupload"
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 func TestPostgresCaptureBatchCancellationRetiresOnlyItsOwnMaterials(t *testing.T) {
-	if os.Getenv("EDUGRADE_E2E_DATABASE_URL") == "" {
+	dsn := os.Getenv("EDUGRADE_E2E_DATABASE_URL")
+	if dsn == "" {
 		t.Skip("isolated PostgreSQL is not configured")
 	}
-	db, router, token, exam, answers, _ := repairFixture(t)
+	db, _, _, exam, answers, objects := repairFixture(t)
+	// 管理连接只预置材料和注入失败；真实取消及重放通过受行策略约束的网关完成。
+	gateway := panelRoleRLSPostgresDB(t, db, dsn)
+	router := e2ePostgresRouterWithObjects(gateway, objects)
+	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", e2ePassword)
 	ctx := t.Context()
 	captures := capture.NewPostgresStore(db)
 	uploads := captureupload.NewPostgresStore(db)
@@ -148,13 +155,30 @@ BEGIN IF NEW.operation='cancel' THEN RAISE EXCEPTION 'synthetic cancellation rec
 		exam.TenantID, answers[1].page).Scan(&directPageStillActive); err != nil || !directPageStillActive {
 		t.Fatalf("historical source altered an unrelated submission page: active=%t err=%v", directPageStillActive, err)
 	}
-	summary, err := captures.GetCollectionSummary(ctx, exam.TenantID, exam.ExamID)
+	summary, err := capture.NewPostgresStore(gateway).GetCollectionSummary(database.WithTenant(ctx, exam.TenantID), exam.TenantID, exam.ExamID)
 	if err != nil || len(summary.Entries) != 2 {
 		t.Fatalf("collection summary after batch retirement: %+v err=%v", summary, err)
 	}
 	for _, entry := range summary.Entries {
 		if entry.SubmissionID == "" || entry.BatchID == batch.ID {
 			t.Fatalf("retirement hid a preserved submission or left a stale source: %+v", entry)
+		}
+	}
+	// 管理角色可以核对自己的取消台账。相同连接切换到平台或无作用域后，历史行也不可读。
+	for _, scope := range []string{exam.TenantID, auth.PlatformTenantID, "", exam.TenantID} {
+		var want [4]int
+		if scope == exam.TenantID {
+			want = [4]int{1, 1, 1, 1}
+		}
+		var actual [4]int
+		err := gateway.QueryRowContext(database.WithTenant(ctx, scope), `
+SELECT (SELECT count(*) FROM capture_batch WHERE id=$1),
+       (SELECT count(*) FROM capture_file WHERE id=$2),
+       (SELECT count(*) FROM capture_page WHERE capture_file_id=$2),
+       (SELECT count(*) FROM capture_operation WHERE capture_batch_id=$1 AND operation='cancel')`, batch.ID, ungradedFile).
+			Scan(&actual[0], &actual[1], &actual[2], &actual[3])
+		if err != nil || actual != want {
+			t.Fatalf("capture history visible in scope %q: got=%v want=%v err=%v", scope, actual, want, err)
 		}
 	}
 	var successfulAuditCount int
@@ -188,7 +212,7 @@ BEGIN IF NEW.operation='cancel' THEN RAISE EXCEPTION 'synthetic cancellation rec
 	if !errors.Is(err, capture.ErrConflict) {
 		t.Fatalf("old finalizer registered a new file after reopening: %v", err)
 	}
-	if _, err := captures.SubmitFileResultCommand(ctx, exam.TenantID, ungradedFile, capture.FileResultInput{TaskID: lease.ID, LeaseToken: lease.LeaseToken}, runtime, nil); !errors.Is(err, capture.ErrNotFound) {
+	if _, applied, err := captures.SubmitFileResultCommand(ctx, exam.TenantID, ungradedFile, capture.FileResultInput{TaskID: lease.ID, LeaseToken: lease.LeaseToken}, runtime, nil); applied || !errors.Is(err, capture.ErrNotFound) {
 		t.Fatalf("old worker receipt can still use retired file: %v", err)
 	}
 	currentBatch, err := captures.GetBatch(ctx, exam.TenantID, batch.ID)

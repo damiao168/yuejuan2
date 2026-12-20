@@ -4,9 +4,14 @@ import math
 import os
 from dataclasses import dataclass
 
-from edugrade_worker_runtime import validate_lease_timing, validate_service_url
+from edugrade_worker_runtime import (
+    replica_worker_id,
+    validate_lease_timing,
+    validate_service_url,
+)
+from edugrade_worker_runtime.secrets import secret_from_env
 
-from .deployment_profile import FormulaRuntimePlan, resolve_formula_runtime_plan
+from .engine import VISION_ENGINE, VISION_PROTOCOL_VERSION
 
 # 数学表达式和内部令牌跨容器传输；默认 HTTPS，由客户端验证内部 CA 和服务主机名。
 _DEFAULT_MATH_VERIFY_BASE_URL = "https://math-verification-worker:8092"
@@ -18,9 +23,9 @@ class Settings:
     tenant_code: str
     username: str
     password: str
-    engine: str = "paddleocr"
-    engine_version: str = "pp-ocrv5"
-    model_version: str = "ppocr-v5-mobile"
+    engine: str = VISION_ENGINE
+    engine_version: str = VISION_PROTOCOL_VERSION
+    model_version: str = "school-vision-api"
     min_confidence: float = 0.8
     poll_interval: float = 5.0
     batch_size: int = 1
@@ -51,6 +56,7 @@ class Settings:
     formula_max_padding_height_ratio: float = 0.75
     formula_render_similarity_threshold: float = 0.34
     formula_model_lifecycle: str = "auto"
+    # 保留旧部署变量的解析和校验；API Worker 不读取本地性能档案。
     formula_deployment_profile_path: str = "/home/ocr-worker/.paddlex/edugrade/formula-deployment-profile.json"
     formula_prewarm_fallback: bool = False
 
@@ -60,16 +66,16 @@ def load_settings() -> Settings:
         api_base_url=os.environ["EDUGRADE_API_BASE_URL"].rstrip("/"),
         tenant_code=os.environ["EDUGRADE_OCR_WORKER_TENANT_CODE"],
         username=os.environ["EDUGRADE_OCR_WORKER_USERNAME"],
-        password=os.environ["EDUGRADE_OCR_WORKER_PASSWORD"],
-        engine=os.environ.get("EDUGRADE_OCR_ENGINE", "paddleocr"),
-        engine_version=os.environ.get("EDUGRADE_OCR_ENGINE_VERSION", "pp-ocrv5"),
-        model_version=os.environ.get("EDUGRADE_OCR_MODEL_VERSION", "ppocr-v5-mobile"),
+        password=secret_from_env("EDUGRADE_OCR_WORKER_PASSWORD"),
+        engine=os.environ.get("EDUGRADE_OCR_ENGINE", VISION_ENGINE),
+        engine_version=os.environ.get("EDUGRADE_OCR_ENGINE_VERSION", VISION_PROTOCOL_VERSION),
+        model_version=os.environ.get("EDUGRADE_OCR_MODEL_VERSION", "school-vision-api"),
         min_confidence=float(os.environ.get("EDUGRADE_OCR_MIN_CONFIDENCE", "0.8")),
         poll_interval=float(os.environ.get("EDUGRADE_OCR_POLL_INTERVAL", "5")),
         batch_size=int(os.environ.get("EDUGRADE_OCR_BATCH_SIZE", "1")),
         device=os.environ.get("EDUGRADE_OCR_DEVICE", "cpu"),
         preprocess_profile=os.environ.get("EDUGRADE_OCR_PREPROCESS_PROFILE", "default"),
-        worker_id=os.environ.get("EDUGRADE_OCR_WORKER_ID", "ocr-worker"),
+        worker_id=replica_worker_id(os.environ.get("EDUGRADE_OCR_WORKER_ID", "ocr-worker")),
         lease_seconds=int(os.environ.get("EDUGRADE_OCR_LEASE_SECONDS", "300")),
         heartbeat_interval=float(os.environ.get("EDUGRADE_OCR_HEARTBEAT_INTERVAL", "10")),
         heartbeat_timeout=float(os.environ.get("EDUGRADE_OCR_HEARTBEAT_TIMEOUT", "3")),
@@ -77,7 +83,7 @@ def load_settings() -> Settings:
         math_runtime_enabled=os.environ.get("EDUGRADE_MATH_RUNTIME_ENABLED", "false").lower() in {"1", "true", "yes"},
         paper_formula_runtime_enabled=os.environ.get("EDUGRADE_PAPER_FORMULA_RUNTIME_ENABLED", "false").lower() in {"1", "true", "yes"},
         math_verify_base_url=os.environ.get("EDUGRADE_MATH_VERIFY_BASE_URL", _DEFAULT_MATH_VERIFY_BASE_URL),
-        math_verify_token=os.environ.get("EDUGRADE_MATH_VERIFY_TOKEN", ""),
+        math_verify_token=secret_from_env("EDUGRADE_MATH_VERIFY_TOKEN", ""),
         formula_model_version=os.environ.get("EDUGRADE_FORMULA_MODEL_VERSION", "PP-FormulaNet_plus-M"),
         formula_fallback_model_version=os.environ.get("EDUGRADE_FORMULA_FALLBACK_MODEL_VERSION", "PP-FormulaNet_plus-L"),
         formula_layout_model_version=os.environ.get("EDUGRADE_FORMULA_LAYOUT_MODEL_VERSION", "PP-DocLayout_plus-L"),
@@ -185,16 +191,6 @@ def _validate_enabled_runtimes(settings: Settings, environment: str) -> None:
         or settings.formula_fallback_model_version != "PP-FormulaNet_plus-L"
     ):
         raise ValueError("paper formula runtime requires governed plus-M then plus-L models")
-
-
-def resolve_formula_model_lifecycle(settings: Settings) -> str:
-    """Compatibility wrapper for callers that only need the lifecycle."""
-
-    return resolve_formula_runtime_plan(settings).lifecycle
-
-
-def resolve_formula_plan(settings: Settings) -> FormulaRuntimePlan:
-    return resolve_formula_runtime_plan(settings)
 
 
 def _optional_positive_int(raw: str, name: str) -> int | None:

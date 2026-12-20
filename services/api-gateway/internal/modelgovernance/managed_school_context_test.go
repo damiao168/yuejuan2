@@ -93,7 +93,7 @@ func TestManagedSchoolHandlersScopeDatabaseAfterAuthorizationAndKeepActorIdentit
 				t.Run(scenario.name, func(t *testing.T) {
 					store := &managedSchoolContextStore{MemoryStore: NewMemoryStore()}
 					audit := &managedSchoolContextAudit{}
-					handler := NewHandler(store, audit, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+					handler := NewHandler(store, audit, NewEnvironmentSecretResolver(t.TempDir()))
 					path, body := operation.path, ""
 					if operation.method == http.MethodGet {
 						path += "?tenant_id=" + scenario.target + "&education_stage=senior&subject_code=mathematics&archetype_code=*"

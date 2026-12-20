@@ -81,4 +81,13 @@ CREATE TABLE exam_question_snapshot(tenant_id uuid,exam_id uuid,question_id uuid
 	if err != nil || len(blocked) != 0 {
 		t.Fatalf("unmanaged school sources=%+v error=%v", blocked, err)
 	}
+	// 学校范围使用数据库 UUID，但带大括号的旧值不能变成管理授权。
+	wrongShape, err := store.ListGradingSources(t.Context(), tenant, exam, GradingSourceFilter{Limit: 100, SchoolIDs: []string{"{" + school + "}"}})
+	if err != nil || len(wrongShape) != 0 {
+		t.Fatalf("noncanonical school scope matched real rows: %+v error=%v", wrongShape, err)
+	}
+	own, err := store.ListGradingSources(t.Context(), tenant, exam, GradingSourceFilter{Limit: 100, SchoolIDs: []string{school}})
+	if err != nil || len(own) != 2 || own[0].AnswerSegmentID != items[0].AnswerSegmentID || own[1].AnswerSegmentID != next[0].AnswerSegmentID {
+		t.Fatalf("canonical school scope missed its own rows: %+v error=%v", own, err)
+	}
 }

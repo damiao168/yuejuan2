@@ -15,36 +15,41 @@ from .execution_diagnostics import (
     repairable_model_error,
     terminal_execution_error,
 )
+from .grading_receipts import open_receipts
+from .grading_schemas import load_schemas
 from .guardrails import detect_prompt_injection
 from .model import PromptRegistry, sum_model_usage
+from .model_runtime import ModelRuntime
 from .provider_adapter import build_provider_adapter
 
 
-class GradingAgentApplication:
+class GradingAgentApplication(ModelRuntime):
     def __init__(self, settings, matrix=None, model=None, clock=None, logger=None, adapter_registry=None):
-        self.settings = settings
         self.matrix = matrix or CapabilityMatrix.load(settings.contract_root)
         if self.matrix.profile_id != settings.capability_profile:
             raise ValueError("configured capability profile does not match the governed capability matrix")
-        self.model = model or build_provider_adapter(settings, adapter_registry)
+        super().__init__(settings, model or build_provider_adapter(settings, adapter_registry))
         self.prompt_registry = PromptRegistry(settings.prompt_root, settings.prompt_version)
+        self.schemas = load_schemas(settings.contract_root)
         self.clock = clock or time.time
         self.logger = logger or self._default_logger
         self._cache = OrderedDict()
         self._cache_lock = threading.Lock()
         self._inflight = {}
-        self._readiness_lock = threading.Lock()
-        self._readiness_ready = False
         from .image_protocol import ImageGradingApplication
-        self.image_v3 = ImageGradingApplication(settings, self.model)
-        self.math_v2 = ProductionMathV2Application(settings, self.model, clock=self.clock, logger=self.logger)
+        self.receipts = open_receipts(settings)
+        self.image_v3 = ImageGradingApplication(settings, self.model, receipts=self.receipts)
+        self.math_v2 = ProductionMathV2Application(settings, self.model, clock=self.clock, logger=self.logger, receipts=self.receipts)
+
+    def _dependencies_ready(self):
+        return self.receipts is None or self.receipts.ready()
 
     def grade_v2(self, payload, idempotency_key, *, body_size, content_encoding=""):
         return self.math_v2.grade(payload, idempotency_key, body_size=body_size, content_encoding=content_encoding)
 
     def grade(self, payload, idempotency_key):
         request = copy.deepcopy(payload)
-        validate_request(request)
+        validate_request(request, schemas=self.schemas)
         request_id = request["request_id"]
         self._validate_governed_request(request, idempotency_key)
 
@@ -60,6 +65,13 @@ class GradingAgentApplication:
         digest = hashlib.sha256(
             json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
+
+        if self.receipts is not None:
+            timeout = self.settings.model_queue_timeout_seconds + self.settings.model_timeout_seconds * (self.settings.model_max_retries + 1) + 5
+            result, replayed = self.receipts.run("v1", request_id, digest, timeout, lambda: self._grade_uncached(request, route))
+            if replayed:
+                self._log(request_id, "replayed", attempts=result["telemetry"]["attempts"])
+            return result, replayed
 
         owner = False
         with self._cache_lock:
@@ -225,6 +237,7 @@ class GradingAgentApplication:
                         self.settings.prompt_version,
                         self.matrix.profile_id,
                         telemetry,
+                        schemas=self.schemas,
                     )
                     self._log(request_id, "succeeded", attempts=attempt + 1, elapsed_ms=telemetry["elapsed_ms"])
                     return suggestion
@@ -251,19 +264,6 @@ class GradingAgentApplication:
         expired = [key for key, value in self._cache.items() if value[0] < cutoff]
         for key in expired:
             del self._cache[key]
-
-    def readiness(self):
-        with self._readiness_lock:
-            return self._readiness_ready
-
-    def refresh_readiness(self):
-        try:
-            ready = bool(self.model.ready())
-        except Exception:  # noqa: BLE001 - 依赖探测失败时拒绝放行。
-            ready = False
-        with self._readiness_lock:
-            self._readiness_ready = ready
-        return ready
 
     def prompt_snapshot(self):
         return self.prompt_registry.snapshot()

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 const (
@@ -21,6 +23,14 @@ const (
 
 type HTTPAgentModel struct {
 	httpClient *http.Client
+}
+
+type agentBeforeDispatchKey struct{}
+
+// WithAgentBeforeDispatch 为使用该上下文的 HTTPAgentModel 调用设置派发前准入。
+// 适配器完成本地校验并取得熔断资格后才调用 admit，其错误直接返回。
+func WithAgentBeforeDispatch(ctx context.Context, admit func(context.Context) error) context.Context {
+	return context.WithValue(ctx, agentBeforeDispatchKey{}, admit)
 }
 
 // NewHTTPAgentModel 沿用受管模型的公网拨号和禁止重定向策略。
@@ -98,7 +108,10 @@ func (m *HTTPAgentModel) send(ctx context.Context, connection ManagedAPIConnecti
 			req.Header.Set("X-DashScope-SSE", "enable")
 		}
 	}
-	return m.httpClient.Do(req)
+	if admit, _ := ctx.Value(agentBeforeDispatchKey{}).(func(context.Context) error); admit != nil {
+		return modelprovider.GenerationCircuit.DoWithAdmission(m.httpClient, req, managedProviderKey(connection.Config), admit)
+	}
+	return doManagedGeneration(m.httpClient, req, connection.Config)
 }
 
 func applyAgentThinkingPolicy(parameters map[string]any, config ManagedAPIConfig, dashscope bool) {

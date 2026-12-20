@@ -2,12 +2,14 @@ package modelgovernance
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/auth"
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 func (h *Handler) ListManagedAPIConfigs(w http.ResponseWriter, r *http.Request) {
@@ -15,14 +17,13 @@ func (h *Handler) ListManagedAPIConfigs(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, r.URL.Query().Get("tenant_id"), "model:read")
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, r.URL.Query().Get("tenant_id"), "model:read")
 	if !ok {
 		return
 	}
-	if !managedSchoolTenant(w, r, tenantID) {
-		return
-	}
-	items, err := store.ListManagedAPIConfigs(r.Context(), tenantID)
+	// 路由和目标权限校验通过后，仅学校数据操作切换租户。审计沿用原请求的操作者身份。
+	ctx := db.WithTenant(r.Context(), tenantID)
+	items, err := store.ListManagedAPIConfigs(ctx, tenantID)
 	if err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
@@ -39,11 +40,8 @@ func (h *Handler) CreateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	if !decodeStrictJSON(w, r, &input) {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, input.TenantID, "model:managed_api:manage")
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, input.TenantID, "model:managed_api:manage")
 	if !ok {
-		return
-	}
-	if !managedSchoolTenant(w, r, tenantID) {
 		return
 	}
 	input.TenantID = tenantID
@@ -61,7 +59,8 @@ func (h *Handler) CreateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 		AdapterType: normalized.AdapterType, BaseURL: normalized.BaseURL, ModelName: normalized.ModelName,
 		ModelVersion: normalized.ModelVersion, Region: normalized.Region, Status: normalized.Status,
 	}, APIKey: normalized.APIKey}
-	result := managedQuickProbe(r.Context(), prober, connection)
+	ctx := db.WithTenant(r.Context(), tenantID)
+	result := managedQuickProbe(ctx, prober, connection)
 	h.observeManagedProbe("create", result)
 	if !result.OK {
 		h.writeManagedValidationFailure(w, r, result)
@@ -69,7 +68,7 @@ func (h *Handler) CreateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	}
 	normalized.IsDefault = false
 	normalized.InitialProbe = &result
-	item, err := store.CreateManagedAPIConfig(r.Context(), tenantID, mustUser(r).ID, normalized)
+	item, err := store.CreateManagedAPIConfig(ctx, tenantID, mustUser(r).ID, normalized)
 	if err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
@@ -79,7 +78,7 @@ func (h *Handler) CreateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	httpx.JSON(w, http.StatusCreated, map[string]any{"config": item, "validation": result})
 }
 
-// 自动配置先做租户范围校验，再探测并保存；只把脱敏结果返回给调用方，密钥始终留在存储层。
+// AutoCreateManagedAPIConfig 在授权学校范围内复用凭据、探测并保存，只返回脱敏结果。
 func (h *Handler) AutoCreateManagedAPIConfig(w http.ResponseWriter, r *http.Request) {
 	store, ok := h.managedAPIStore(w, r)
 	if !ok {
@@ -89,12 +88,12 @@ func (h *Handler) AutoCreateManagedAPIConfig(w http.ResponseWriter, r *http.Requ
 	if !decodeStrictJSON(w, r, &input) {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, input.TenantID, "model:managed_api:manage")
-	if !ok || !managedSchoolTenant(w, r, tenantID) {
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, input.TenantID, "model:managed_api:manage")
+	if !ok {
 		return
 	}
 	service := NewAutoManagedAPIConfigService(store, h.managedAPIProber)
-	item, resolved, result, err := service.Create(r.Context(), tenantID, mustUser(r).ID, input)
+	item, resolved, result, err := service.Create(db.WithTenant(r.Context(), tenantID), tenantID, mustUser(r).ID, input)
 	if err != nil {
 		if errors.Is(err, ErrManagedProviderUnknown) {
 			h.writeManagedProviderUnknown(w, r, input.ModelName)
@@ -122,19 +121,17 @@ func (h *Handler) UpdateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	if !decodeStrictJSON(w, r, &input) {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
 	if !ok {
 		return
 	}
-	if !managedSchoolTenant(w, r, tenantID) {
-		return
-	}
+	ctx := db.WithTenant(r.Context(), tenantID)
 	if input.CredentialOnly {
 		if strings.TrimSpace(input.APIKey) == "" || strings.TrimSpace(input.ClientExpectedUpdatedAt) == "" {
 			h.writeManagedAPIError(w, r, ErrInvalidManagedConfig)
 			return
 		}
-		items, err := store.ListManagedAPIConfigs(r.Context(), tenantID)
+		items, err := store.ListManagedAPIConfigs(ctx, tenantID)
 		if err != nil {
 			h.writeManagedAPIError(w, r, err)
 			return
@@ -157,7 +154,7 @@ func (h *Handler) UpdateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	input = normalized
-	current, connectionChanged, err := resolveManagedAPIUpdateTarget(r.Context(), store, tenantID, r.PathValue("id"), input)
+	current, connectionChanged, err := resolveManagedAPIUpdateTarget(ctx, store, tenantID, r.PathValue("id"), input)
 	if err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
@@ -181,20 +178,20 @@ func (h *Handler) UpdateManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	// 存储层在探测后的写锁内再次比对；预先通过版本核对不代表轮换期间没有其他管理员修改。
 	input.ExpectedUpdatedAt = current.UpdatedAt
 	if connectionChanged {
-		connection, result, connectionErr := h.probeManagedAPIUpdate(r, store, tenantID, current, input)
+		connection, result, connectionErr := h.probeManagedAPIUpdate(ctx, store, tenantID, current, input)
 		if connectionErr != nil {
 			h.writeManagedAPIError(w, r, connectionErr)
 			return
 		}
 		h.observeManagedProbe("update", result)
-		h.recordManagedProbeUsage(r.Context(), tenantID, connection, "update", result)
+		h.recordManagedProbeUsage(ctx, tenantID, connection, "update", result)
 		if !result.OK {
 			h.writeManagedValidationFailure(w, r, result)
 			return
 		}
 		input.InitialProbe = &result
 	}
-	item, err := store.UpdateManagedAPIConfig(r.Context(), tenantID, r.PathValue("id"), input)
+	item, err := store.UpdateManagedAPIConfig(ctx, tenantID, r.PathValue("id"), input)
 	if err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
@@ -240,13 +237,14 @@ func (h *Handler) DeleteManagedAPIConfig(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	tenantID, ok := h.targetManagedTenant(w, r, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
-	if !ok || !managedSchoolTenant(w, r, tenantID) {
+	store, tenantID, ok := h.managedConfigTarget(w, r, store, r.URL.Query().Get("tenant_id"), "model:managed_api:manage")
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
 	user, _ := auth.UserFromContext(r.Context())
-	if err := store.DeleteManagedAPIConfig(r.Context(), tenantID, user.ID, id); err != nil {
+	// 删除事务必须在目标学校内检查仍有效的审批和其他引用，避免 RLS 隐藏阻止删除的记录。
+	if err := store.DeleteManagedAPIConfig(db.WithTenant(r.Context(), tenantID), tenantID, user.ID, id); err != nil {
 		h.writeManagedAPIError(w, r, err)
 		return
 	}

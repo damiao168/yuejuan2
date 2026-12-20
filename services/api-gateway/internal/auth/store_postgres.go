@@ -7,44 +7,56 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 )
 
-var sessionTouchFailureLogger = logger.New(os.Stderr, "error")
+var authStoreFailureLogger = logger.New(os.Stderr, "error")
 
 type PostgresStore struct {
-	db *sql.DB
+	db                *sql.DB
+	sessionGrantCache *SessionGrantCache
 }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
 }
 
+// WithSessionGrantCache 只在启动装配时调用。处理请求后不再更换缓存实例。
+func (s *PostgresStore) WithSessionGrantCache(cache *SessionGrantCache) *PostgresStore {
+	s.sessionGrantCache = cache
+	return s
+}
+
 func (s *PostgresStore) FindUserByLogin(ctx context.Context, tenantCode string, username string) (UserWithPassword, error) {
 	return s.findUserByIdentity(ctx, tenantCode, username, "")
 }
 
-// 学生使用学校代码和当前学号；绑定后的内部用户名不再作为公众登录别名。
-// 学校代码须定位唯一租户；platform 保留给平台租户，不能被学校代码占用。
+// 密码和微信登录都先按公开代码定位唯一启用租户，再读取受 RLS 保护的学生或微信绑定。
+// 同租户的两个入口只算一次。不同租户共用代码时拒绝登录，platform 只认租户代码。
+func (s *PostgresStore) resolveLoginTenant(ctx context.Context, tenantCode string) (string, error) {
+	var tenantID string
+	err := s.db.QueryRowContext(ctx, `SELECT tenant_id::text FROM public.auth_login_tenant($1)`, tenantCode).Scan(&tenantID)
+	return tenantID, err
+}
+
+// 学生使用学校代码和当前学号。绑定后的内部用户名不再作为公众登录别名。
 func (s *PostgresStore) findUserByIdentity(ctx context.Context, tenantCode, username, userID string) (UserWithPassword, error) {
 	tenantID := tenantCode
 	if userID == "" {
-		// 登录前没有会话租户；先用公开组织代码定位唯一租户，再在该租户内读取受 RLS 保护的学生。
-		// 不能使用维护上下文跨租户读取，也不能让重复的学校代码随查询顺序选中一个租户。
-		if err := s.db.QueryRowContext(ctx, `
-SELECT min(t.id::text)
-FROM tenant t
-WHERE t.status='active' AND t.deleted_at IS NULL
-  AND (t.code=$1 OR ($1<>'platform' AND EXISTS (
-    SELECT 1 FROM school sc WHERE sc.tenant_id=t.id AND sc.code=$1 AND sc.status='active' AND sc.deleted_at IS NULL
-  )))
-HAVING count(*)=1`, tenantCode).Scan(&tenantID); err != nil {
+		var err error
+		tenantID, err = s.resolveLoginTenant(ctx, tenantCode)
+		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return UserWithPassword{}, ErrInvalidCredentials
 			}
 			return UserWithPassword{}, err
 		}
+	}
+	// 登录前可以从学校代码确定租户，已有租户的请求不能用别校代码或账号 ID 切换范围。
+	if bound, ok := db.TenantFromContext(ctx); ok && bound != tenantID {
+		return UserWithPassword{}, ErrInvalidCredentials
 	}
 	ctx = db.WithTenant(ctx, tenantID)
 	phone, _ := NormalizePhone(username)
@@ -118,12 +130,29 @@ GROUP BY u.id, t.code
 	}
 	user.Roles = roles
 	user.Permissions = permissions
-	user.DataScope = map[string]any{}
-	_ = json.Unmarshal(dataScopeRaw, &user.DataScope)
+	dataScope, err := decodeStoredDataScope(ctx, user.TenantID, user.ID, dataScopeRaw)
+	if err != nil {
+		return UserWithPassword{}, err
+	}
+	user.DataScope = dataScope
 	if user.Status != "active" {
 		return UserWithPassword{}, ErrInvalidCredentials
 	}
 	return user, nil
+}
+
+func decodeStoredDataScope(ctx context.Context, tenantID, actorID string, raw []byte) (map[string]any, error) {
+	var scope map[string]any
+	err := json.Unmarshal(raw, &scope)
+	if err == nil && scope == nil {
+		err = errors.New("stored data scope must be a JSON object")
+	}
+	if err != nil {
+		// 解码可能已填入部分角色范围；拒绝整个身份，日志只记归属和错误，不记录权限原文。
+		authStoreFailureLogger.Error(ctx, "auth_data_scope_invalid", map[string]any{"tenant_id": tenantID, "actor_id": actorID, "error": err.Error()})
+		return nil, fmt.Errorf("decode stored auth data scope: %w", err)
+	}
+	return scope, nil
 }
 
 func (s *PostgresStore) FindPasswordHash(ctx context.Context, tenantID string, userID string) (string, error) {

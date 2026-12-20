@@ -178,9 +178,10 @@ func TestPublishedQuestionPostgresOpinionCommitsRevisionAndEventTogether(t *test
 
 func TestPublishedQuestionPostgresOpinionProjectionRecoversPersistedZeroScore(t *testing.T) {
 	item := publishedQuestionPostgresAppealFixture()
+	item.ID = "763c3cec-f1bd-4b58-bfa0-d30d9e78383e"
 	zero := 0.0
 	item.ReviewOpinion = &QuestionAppealReviewOpinion{Opinion: QuestionAppealOpinionDoNotSupport, SuggestedScore: &zero, Explanation: "按原发布要点核对", SubmittedAt: item.UpdatedAt}
-	scenario := &publishedQuestionPostgresScenario{queries: []publishedQuestionPostgresQuery{{fragments: []string{"event.event_type='review_opinion_submitted'", "ORDER BY (event.payload->>'revision')::bigint DESC", "event.tenant_id=question_appeal.tenant_id"}, args: []any{item.TenantID, item.ID}, row: publishedQuestionPostgresAppealRow(item)}}}
+	scenario := &publishedQuestionPostgresScenario{queries: []publishedQuestionPostgresQuery{{fragments: []string{"id = $2::uuid", "event.event_type='review_opinion_submitted'", "ORDER BY (event.payload->>'revision')::bigint DESC", "event.tenant_id=question_appeal.tenant_id"}, args: []any{item.TenantID, item.ID}, row: publishedQuestionPostgresAppealRow(item)}}}
 	db := sql.OpenDB(publishedQuestionPostgresConnector{scenario})
 	defer db.Close()
 	got, err := NewPublishedQuestionAppealPostgresStore(db).GetPublishedQuestionAppeal(t.Context(), item.TenantID, item.ID)

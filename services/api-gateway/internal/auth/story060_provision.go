@@ -8,25 +8,17 @@ import (
 var ErrStory060ProvisioningInput = errors.New("invalid STORY-060 provisioning input")
 
 type Story060ProvisionStore interface {
-	ProvisionStory060User(ctx context.Context, username, displayName, roleCode, passwordHash string) error
+	ProvisionStory060SchoolAdmin(ctx context.Context, username, displayName, passwordHash string) error
 }
 
-func ProvisionStory060Users(ctx context.Context, store Story060ProvisionStore, schoolAdminPassword, workerPassword string) error {
-	if !PasswordMeetsMinimum(schoolAdminPassword, AdministratorPasswordMinimum) || !PasswordMeetsMinimum(workerPassword, 15) {
+// ProvisionStory060SchoolAdmin 为隔离 STORY-060 数据库写入浏览器测试的合成账号。
+func ProvisionStory060SchoolAdmin(ctx context.Context, store Story060ProvisionStore, password string) error {
+	if !PasswordMeetsMinimum(password, AdministratorPasswordMinimum) {
 		return ErrStory060ProvisioningInput
 	}
-	users := []struct{ username, displayName, roleCode, password string }{
-		{"story060_school_admin", "STORY-060 E2E School Admin", "school_admin", schoolAdminPassword},
-		{"story060_subjective_worker", "STORY-060 E2E Subjective Worker", "subjective_grading_worker", workerPassword},
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
 	}
-	for _, user := range users {
-		hash, err := HashPassword(user.password)
-		if err != nil {
-			return err
-		}
-		if err := store.ProvisionStory060User(ctx, user.username, user.displayName, user.roleCode, hash); err != nil {
-			return err
-		}
-	}
-	return nil
+	return store.ProvisionStory060SchoolAdmin(ctx, "story060_school_admin", "STORY-060 E2E School Admin", hash)
 }

@@ -136,9 +136,14 @@ func TestCollectionHTTPChecksExamScopeBeforeExcludingOwnedFile(t *testing.T) {
 	if store.exclusions != 1 || len(audit.events) != 0 {
 		t.Fatalf("protecting graded file wrote success audit: exclusions=%d events=%+v", store.exclusions, audit.events)
 	}
+	store.excludeErr = errSharedExclusionSource
+	requireCaptureWorkflowError(t, captureWorkflowRequest(t, mux, "POST", path, body, &allowed, nil), http.StatusConflict, "capture_shared_page_source_conflict")
+	if store.exclusions != 2 || len(audit.events) != 0 {
+		t.Fatalf("ambiguous source wrote success audit: exclusions=%d events=%+v", store.exclusions, audit.events)
+	}
 	store.excludeErr = nil
 	batch := captureWorkflowJSON[map[string]Batch](t, captureWorkflowRequest(t, mux, "POST", path, body, &allowed, nil), http.StatusOK)["batch"]
-	if batch.ID != "batch" || store.exclusions != 2 || store.excludeInput.ReplacementFileID != "replacement" {
+	if batch.ID != "batch" || store.exclusions != 3 || store.excludeInput.ReplacementFileID != "replacement" {
 		t.Fatalf("exclusion did not preserve replacement or update batch: batch=%+v input=%+v", batch, store.excludeInput)
 	}
 	if len(audit.events) != 1 || audit.events[0].Action != "capture_file.excluded" || audit.events[0].TargetID != "source" || audit.events[0].Reason != "superseded scan" {

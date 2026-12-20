@@ -54,7 +54,7 @@ func (h *Handler) ObserveStudentAnswers(ctx context.Context, tenantID string, in
 	request.Members, request.ModelPolicy = members, adapter.Policy()
 	request.ManagedModel = model
 	request.Rubric, request.FrozenReference = nil, nil
-	response, err := adapter.imageRequest(ctx, "/grading/observe-image-v3", request)
+	response, _, err := adapter.imageRequest(ctx, "/grading/observe-image-v3", request)
 	if err != nil {
 		return nil, err
 	}

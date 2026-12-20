@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { deleteStoredCredentials, saveStoredCredentials, type StoredDesktopCredentials } from "../../lib/localRuntime";
+import { deleteStoredCredentials, saveStoredCredentials, type DesktopAccountScope, type StoredDesktopCredentials } from "../../lib/localRuntime";
 import { getUserErrorMessage } from "../../api/userError";
 
 export type CredentialPersistence = "save" | "delete" | "none";
@@ -16,23 +16,32 @@ export function useDesktopCredentialStore() {
   const [rememberLogin, setRememberLogin] = useState(false);
   const [credentialStoreMessage, setCredentialStoreMessage] = useState<string | null>(null);
   const [credentialStoreReady, setCredentialStoreReady] = useState(false);
-  const persistLoginCredentials = useCallback(async (credentials: StoredDesktopCredentials, persistence: CredentialPersistence) => {
+  const persistLoginCredentials = useCallback(async (
+    credentials: StoredDesktopCredentials,
+    persistence: CredentialPersistence,
+    scope: DesktopAccountScope,
+    sessionId: string,
+    isCurrent: () => boolean,
+    migrateLegacy = false
+  ) => {
     // 系统凭据保存或删除失败不回退到其他存储，也不撤销已经成功的在线登录。
     if (persistence === "save") {
       try {
-        await saveStoredCredentials(credentials);
+        await saveStoredCredentials(credentials, scope, sessionId, migrateLegacy);
+        if (!isCurrent()) return;
         setCredentialStoreReady(true);
         setCredentialStoreMessage("登录信息已保存到当前 Windows 用户的系统凭据库。");
       } catch (error) {
+        if (!isCurrent()) return;
         setCredentialStoreReady(false);
         setCredentialStoreMessage(getUserErrorMessage(error, "系统凭据库保存失败；未写入其他本地存储。"));
       }
     } else if (persistence === "delete") {
       try {
-        await deleteStoredCredentials();
-        setCredentialStoreMessage("未保存登录信息，已有系统凭据已清除。");
+        await deleteStoredCredentials(scope, sessionId, credentials);
+        if (isCurrent()) setCredentialStoreMessage("未保存本账号的登录信息，已有系统凭据已清除。");
       } catch (error) {
-        setCredentialStoreMessage(getUserErrorMessage(error, "系统凭据清除失败。"));
+        if (isCurrent()) setCredentialStoreMessage(getUserErrorMessage(error, "系统凭据清除失败。"));
       }
     }
   }, []);

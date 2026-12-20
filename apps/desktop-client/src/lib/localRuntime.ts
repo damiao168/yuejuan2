@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeNative as invoke, type JsonCommand, type NativeJsonCallArgs, type NativeResult } from "./nativeInvoke";
 import type { CapabilityProbe, LocalCacheSecurityStatus, LocalLogEntry, RuntimeDiagnostics } from "../types";
+import type { OfflineAccess } from "./durableStore";
 
 const logKey = "edugrade.desktop.logs";
 const redactedValue = "[REDACTED]";
@@ -13,12 +14,28 @@ export interface StoredDesktopCredentials {
   password: string;
 }
 
+export interface DesktopAccountScope {
+  server: string;
+  tenantId: string;
+  actorId: string;
+}
+
+export interface RememberedDesktopAccount {
+  id: string;
+  serverUrl: string;
+  tenantCode: string;
+  username: string;
+  scope: DesktopAccountScope | null;
+  savedLogin: boolean;
+  offlineAccess: OfflineAccess | null;
+}
+
 export function isTauriRuntime() {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
 
 export async function getRuntimeDiagnostics(): Promise<RuntimeDiagnostics> {
-  const native = await invokeOptional<RuntimeDiagnostics>("runtime_diagnostics");
+  const native = await invokeOptional("runtime_diagnostics");
   if (native) {
     return native;
   }
@@ -31,7 +48,7 @@ export async function getRuntimeDiagnostics(): Promise<RuntimeDiagnostics> {
 }
 
 export async function getCapabilityStatuses(sessionId?: string): Promise<CapabilityProbe[]> {
-  const native = await invokeOptional<CapabilityProbe[]>("capability_statuses", { sessionId: sessionId || null });
+  const native = await invokeOptional("capability_statuses", { sessionId: sessionId || null });
   if (native) {
     return native;
   }
@@ -105,19 +122,28 @@ export async function clearLocalLogs() {
   window.localStorage.removeItem(logKey);
 }
 
-export async function loadStoredCredentials(): Promise<StoredDesktopCredentials | null> {
+export async function listRememberedDesktopAccounts(): Promise<RememberedDesktopAccount[]> {
   requireTauriCredentialStore();
-  return invoke<StoredDesktopCredentials | null>("load_desktop_credentials");
+  return invoke("list_desktop_accounts");
 }
 
-export async function saveStoredCredentials(credentials: StoredDesktopCredentials): Promise<void> {
+export async function loadStoredCredentials(id: string): Promise<StoredDesktopCredentials | null> {
   requireTauriCredentialStore();
-  await invoke("save_desktop_credentials", { credentials });
+  return invoke("load_desktop_credentials", { id });
 }
 
-export async function deleteStoredCredentials(): Promise<void> {
+export async function saveStoredCredentials(credentials: StoredDesktopCredentials, scope: DesktopAccountScope, sessionId: string, migrateLegacy: boolean): Promise<void> {
   requireTauriCredentialStore();
-  await invoke("delete_desktop_credentials");
+  await invoke("save_desktop_credentials", { credentials, scope, sessionId, migrateLegacy });
+}
+
+export async function deleteStoredCredentials(
+  account: DesktopAccountScope | { id: string },
+  sessionId?: string,
+  verifiedCredentials?: StoredDesktopCredentials
+): Promise<void> {
+  requireTauriCredentialStore();
+  await invoke("delete_desktop_credentials", { account, sessionId: sessionId ?? null, verifiedCredentials: verifiedCredentials ?? null });
 }
 
 export function redactSensitiveText(value: string): string {
@@ -190,13 +216,13 @@ export function scanLocalCacheSecurity(): LocalCacheSecurityStatus {
   };
 }
 
-async function invokeOptional<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
+async function invokeOptional<Name extends JsonCommand>(command: Name, ...args: NativeJsonCallArgs<Name>): Promise<NativeResult<Name> | null> {
   // 仅供可降级的诊断信息使用；凭据和草稿等必要存储不能通过这里吞掉原生调用失败。
   if (!isTauriRuntime()) {
     return null;
   }
   try {
-    return await invoke<T>(command, args);
+    return await invoke(command, ...args);
   } catch {
     return null;
   }

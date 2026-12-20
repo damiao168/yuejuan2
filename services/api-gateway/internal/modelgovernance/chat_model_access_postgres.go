@@ -43,11 +43,11 @@ func (s *PostgresStore) SaveChatModelAccess(ctx context.Context, tenantID, actor
 	if err != nil {
 		return ChatModelAccess{}, err
 	}
+	defer rows.Close()
 	configs := []ManagedAPIConfig{}
 	for rows.Next() {
 		config, e := scanManagedAPIConfig(rows)
 		if e != nil {
-			rows.Close()
 			return ChatModelAccess{}, e
 		}
 		configs = append(configs, config)
@@ -92,13 +92,13 @@ func preserveInheritedChatAccessPostgres(ctx context.Context, tx *sql.Tx, tenant
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	ids := []string{}
 	actorID, changed := "00000000-0000-0000-0000-000000000000", false
 	for rows.Next() {
 		var id, creator string
 		var isDefault bool
 		if err = rows.Scan(&id, &isDefault, &creator); err != nil {
-			rows.Close()
 			return err
 		}
 		if isDefault {

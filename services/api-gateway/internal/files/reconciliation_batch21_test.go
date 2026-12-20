@@ -18,6 +18,7 @@ type reconciliationBatch21Step struct {
 	columns        int
 	affected       int64
 	err            error
+	iterationErr   error
 	args           []any
 	check          func(context.Context)
 }
@@ -74,6 +75,29 @@ func (*reconciliationBatch21Conn) Close() error { return nil }
 func (*reconciliationBatch21Conn) Begin() (driver.Tx, error) {
 	return nil, errors.New("unexpected transaction")
 }
+func (c *reconciliationBatch21Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	args := []driver.NamedValue{{Value: int64(opts.Isolation)}, {Value: opts.ReadOnly}}
+	if _, err := c.script.take(ctx, "begin", "", args); err != nil {
+		return nil, err
+	}
+	return &reconciliationBatch21Tx{ctx: ctx, script: c.script}, nil
+}
+
+type reconciliationBatch21Tx struct {
+	ctx    context.Context
+	script *reconciliationBatch21Script
+}
+
+func (tx *reconciliationBatch21Tx) Commit() error {
+	_, err := tx.script.take(tx.ctx, "commit", "", nil)
+	return err
+}
+
+func (tx *reconciliationBatch21Tx) Rollback() error {
+	_, err := tx.script.take(tx.ctx, "rollback", "", nil)
+	return err
+}
+
 func (c *reconciliationBatch21Conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	step, err := c.script.take(ctx, "query", query, args)
 	if err != nil {
@@ -100,6 +124,9 @@ func (r *reconciliationBatch21Rows) Columns() []string { return make([]string, r
 func (*reconciliationBatch21Rows) Close() error        { return nil }
 func (r *reconciliationBatch21Rows) Next(dest []driver.Value) error {
 	if r.next == len(r.step.rows) {
+		if r.step.iterationErr != nil {
+			return r.step.iterationErr
+		}
 		return io.EOF
 	}
 	copy(dest, r.step.rows[r.next])
@@ -155,23 +182,14 @@ func newReconciliationBatch21(t *testing.T, steps []reconciliationBatch21Step) *
 func TestReconciliationInspectBranchOrder(t *testing.T) {
 	finding := reconciliationBatch21Step{kind: "query", fragment: "INSERT INTO file_reconciliation_finding"}
 	setState := reconciliationBatch21Step{kind: "exec", fragment: "SET lifecycle_status=$3", affected: 1}
-	storageErr, updateErr := errors.New("remove failed"), errors.New("update failed")
 	matched := func(tail ...reconciliationBatch21Step) []reconciliationBatch21Step {
 		return append([]reconciliationBatch21Step{{kind: "stat"}, {kind: "get"}, {kind: "close"}}, tail...)
 	}
-	remove := reconciliationBatch21Step{kind: "remove"}
-	unpinned := reconciliationBatch21Step{kind: "query", fragment: "FROM question_reference_manifest_item", columns: 1, rows: [][]driver.Value{{false}}}
 	pinned := reconciliationBatch21Step{kind: "query", fragment: "FROM question_reference_manifest_item", columns: 1, rows: [][]driver.Value{{true}}}
-	deleteConflict := reconciliationBatch21Step{kind: "exec", fragment: "SET lifecycle_status='deleted'"}
-	removeFailed := reconciliationBatch21Step{kind: "remove", err: storageErr}
-	updateFailed := reconciliationBatch21Step{kind: "exec", fragment: "SET lifecycle_status=$3", err: updateErr}
 	cases := []fileReconciliationBranchCase{
 		{"missing callback", LifecycleActive, true, []reconciliationBatch21Step{finding, {kind: "stat", err: ErrObjectNotFound}, setState, finding}, []string{"tenant_prefix_mismatch", "object_missing"}, true, nil},
 		{"verified callback", LifecyclePendingUpload, true, append([]reconciliationBatch21Step{finding}, matched(setState, finding)...), []string{"tenant_prefix_mismatch", "recoverable_pending_upload"}, true, nil},
-		{"delete CAS conflict", LifecyclePendingDelete, false, matched(unpinned, remove, deleteConflict, finding), []string{"delete_cleanup_pending"}, false, nil},
-		{"remove failure compensated", LifecycleDeleteFailed, false, matched(unpinned, removeFailed, setState, finding), []string{"delete_cleanup_pending"}, false, nil},
-		{"remove compensation fails", LifecycleDeleteFailed, false, matched(unpinned, removeFailed, updateFailed), nil, false, updateErr},
-		{"reference pin prevents physical removal", LifecyclePendingDelete, false, matched(pinned, finding), []string{"reference_material_pinned"}, false, nil},
+		{"reported reference pin", LifecyclePendingDelete, false, matched(pinned, finding), []string{"reference_material_pinned"}, false, nil},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -180,10 +198,47 @@ func TestReconciliationInspectBranchOrder(t *testing.T) {
 	}
 }
 
+func TestReconciliationDefersWorkerProxyUntilTaskConfirmation(t *testing.T) {
+	const tenant = "00000000-0000-0000-0000-000000000001"
+	const assetID = "00000000-0000-0000-0000-000000000002"
+	reconciler := newReconciliationBatch21(t, []reconciliationBatch21Step{
+		{kind: "query", fragment: "INSERT INTO file_reconciliation_finding"},
+	})
+	asset := FileAsset{ID: assetID, TenantID: tenant, StorageKey: workerProxyStoragePrefix(tenant) + "fixture.png",
+		Lifecycle: LifecyclePendingUpload, CreatedAt: time.Unix(1, 0)}
+	findings, err := reconciler.inspectAsset(t.Context(), "synthetic-run", asset, ReconciliationOptions{Repair: true, StaleAfter: time.Hour})
+	if err != nil || len(findings) != 1 || findings[0].Code != "worker_proxy_upload_pending" || findings[0].Repaired {
+		t.Fatalf("inspection repaired an upload that needs a lease: findings=%+v, err=%v", findings, err)
+	}
+}
+
+func TestReconciliationOnlyReportsLegacyAssetDeletion(t *testing.T) {
+	finding := reconciliationBatch21Step{kind: "query", fragment: "INSERT INTO file_reconciliation_finding"}
+	unpinned := reconciliationBatch21Step{kind: "query", fragment: "FROM question_reference_manifest_item", columns: 1, rows: [][]driver.Value{{false}}}
+	// 历史删除状态不是留存授权。即使对象内容仍完整，巡检也不得调用 Remove；对象已缺失时也不得结案。
+	for _, status := range []string{LifecyclePendingDelete, LifecycleDeleteFailed} {
+		t.Run(status+"/verified", func(t *testing.T) {
+			assertFileReconciliationBranchOrder(t, fileReconciliationBranchCase{
+				lifecycle: status,
+				steps:     []reconciliationBatch21Step{{kind: "stat"}, {kind: "get"}, {kind: "close"}, unpinned, finding},
+				codes:     []string{"delete_cleanup_pending"},
+			})
+		})
+		t.Run(status+"/missing", func(t *testing.T) {
+			assertFileReconciliationBranchOrder(t, fileReconciliationBranchCase{
+				lifecycle: status,
+				steps:     []reconciliationBatch21Step{{kind: "stat", err: ErrObjectNotFound}, finding},
+				codes:     []string{"object_missing"},
+			})
+		})
+	}
+}
+
 func TestReconciliationRunPagesBeforeOrphans(t *testing.T) {
 	now := time.Unix(1, 0)
 	assetRow := []driver.Value{"asset", "tenant", "", "", "", "owner", "", "file", "text/plain", int64(1), "", "bucket", "tenant/tenant/file", "private", "", LifecycleActive, int64(7), "", int64(0), nil, nil, false, nil, now}
 	r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+		reconciliationLockStep("pg_try_advisory_lock"),
 		{kind: "query", fragment: "INSERT INTO file_reconciliation_run", columns: 4, rows: [][]driver.Value{{"run", "report", "running", now}}},
 		{kind: "query", fragment: "ORDER BY id LIMIT $2", columns: 24, rows: [][]driver.Value{assetRow}, args: []any{"", int64(1)}},
 		{kind: "stat", err: ErrObjectNotFound},
@@ -193,6 +248,7 @@ func TestReconciliationRunPagesBeforeOrphans(t *testing.T) {
 		{kind: "query", fragment: "SELECT EXISTS", columns: 1, rows: [][]driver.Value{{false}}, args: []any{"bucket", "tenant/orphan"}},
 		{kind: "query", fragment: "INSERT INTO file_reconciliation_finding", args: []any{"run", "", "", "bucket", "tenant/orphan", "orphan_object", []byte(`{"size_bytes":1}`), false}},
 		{kind: "query", fragment: "UPDATE file_reconciliation_run", columns: 1, rows: [][]driver.Value{{now}}, args: []any{"run", "completed", int64(1), int64(1), int64(2), int64(0), ""}},
+		reconciliationLockStep("pg_advisory_unlock"),
 	})
 	run, err := r.Run(context.Background(), ReconciliationOptions{Bucket: "bucket", BatchSize: 1})
 	if err != nil || run.ScannedAssets != 1 || run.ScannedObjects != 1 || run.FindingCount != 2 || run.RepairedCount != 0 {
@@ -206,6 +262,7 @@ func TestReconciliationFinishKeepsScopeAndFirstError(t *testing.T) {
 	defer cancel()
 	firstErr, finishErr := errors.New("scan failed"), errors.New("finish failed")
 	r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+		reconciliationLockStep("pg_try_advisory_lock"),
 		{kind: "query", fragment: "INSERT INTO file_reconciliation_run", columns: 4, rows: [][]driver.Value{{"run", "report", "running", time.Unix(1, 0)}}},
 		{kind: "query", fragment: "FROM file_asset", err: firstErr, check: func(context.Context) { cancel() }},
 		{kind: "query", fragment: "UPDATE file_reconciliation_run", err: finishErr, check: func(ctx context.Context) {
@@ -213,14 +270,87 @@ func TestReconciliationFinishKeepsScopeAndFirstError(t *testing.T) {
 				t.Errorf("finish lost context scope: %v", ctx.Err())
 			}
 		}},
+		reconciliationLockStep("pg_advisory_unlock"),
 	})
 	run, err := r.Run(ctx, ReconciliationOptions{Bucket: "bucket"})
-	if !errors.Is(err, firstErr) || run.Status != "failed" || run.ErrorDetail != firstErr.Error() {
+	if !errors.Is(err, firstErr) || !errors.Is(err, finishErr) || run.Status != "running" {
 		t.Fatalf("run=%#v, error=%v", run, err)
 	}
-	if run.CompletedAt == nil || !run.CompletedAt.IsZero() {
+	if run.CompletedAt != nil {
 		t.Fatalf("unexpected completed_at: %v", run.CompletedAt)
 	}
+}
+
+func TestReconciliationDoesNotRecordUnverifiedCompletion(t *testing.T) {
+	now := time.Unix(1, 0)
+	createRun := reconciliationBatch21Step{kind: "query", fragment: "INSERT INTO file_reconciliation_run", columns: 4,
+		rows: [][]driver.Value{{"run", "report", "running", now}}}
+	t.Run("panic still fails the report and reaches the supervisor", func(t *testing.T) {
+		failure := errors.New("synthetic scan panic")
+		r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+			reconciliationLockStep("pg_try_advisory_lock"), createRun,
+			{kind: "query", fragment: "FROM file_asset"},
+			{kind: "list", check: func(context.Context) { panic(failure) }},
+			{kind: "query", fragment: "UPDATE file_reconciliation_run", columns: 1, rows: [][]driver.Value{{now}},
+				args: []any{"run", "failed", int64(0), int64(0), int64(0), int64(0), "reconciliation interrupted before scan completed"}},
+			reconciliationLockStep("pg_advisory_unlock"),
+		})
+		defer func() {
+			if recovered := recover(); recovered != failure {
+				t.Errorf("expected original panic, got %v", recovered)
+			}
+		}()
+		_, _ = r.Run(t.Context(), ReconciliationOptions{Bucket: "bucket"})
+	})
+	t.Run("completed scan with unconfirmed database write", func(t *testing.T) {
+		finishErr := errors.New("finish write failed")
+		r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+			reconciliationLockStep("pg_try_advisory_lock"), createRun,
+			{kind: "query", fragment: "FROM file_asset"},
+			{kind: "list"},
+			{kind: "query", fragment: "SELECT EXISTS", columns: 1, rows: [][]driver.Value{{true}}},
+			{kind: "query", fragment: "UPDATE file_reconciliation_run", err: finishErr,
+				args: []any{"run", "completed", int64(0), int64(1), int64(0), int64(0), ""}},
+			reconciliationLockStep("pg_advisory_unlock"),
+		})
+		run, err := r.Run(t.Context(), ReconciliationOptions{Bucket: "bucket"})
+		if !errors.Is(err, finishErr) || run.Status != "running" || run.CompletedAt != nil || run.ScannedObjects != 1 {
+			t.Fatalf("run=%#v, error=%v", run, err)
+		}
+	})
+}
+
+func TestReconciliationDiscardsConnectionWithUnknownLockState(t *testing.T) {
+	lockErr := errors.New("lock round trip failed")
+	scanErr := errors.New("scan failed")
+	t.Run("acquire", func(t *testing.T) {
+		r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+			{kind: "query", fragment: "pg_try_advisory_lock", err: lockErr},
+		})
+		run, err := r.Run(t.Context(), ReconciliationOptions{Bucket: "bucket"})
+		if !errors.Is(err, lockErr) || run.ID != "" || r.pool.Stats().OpenConnections != 0 {
+			t.Fatalf("acquire result: run=%+v err=%v pool=%+v", run, err, r.pool.Stats())
+		}
+	})
+	t.Run("release", func(t *testing.T) {
+		now := time.Unix(1, 0)
+		r := newReconciliationBatch21(t, []reconciliationBatch21Step{
+			reconciliationLockStep("pg_try_advisory_lock"),
+			{kind: "query", fragment: "INSERT INTO file_reconciliation_run", columns: 4, rows: [][]driver.Value{{"run", "report", "running", now}}},
+			{kind: "query", fragment: "FROM file_asset", err: scanErr},
+			{kind: "query", fragment: "UPDATE file_reconciliation_run", columns: 1, rows: [][]driver.Value{{now}}},
+			{kind: "query", fragment: "pg_advisory_unlock", err: lockErr},
+		})
+		run, err := r.Run(t.Context(), ReconciliationOptions{Bucket: "bucket"})
+		if !errors.Is(err, scanErr) || !errors.Is(err, lockErr) || run.Status != "failed" || r.pool.Stats().OpenConnections != 0 {
+			t.Fatalf("release result: run=%+v err=%v pool=%+v", run, err, r.pool.Stats())
+		}
+	})
+}
+
+func reconciliationLockStep(operation string) reconciliationBatch21Step {
+	return reconciliationBatch21Step{kind: "query", fragment: operation, columns: 1, rows: [][]driver.Value{{true}},
+		args: []any{int64(reconciliationLockNamespace), int64(reconciliationLockTask)}}
 }
 
 type fileReconciliationBranchCase struct {

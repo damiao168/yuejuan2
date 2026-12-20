@@ -4,8 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"sort"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // 这里只核对已登记的版本和文件事实，不读取对象内容，也不把历史空绑定补成 text_only。
@@ -60,21 +61,23 @@ func lockReadinessReferenceMaterials(ctx context.Context, tx *sql.Tx, tenant, ex
 	ids := []string{}
 	for _, question := range questions {
 		if question.ReferenceMaterials != nil {
-			ids = append(ids, question.ReferenceMaterials.ID)
+			// 锁集合沿用旧查询的逗号分隔；可用性复核仍使用原清单标识。
+			ids = append(ids, strings.Split(question.ReferenceMaterials.ID, ",")...)
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	sort.Strings(ids)
+	ids = db.CanonicalUUIDFilters(ids)
 	// 题库转移的清单仍依赖原授权；一次排序锁住所有祖先，避免仅锁目标而遗漏并发撤回。
 	manifestRows, err := tx.QueryContext(ctx, `WITH RECURSIVE chain AS (
- SELECT id,origin_manifest_id FROM question_reference_manifest WHERE tenant_id=$1 AND exam_id=$2 AND id::text=ANY(string_to_array($3,','))
+ SELECT id,origin_manifest_id FROM question_reference_manifest WHERE tenant_id=$1 AND exam_id=$2 AND id=ANY($3::uuid[])
  UNION SELECT m.id,m.origin_manifest_id FROM question_reference_manifest m JOIN chain c ON c.origin_manifest_id=m.id WHERE m.tenant_id=$1
-) SELECT m.id::text FROM question_reference_manifest m JOIN chain c ON c.id=m.id WHERE m.tenant_id=$1 ORDER BY m.id FOR SHARE OF m`, tenant, exam, strings.Join(ids, ","))
+) SELECT m.id::text FROM question_reference_manifest m JOIN chain c ON c.id=m.id WHERE m.tenant_id=$1 ORDER BY m.id FOR SHARE OF m`, tenant, exam, ids)
 	if err != nil {
 		return err
 	}
+	defer manifestRows.Close()
 	for manifestRows.Next() {
 		var id string
 		if err = manifestRows.Scan(&id); err != nil {
@@ -87,10 +90,11 @@ func lockReadinessReferenceMaterials(ctx context.Context, tx *sql.Tx, tenant, ex
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM file_asset WHERE tenant_id=$1 AND id IN(SELECT unnest(ARRAY[i.source_file_asset_id,i.page_file_asset_id,i.derived_file_asset_id]) FROM question_reference_manifest_item i WHERE i.tenant_id=$1 AND i.manifest_id::text=ANY(string_to_array($2,','))) ORDER BY id FOR SHARE`, tenant, strings.Join(ids, ","))
+	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM file_asset WHERE tenant_id=$1 AND id IN(SELECT unnest(ARRAY[i.source_file_asset_id,i.page_file_asset_id,i.derived_file_asset_id]) FROM question_reference_manifest_item i WHERE i.tenant_id=$1 AND i.manifest_id=ANY($2::uuid[])) ORDER BY id FOR SHARE`, tenant, ids)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {

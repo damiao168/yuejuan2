@@ -118,6 +118,7 @@ type batch9SQLEvent struct {
 type batch9SQLScript struct {
 	events           []batch9SQLEvent
 	queryRows        [][]driver.Value
+	queryResult      func(string, []any) [][]driver.Value
 	queryErr         error
 	execErr          error
 	beginErr         error
@@ -127,7 +128,6 @@ type batch9SQLScript struct {
 	queryCount       int
 	execCount        int
 	queryErrContains string
-	importMode       bool
 	sequence         *[]string
 }
 
@@ -209,6 +209,11 @@ func (connection *batch9Connection) QueryContext(_ context.Context, query string
 	if script.queryRows != nil {
 		return &batch9Rows{values: script.queryRows}, nil
 	}
+	if script.queryResult != nil {
+		if rows := script.queryResult(query, batch9Args(args)); rows != nil {
+			return &batch9Rows{values: rows}, nil
+		}
+	}
 	return &batch9Rows{values: [][]driver.Value{{"id-" + strconv.Itoa(script.queryCount)}}}, nil
 }
 
@@ -218,9 +223,6 @@ func (connection *batch9Connection) ExecContext(_ context.Context, query string,
 	script.execCount++
 	if script.execErr != nil {
 		return nil, script.execErr
-	}
-	if script.importMode && strings.Contains(query, "UPDATE question") {
-		return driver.RowsAffected(19), nil
 	}
 	return driver.RowsAffected(script.affected), nil
 }

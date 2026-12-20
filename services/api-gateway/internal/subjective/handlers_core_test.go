@@ -80,8 +80,8 @@ func TestConfiguredRouterUsesGovernedGradingAgentAndOverridesCallerPolicy(t *tes
 			"model_version": "governed-model-v1", "prompt_version": "governed-prompt-v2", "rubric_version": "v1",
 			"capability_profile": "local-pilot-v1", "mock": false,
 			"telemetry": map[string]any{
-				"adapter": "local_llama_cpp", "provider": "local",
-				"deployment": "local-qwen3-4b-q4-k-m", "region": "on_premise",
+				"adapter": "openai_compatible", "provider": "openai_compatible",
+				"deployment": "api-default", "region": "external",
 				"attempts": 1, "repair_attempted": false, "prior_error_codes": []string{}, "elapsed_ms": 25,
 			},
 		}
@@ -109,7 +109,7 @@ func TestConfiguredRouterUsesGovernedGradingAgentAndOverridesCallerPolicy(t *tes
 	req := authedRequest(http.MethodPost, "/api/v1/answer-segments/segment-1/subjective-ai-grade", bytes.NewBufferString(`{"model_policy":{"model_version":"caller-selected-model","prompt_version":"caller-prompt","min_confidence":0.1}}`), token)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"mock":false`) || !strings.Contains(rec.Body.String(), `"model_version":"governed-model-v1"`) || !strings.Contains(rec.Body.String(), `"needs_human_review":true`) || !strings.Contains(rec.Body.String(), `"adapter_name":"local_llama_cpp"`) {
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"mock":false`) || !strings.Contains(rec.Body.String(), `"model_version":"governed-model-v1"`) || !strings.Contains(rec.Body.String(), `"needs_human_review":true`) || !strings.Contains(rec.Body.String(), `"adapter_name":"openai_compatible"`) {
 		t.Fatalf("governed grading agent was not used: %d %s", rec.Code, rec.Body.String())
 	}
 }

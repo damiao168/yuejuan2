@@ -12,14 +12,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../api/configuration", () => ({ startExamCollection: mocks.startCollection }));
 vi.mock("../../query/examWorkspace", () => ({ useExamWorkspace: mocks.workspace }));
-vi.mock("../../pages/CaptureBatchPage", async () => {
+vi.mock("./CaptureBatchPage", async () => {
   const React = await import("react");
   return {
     CaptureBatchPage: ({ examId, canManage }: { examId: string; canManage: boolean }) =>
       React.createElement("div", { "data-capture-exam": examId, "data-capture-manage": String(canManage) }, "批次入口")
   };
 });
-vi.mock("../../components/PageState", async () => {
+vi.mock("../../components/common/PageState", async () => {
   const React = await import("react");
   return {
     LoadingState: ({ label }: { label: string }) => React.createElement("div", null, label),

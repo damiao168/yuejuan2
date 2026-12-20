@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { App } from "antd";
-import { processCaptureBatch, registerCaptureFile, type CaptureBatchDetail } from "../../api/capture";
+import { processCaptureBatch, registerCaptureFile, type CaptureBatch } from "../../api/capture";
 import { getUserErrorMessage } from "../../api/client";
 import { uploadFile } from "../../api/files";
 
@@ -23,7 +23,7 @@ export interface PendingCaptureUpload {
   error?: string;
 }
 
-export function useCaptureUpload(detail: CaptureBatchDetail | undefined, examId: string, loadDetail: (batchId: string, quiet?: boolean) => Promise<void>, selectedId = detail?.batch.id ?? "") {
+export function useCaptureUpload(detail: { batch: CaptureBatch } | undefined, examId: string, loadDetail: (batchId: string, quiet?: boolean) => Promise<void>, selectedId = detail?.batch.id ?? "") {
   const { message } = App.useApp();
   const [uploading, setUploading] = useState(false);
   const [, setRevision] = useState(0);

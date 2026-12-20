@@ -1,10 +1,12 @@
 package modelgovernance
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
-	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"net/http"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 func (h *Handler) ListEvaluationRuns(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +24,8 @@ func (h *Handler) ListEvaluationRuns(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 		return
 	}
-	items, err := h.store.ListEvaluationRuns(r.Context(), tenantID, EvaluationListFilter{
+	// 平台代管的查询按已授权学校读取。请求仍保留登录人的身份供审计使用。
+	items, err := h.store.ListEvaluationRuns(db.WithTenant(r.Context(), tenantID), tenantID, EvaluationListFilter{
 		Limit: limit + 1, CursorCreatedAt: cursor.CreatedAt, CursorID: cursor.ID,
 	})
 	if err != nil {
@@ -59,7 +62,7 @@ func (h *Handler) CreateEvaluationRun(w http.ResponseWriter, r *http.Request) {
 	if tenantID != user.TenantID {
 		actorID = ""
 	}
-	item, err := h.store.CreateEvaluationRun(r.Context(), tenantID, actorID, input)
+	item, err := h.store.CreateEvaluationRun(db.WithTenant(r.Context(), tenantID), tenantID, actorID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_evaluation_create_failed", "failed to create model evaluation")
 		return
@@ -96,7 +99,7 @@ func (h *Handler) AddEvaluationCandidate(w http.ResponseWriter, r *http.Request)
 		actorID = ""
 	}
 	item, err := h.store.AddEvaluationCandidate(
-		r.Context(), tenantID, actorID, r.PathValue("id"), input,
+		db.WithTenant(r.Context(), tenantID), tenantID, actorID, r.PathValue("id"), input,
 	)
 	if err != nil {
 		writeStoreError(w, r, err, "model_evaluation_candidate_create_failed", "failed to add model evaluation candidate")
@@ -142,14 +145,15 @@ func (h *Handler) transitionEvaluationRun(w http.ResponseWriter, r *http.Request
 		item EvaluationRun
 		err  error
 	)
+	ctx := db.WithTenant(r.Context(), tenantID)
 	switch transition {
 	case "complete":
 		item, err = h.store.CompleteEvaluationRun(
-			r.Context(), tenantID, actorID, r.PathValue("id"), input.Reason,
+			ctx, tenantID, actorID, r.PathValue("id"), input.Reason,
 		)
 	case "invalidate":
 		item, err = h.store.InvalidateEvaluationRun(
-			r.Context(), tenantID, actorID, r.PathValue("id"), input.Reason,
+			ctx, tenantID, actorID, r.PathValue("id"), input.Reason,
 		)
 	default:
 		err = ErrInvalidEvaluation

@@ -498,7 +498,8 @@ def test_prepared_compatible_adapter_clone_preserves_nullable_fields_finish_vali
         calls.append({"url": url, "timeout": timeout, "body": body})
         return {"choices": [{"message": {"role": "assistant", "content": json.dumps({"candidates": [row]})},
                              "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
-    settings = Settings(adapter_type="openai_compatible", prompt_root=str(Path(__file__).resolve().parents[1] / "prompts"))
+    settings = Settings(adapter_type="openai_compatible", model_base_url="https://fixture.example/v1",
+                        prompt_root=str(Path(__file__).resolve().parents[1] / "prompts"))
     model = prepare_template_model(SimpleNamespace(settings=settings, transport=transport))
     original_settings = model.settings
     result = run(model)

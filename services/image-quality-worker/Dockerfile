@@ -14,9 +14,13 @@ RUN python -m pip install --no-cache-dir --timeout 180 --retries 10 \
       "numpy==2.4.6" "opencv-python-headless==5.0.0.93" "pillow==13.0.0"
 
 COPY services/image-quality-worker/image_quality ./image_quality
-# 图像依赖已在上一层固定安装；此处只装共享运行时与业务包，保持镜像依赖可追溯。
-RUN python -m pip install --no-cache-dir --no-deps /tmp/worker-runtime-python .
+# 复用上一层的图像依赖，并按共享运行时声明补齐其传输依赖。
+RUN python -m pip install --no-cache-dir --no-build-isolation --timeout 180 --retries 10 /tmp/worker-runtime-python . \
+    && install -d -m 0700 -o nobody -g nogroup /app/state
 
 USER nobody
 
+ENV EDUGRADE_WORKER_HEALTH_FILE=/app/state/worker-healthy
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD ["python", "-m", "edugrade_worker_runtime.healthcheck"]
 CMD ["python", "-m", "image_quality"]

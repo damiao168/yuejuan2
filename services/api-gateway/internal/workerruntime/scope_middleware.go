@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
@@ -151,7 +150,7 @@ func authorizeTaskRequestForCompletion(w http.ResponseWriter, r *http.Request, s
 		httpx.Error(w, r, http.StatusForbidden, "worker_scope_forbidden", "worker task capability does not match the requested task")
 		return Task{}, false
 	}
-	task, err := store.AuthorizeLease(r.Context(), taskID, leaseToken, workerService, workerInstanceID, time.Now().UTC())
+	task, err := store.AuthorizeLease(r.Context(), taskID, leaseToken, workerService, workerInstanceID)
 	if err != nil && completion {
 		if replayStore, ok := store.(interface {
 			AuthorizeCompletedLease(context.Context, string, string, string, string) (Task, error)

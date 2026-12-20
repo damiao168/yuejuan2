@@ -80,7 +80,7 @@ func TestWorkbenchRegistrationRetryRestoresSourceAndAcceptsResult(t *testing.T) 
 	if err != nil || len(claimed) != 1 {
 		t.Fatal(err)
 	}
-	result, err := domain.SubmitRegistrationResultCommand(ctx, "tenant", "run", RegistrationResultInput{TaskID: task.ID, LeaseToken: claimed[0].LeaseToken, ResultVersion: "fixture-v1", Confidence: .99, Method: "fixture"}, runtime)
+	result, _, err := domain.SubmitRegistrationResultCommand(ctx, "tenant", "run", RegistrationResultInput{TaskID: task.ID, LeaseToken: claimed[0].LeaseToken, ResultVersion: "fixture-v1", Confidence: .99, Method: "fixture"}, runtime)
 	if err != nil || result.ProcessingStatus != "completed" {
 		t.Fatalf("successful recomputation rejected: %#v %v", result, err)
 	}

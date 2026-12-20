@@ -246,7 +246,7 @@ func (s *MemoryStore) resolveDoubleMarkAfterGradeLocked(tenantID string, actorID
 		s.sessions[key(tenantID, session.ID)] = session
 		return &session, nil, nil, nil
 	}
-	diff := math.Abs(first.Score - second.Score)
+	diff := doubleMarkScoreDifference(first.Score, second.Score)
 	session.ScoreDifference = floatPtr(diff)
 	if diff <= session.Threshold {
 		score, err := resolveScore(session.ResolutionStrategy, first.Score, second.Score)

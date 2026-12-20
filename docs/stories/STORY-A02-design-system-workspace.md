@@ -5,12 +5,12 @@
 ## 范围
 
 - 考试工作区按“准备、采集、处理、阅卷、结果”组织阶段，而非暴露内部服务名。
-- `packages/design-tokens` 提供颜色、间距、排版、圆角、阴影、动效、断点、层级和评分语义 token；`packages/ui` 提供工作区布局、指标、阶段轨道与通知组件。
+- `packages/design-tokens` 提供颜色、间距、排版、圆角、阴影、动效、断点、层级和评分语义 token；`packages/ui` 提供共享工作区布局与通用展示组件。
 - 管理端考试上下文从真实 `workspace` 投影读取当前阶段、下一步和阻断项。
 
 ## 接线
 
-- `apps/web-admin/src/features/exams/workspace/ExamWorkspaceLayout.tsx` 组合 `WorkspaceLayout`、`WorkspaceStageRail`、指标和按阻断/警告分组的通知；页面文件仅保留 Query 边界。
+- `apps/web-admin/src/features/exams/workspace/ExamWorkspaceLayout.tsx` 组合 `WorkspaceLayout`、考试准备与答卷导入导航、学科切换和只读提示。
 - `services/api-gateway/internal/workspace` 提供 `GET /api/v1/exams/{examId}/workspace`。
 - 路由仍受既有考试范围与角色授权保护；UI 不替代服务端权限判断。
 

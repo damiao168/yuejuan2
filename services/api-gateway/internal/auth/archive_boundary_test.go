@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -67,5 +68,33 @@ func TestArchiveBoundaryDoesNotLeakArchiveFactsBeforePermissionCheck(t *testing.
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden || store.lookups != 0 {
 		t.Fatalf("permission must precede archive lookup: status=%d lookups=%d", rec.Code, store.lookups)
+	}
+}
+
+func TestRetiredSegmentRouteAllowsArchivedExamButRequiresLiveResource(t *testing.T) {
+	for _, scenario := range []struct {
+		school, name  string
+		lookupErr     error
+		want, lookups int
+	}{
+		{"school-1", "authorized archived submission", nil, http.StatusGone, 1},
+		{"school-1", "submission with deleted exam", sql.ErrNoRows, http.StatusNotFound, 1},
+		{"school-2", "outside managed school", nil, http.StatusForbidden, 0},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			store := &archiveBoundaryFixture{MemoryStore: NewMemoryStore(), archived: true, lookupErr: scenario.lookupErr}
+			store.AddResourceBoundary("submission", "sub-1", ResourceBoundary{TenantID: "tenant-1", SchoolID: "school-1", ExamID: "exam-1"})
+			mux := http.NewServeMux()
+			mux.Handle("POST /api/v1/submissions/{id}/segment-answers", RequireRequestResourceBoundary(store)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusGone)
+			})))
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/submissions/sub-1/segment-answers", nil)
+			scope := AccessScope{TenantID: "tenant-1", ActorID: "admin-1", schoolWide: true, schoolManagementIDs: []string{scenario.school}}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req.WithContext(WithAccessScope(req.Context(), scope)))
+			if rec.Code != scenario.want || store.lookups != scenario.lookups {
+				t.Fatalf("got status %d and %d archive lookups, want %d and %d", rec.Code, store.lookups, scenario.want, scenario.lookups)
+			}
+		})
 	}
 }

@@ -3,7 +3,7 @@ import type { SessionUser } from "../../auth/session";
 import type { SchoolConversationEvent } from "../../api/schoolAiChat";
 import { acceptConversationEvent, contextFromEvidence, conversationAccountKey, emptyConversationEvidence, interruptedConversationEvidence, mergeConversationEvidence } from "./conversationState";
 import { parseConversationThreads, serializeConversationThreads } from "./conversationStorage";
-import { requestMessages } from "../../pages/schoolAiChatMessages";
+import { requestMessages } from "./schoolAiChatMessages";
 import { hasBusinessConversationEvent, publicConversationSources, publicSourceURL } from "./conversationWebSearch";
 
 function delta(request_id: string, seq: number): SchoolConversationEvent {

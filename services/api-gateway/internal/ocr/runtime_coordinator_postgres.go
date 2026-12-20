@@ -29,27 +29,46 @@ func (c *postgresRuntimeCoordinator) CreateTask(ctx context.Context, tenantID, s
 	return task, tx.Commit()
 }
 
-func (c *postgresRuntimeCoordinator) CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (Task, error) {
+func (c *postgresRuntimeCoordinator) CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (Task, bool, error) {
 	if input.RuntimeTaskID == "" || input.RuntimeLeaseToken == "" {
-		return Task{}, workerruntime.ErrInvalidInput
+		return Task{}, false, workerruntime.ErrInvalidInput
 	}
 	tx, err := c.source.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Task{}, err
+		return Task{}, false, err
 	}
 	defer tx.Rollback()
-	task, err := completeSourceTaskInTx(ctx, tx, tenantID, taskID, input)
+	// 与失败处理保持来源在前的锁序。已成功的运行时任务只能校验已完成来源，不再重做结果写入。
+	task, err := getSourceTaskForUpdate(ctx, tx, tenantID, taskID)
 	if err != nil {
-		return Task{}, err
+		return Task{}, false, err
 	}
-	// 与创建、失败处理及内存协调器保持相同的先来源、后运行时加锁顺序。运行时不匹配时回滚来源变更。
-	if err = validateRuntimeSourceInTx(ctx, tx, tenantID, input.RuntimeTaskID, taskID); err != nil {
-		return Task{}, err
+	runtimeTask, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, tenantID, input.RuntimeTaskID, input.RuntimeLeaseToken)
+	if err != nil {
+		return Task{}, false, err
 	}
-	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.RuntimeTaskID, runtimeCompleteInput(task, input.RuntimeLeaseToken)); err != nil {
-		return Task{}, err
+	if err := checkOCRCompletionScope(ctx, runtimeTask, taskID); err != nil {
+		return Task{}, false, err
 	}
-	return task, tx.Commit()
+	replayed := runtimeTask.Status == workerruntime.StatusSucceeded
+	if replayed && task.Status != "completed" {
+		return Task{}, false, ErrResultConflict
+	}
+	task, err = completeLockedSourceTaskInTx(ctx, tx, task, input)
+	if err != nil {
+		return Task{}, false, err
+	}
+	runtimeInput, err := runtimeReceiptInput(task, runtimeTask, input)
+	if err != nil {
+		return Task{}, false, err
+	}
+	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, runtimeTask.ID, runtimeInput); err != nil {
+		if replayed && errors.Is(err, workerruntime.ErrConflict) {
+			return Task{}, false, ErrResultConflict
+		}
+		return Task{}, false, err
+	}
+	return task, replayed, tx.Commit()
 }
 
 func (c *postgresRuntimeCoordinator) FailTask(ctx context.Context, tenantID, taskID string, input FailTaskInput) (Task, error) {

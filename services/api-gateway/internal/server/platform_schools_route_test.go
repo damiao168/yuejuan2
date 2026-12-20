@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,11 +65,17 @@ func assertPlatformSchoolRoleCase(t *testing.T, paths []string, schoolTenantID s
 		t.Fatal(err)
 	}
 	authStore := auth.NewMemoryStore()
-	authStore.AddUser(auth.UserWithPassword{User: auth.User{
+	account := auth.UserWithPassword{User: auth.User{
 		ID: "22222222-2222-2222-2222-222222222222", TenantID: tc.tenantID, TenantCode: tc.tenantCode,
 		Username: "admin", DisplayName: "Administrator", Status: "active", Roles: []string{tc.role}, Permissions: tc.permissions,
 		DataScope: map[string]any{"scope": "tenant"},
-	}, PasswordHash: passwordHash})
+	}, PasswordHash: passwordHash}
+	if tc.role == "school_admin" {
+		// 学校管理员先具备有效的本校作用域，才能验证请求确实被平台身份守卫拒绝。
+		account.DataScope = map[string]any{"scope": "school"}
+		account.SchoolID = "33333333-3333-3333-3333-333333333333"
+	}
+	authStore.AddUser(account)
 	stores := NewMemoryApplicationStores()
 	stores.Identity.Auth = authStore
 	schools := platformschools.NewMemoryStore()
@@ -96,6 +103,26 @@ func assertPlatformSchoolRoleCase(t *testing.T, paths []string, schoolTenantID s
 		router.ServeHTTP(response, request)
 		if response.Code != tc.want {
 			t.Errorf("GET %s: got %d, want %d: %s", path, response.Code, tc.want, response.Body.String())
+		}
+	}
+	// 空命令仅用于区分平台守卫的拒绝和通过守卫后的输入校验。
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/tenants"},
+		{http.MethodPatch, "/api/v1/tenants/" + schoolTenantID},
+	} {
+		request := httptest.NewRequest(route.method, route.path, strings.NewReader("{}"))
+		request.Header.Set("Authorization", "Bearer "+token.AccessToken)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		want := http.StatusForbidden
+		if tc.want == http.StatusOK {
+			want = http.StatusBadRequest
+		}
+		if response.Code != want {
+			t.Errorf("%s %s returned %d, want %d: %s", route.method, route.path, response.Code, want, response.Body.String())
+		}
+		if tc.tenantID != auth.PlatformTenantID && !strings.Contains(response.Body.String(), `"code":"platform_tenant_required"`) {
+			t.Errorf("%s did not reject the request at the platform guard: %s", route.method, response.Body.String())
 		}
 	}
 }

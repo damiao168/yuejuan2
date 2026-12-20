@@ -73,7 +73,9 @@ ACL 文档按 Bank revision 乐观锁替换可编辑的预设职责。历史组�
 
 ## 组合检索与统计可用性
 
-`GET /api/v1/question-bank/items` 先应用租户、学校与有效 Bank read 授权，再应用 q、bank_id、subject_code、knowledge_point、question_type、archetype、workflow_status、difficulty_band、cognitive_level、copyright、intended_use、use_policy、单个 custom metadata key/value 和 statistics_available 筛选。授权谓词同时约束 count 与 page；两者在同一 repeatable-read 事务中读取，并使用确定的次级排序键避免翻页漏项或重复。
+`GET /api/v1/question-bank/items` 先应用租户、学校与有效 Bank read 授权，再应用 q、bank_id、subject_code、knowledge_point、question_type、archetype、workflow_status、difficulty_band、cognitive_level、copyright、intended_use、use_policy、单个 custom metadata key/value 和 statistics_available 筛选。授权谓词同时约束总数与明细，两者在当前请求的同一 repeatable-read 事务中读取。
+
+使用 `cursor=start` 请求游标首屏，之后保持筛选和排序并传入响应的 `next_cursor`。游标请求的 `offset` 为零，末页省略 `next_cursor`。不传 `cursor` 的请求继续使用偏移分页。每页返回当前可见筛选集合的精确 `total`，且重新检查授权。三种排序都使用稳定的次级键；翻页期间记录更新或授权变化可能改变后续可见结果。
 
 mode 默认为当前 published 版本加调用者自己的 draft；`published`、`my_drafts`、`all` 可显式收窄或展开到调用者已获授权的版本。排序支持 updated_desc、created_desc 和 item_code_asc。069F 尚未提供观测统计，因此当前返回 `statistics_available=false`，筛选 true 得到空结果；教师难度标签仍是 metadata，不能冒充观测统计。
 

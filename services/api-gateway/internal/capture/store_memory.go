@@ -70,8 +70,8 @@ func (s *MemoryStore) ApplyRegistrationCorrectionPreview(context.Context, string
 	return RegistrationCorrection{}, ErrInvalidTransition
 }
 
-func (s *MemoryStore) ApplyRegistrationCorrectionFailure(context.Context, string, string, string, map[string]any) (RegistrationCorrection, error) {
-	return RegistrationCorrection{}, ErrInvalidTransition
+func (s *MemoryStore) SubmitRegistrationCorrectionFailureCommand(context.Context, string, string, CorrectionPreviewFailureInput) (RegistrationCorrection, string, error) {
+	return RegistrationCorrection{}, "", ErrInvalidTransition
 }
 
 func (s *MemoryStore) ApplyRegistrationCorrection(context.Context, string, string, string, RegistrationCorrectionDecisionInput) (RegistrationCorrection, error) {

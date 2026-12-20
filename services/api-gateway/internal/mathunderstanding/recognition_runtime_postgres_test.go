@@ -110,7 +110,11 @@ func TestPostgresRecognitionCompletionRollsBackArtifactsAndTriggeredTasks(t *tes
 	}
 	// 后续会修改 input 的公式切片；先深拷贝被拒内容，避免测试输入自身别名把两份结果都改成 x=9。
 	rejectedInput := cloneInput(prepared)
-	completion := recognitionRuntimeCompletion{Task: task, ActorID: actor, Input: prepared, LeaseToken: first.LeaseToken, DurationMS: 12}
+	rejectedHash, err := mathCompletionFingerprint(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := recognitionRuntimeCompletion{Task: task, ActorID: actor, Input: prepared, LeaseToken: first.LeaseToken, DurationMS: 12, PayloadHash: rejectedHash}
 	// 在写入产物后、完成任务前强制租约过期，故障与真实入队触发器处于同一事务。
 	mustExec(`CREATE FUNCTION expire_recognition_lease_for_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE agent_worker_task SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=NEW.tenant_id AND source_id=NEW.answer_segment_id AND queue_name='math-understanding'; RETURN NEW; END $$; CREATE TRIGGER zz_expire_recognition_lease_for_test AFTER INSERT ON math_understanding_artifact FOR EACH ROW EXECUTE FUNCTION expire_recognition_lease_for_test()`)
 	if _, _, err := artifacts.completeRuntimeArtifact(ctx, completion); !errors.Is(err, workerruntime.ErrLeaseExpired) {
@@ -138,6 +142,11 @@ func TestPostgresRecognitionCompletionRollsBackArtifactsAndTriggeredTasks(t *tes
 		t.Fatal(err)
 	}
 	completion.LeaseToken = second.LeaseToken
+	completion.PayloadHash, err = mathCompletionFingerprint(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptedHash := completion.PayloadHash
 	accepted, verificationID, err := artifacts.completeRuntimeArtifact(ctx, completion)
 	if err != nil || accepted.Version != 1 || verificationID == "" {
 		t.Fatalf("valid completion artifact=%#v verification=%q err=%v", accepted, verificationID, err)
@@ -147,10 +156,12 @@ func TestPostgresRecognitionCompletionRollsBackArtifactsAndTriggeredTasks(t *tes
 		t.Fatalf("same-result replay artifact=%#v verification=%q err=%v", replayed, replayVerification, err)
 	}
 	completion.Input = rejectedInput
+	completion.PayloadHash = rejectedHash
 	if _, _, err := artifacts.completeRuntimeArtifact(ctx, completion); !errors.Is(err, workerruntime.ErrConflict) {
 		t.Fatalf("different formula reused success: %v", err)
 	}
 	completion.Input, _ = prepareRuntimeArtifact(input)
+	completion.PayloadHash = acceptedHash
 	completion.LeaseToken = first.LeaseToken
 	if _, _, err := artifacts.completeRuntimeArtifact(ctx, completion); !errors.Is(err, workerruntime.ErrLeaseMismatch) {
 		t.Fatalf("old lease reused success: %v", err)
@@ -200,8 +211,8 @@ func TestPostgresRecognitionCompletionRollsBackArtifactsAndTriggeredTasks(t *tes
 		t.Fatalf("never-accepted stale task replaced current: %v", err)
 	}
 	completion.LeaseToken = second.LeaseToken
-	if _, _, err := artifacts.completeRuntimeArtifact(ctx, completion); !errors.Is(err, ErrRevisionConflict) {
-		t.Fatalf("stale completion replaced current crop: %v", err)
+	if replayed, taskID, err := artifacts.completeRuntimeArtifact(ctx, completion); err != nil || replayed.ID != accepted.ID || taskID != verificationID {
+		t.Fatalf("stale completion lost the original receipt: artifact=%#v verification=%q err=%v", replayed, taskID, err)
 	}
 	if _, err := artifacts.CreateArtifact(ctx, tenant, input); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("direct stale artifact replay: %v", err)

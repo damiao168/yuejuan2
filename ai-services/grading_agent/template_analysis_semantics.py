@@ -1,17 +1,12 @@
 """局部图像证据与正式题型交叉检查；印刷框只证明边界，不证明类别。
 
-OCR 一页最多执行一次，选项检查只读取有限裁区。没有检测到内容属于证据不足，
+同次分析最多读取一份注入的文字证据，选项检查只读取有限裁区。没有检测到内容属于证据不足，
 不能反推页面不存在该字段；多模态结果与正式题型一致即可自动采用，教师可纠错。
 """
 
-import csv
-import io
 import math
 import re
-import shutil
-import subprocess
 from collections import Counter
-from itertools import pairwise
 
 import cv2
 
@@ -39,8 +34,6 @@ _FORBIDDEN = (
 )
 _FORBIDDEN_PREFIXES = ("禁止", "请勿", "不得", "不能", "切勿")
 _FORBIDDEN_ACTIONS = ("作答", "答题", "填写", "书写")
-_OCR_LONG_EDGE = 2000
-_OCR_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 _MAX_CHECKED_REGIONS = 64
 _CHOICE_HEADING = re.compile(
     r"^(?:[一二三四五六七八九十百0-9]+[、.．)）:：]?)?"
@@ -315,62 +308,9 @@ def _multimodal_usable(row, payload):
     return row["role"] in {"identity", "objective_group"}
 
 
-def read_static_ocr(image):
-    """返回仅供本次内存核验的 OCR token；调用方不能记录这些填写文本。"""
-    executable = shutil.which("tesseract")
-    if executable is None:
-        return [], "SEMANTIC_OCR_UNAVAILABLE"
-    height, width = image.shape[:2]
-    scale = min(1, _OCR_LONG_EDGE / max(width, height))
-    resized = cv2.resize(image, (round(width * scale), round(height * scale))) if scale < 1 else image
-    data = cv2.imencode(".png", cv2.cvtColor(resized, cv2.COLOR_RGB2BGR))[1].tobytes()
-    try:
-        result = subprocess.run([executable, "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "tsv"],
-                                input=data, capture_output=True, timeout=12, check=False)
-    except subprocess.TimeoutExpired:
-        return [], "SEMANTIC_OCR_TIMEOUT"
-    except OSError:
-        return [], "SEMANTIC_OCR_PROCESS_FAILED"
-    if result.returncode != 0:
-        return [], "SEMANTIC_OCR_PROCESS_FAILED"
-    if len(result.stdout) > _OCR_MAX_OUTPUT_BYTES:
-        return [], "SEMANTIC_OCR_OUTPUT_TOO_LARGE"
-    tokens, lines = [], {}
-    try:
-        # Tesseract 的 TSV 不转义引号；数学内容中的双引号必须按原字保留，不能吞掉后续行。
-        rows = csv.DictReader(io.StringIO(result.stdout.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE)
-        required = {"level", "block_num", "par_num", "line_num", "left", "top", "width", "height", "conf", "text"}
-        if rows.fieldnames is None or not required <= set(rows.fieldnames):
-            return [], "SEMANTIC_OCR_PARSE_FAILED"
-        for row in rows:
-            if None in row or any(row[key] is None for key in required):
-                return [], "SEMANTIC_OCR_PARSE_FAILED"
-            if row["level"] != "5" or float(row["conf"]) < 45 or not row["text"].strip():
-                continue
-            token = {"text": row["text"], "x": int(row["left"]) / resized.shape[1],
-                     "y": int(row["top"]) / resized.shape[0], "width": int(row["width"]) / resized.shape[1],
-                     "height": int(row["height"]) / resized.shape[0]}
-            tokens.append(token)
-            lines.setdefault(tuple(row[key] for key in ("block_num", "par_num", "line_num")), []).append(token)
-    except (csv.Error, KeyError, TypeError, ValueError):
-        # 只回传稳定错误码；引擎输出和异常可能含学生填写内容，不能用于普通日志或界面。
-        return [], "SEMANTIC_OCR_PARSE_FAILED"
-    # 中文标签有时拆词；仅拼接间距接近字高的同一行邻词，不能跨列把正文拼成字段标签。
-    for words in lines.values():
-        for index in range(len(words)):
-            for length in (2, 3, 4):
-                part = words[index:index + length]
-                if len(part) != length:
-                    continue
-                if any(right["x"] - left["x"] - left["width"] > max(left["height"], right["height"]) * 1.5
-                       for left, right in pairwise(part)):
-                    continue
-                left, top = min(word["x"] for word in part), min(word["y"] for word in part)
-                tokens.append({"text": "".join(word["text"] for word in part), "x": left, "y": top,
-                               "width": max(word["x"] + word["width"] for word in part) - left,
-                               "height": max(word["y"] + word["height"] for word in part) - top,
-                               "_joined_static_words": True})
-    return tokens, None
+def read_static_ocr(_image):
+    # 默认没有独立文字证据。几何检测照常运行，调用方可以注入已获得的证据核对。
+    return [], "SEMANTIC_OCR_UNAVAILABLE"
 
 
 def detect_barcode(image):

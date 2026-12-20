@@ -1,25 +1,26 @@
 :root {
+  /* 旧选择器仍通过这些名称取值，统一从共享令牌继承。 */
   --primary: var(--eg-color-action);
-  --success: #52c41a;
-  --warning: #ad6800;
-  --danger: #c9363e;
-  --info: #13c2c2;
-  --bg: #f5f7fa;
+  --success: var(--eg-color-success-accent);
+  --warning: var(--eg-color-warning);
+  --danger: var(--eg-color-danger);
+  --info: var(--eg-color-info);
+  --bg: var(--eg-color-canvas);
   --surface: var(--eg-color-surface);
-  --surface-soft: #f9fafc;
-  --text: #172033;
-  --text-muted: #667085;
-  --border: #e4e7ec;
-  --shadow: 0 12px 32px rgba(31, 35, 41, 0.08);
+  --surface-soft: var(--eg-color-surface-soft);
+  --text: var(--eg-color-text);
+  --text-muted: var(--eg-color-muted);
+  --border: var(--eg-color-border);
+  --shadow: var(--eg-shadow-panel);
   --radius: var(--eg-radius-sm);
-  --radius-lg: 12px;
-  --surface-muted: #f2f4f8;
-  --success-text: #237804;
-  --danger-text: #c9363e;
-  --hover-bg: #f0f5ff;
-  --sidebar-width: 192px;
-  --sidebar-collapsed-width: 64px;
-  --workspace-padding: 16px;
+  --radius-lg: var(--eg-radius-lg);
+  --surface-muted: var(--eg-color-surface-muted);
+  --success-text: var(--eg-color-success-text);
+  --danger-text: var(--eg-color-danger);
+  --hover-bg: var(--eg-color-hover);
+  --sidebar-width: var(--eg-sidebar-width);
+  --sidebar-collapsed-width: var(--eg-sidebar-collapsed-width);
+  --workspace-padding: var(--eg-space-4);
 }
 
 html {

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edugrade.local/contracts/grading-agent/v3/probe.request.schema.json",
+  "title": "Gateway v3 image model probe request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "managed_model"],
+  "properties": {
+    "request_id": { "$ref": "observe.request.schema.json#/properties/request_id" },
+    "managed_model": { "$ref": "observe.request.schema.json#/properties/managed_model" },
+    "status_only": { "type": "boolean", "default": false }
+  }
+}

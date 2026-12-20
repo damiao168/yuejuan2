@@ -8,10 +8,11 @@ export class SessionTransitionChangedError extends Error {
 }
 
 /** 会话结果先通过代次检查，再绑定命令范围和发布身份；认证写请求串行，避免迟到 Cookie 覆盖新登录。 */
-export function createSessionLifecycle({ publishUser, bindCommandScope, onTransition }: {
+export function createSessionLifecycle({ publishUser, bindCommandScope, onTransition, onSessionChange }: {
   publishUser: (user: SessionUser | null) => void;
   bindCommandScope: (tenant: string, actor: string) => void;
   onTransition: () => void;
+  onSessionChange?: (active: boolean, locked?: boolean) => void;
 }) {
   let generation = 0;
   let user: SessionUser | null = null;
@@ -24,6 +25,7 @@ export function createSessionLifecycle({ publishUser, bindCommandScope, onTransi
   const begin = (keepUser = false) => {
     generation += 1;
     locked = keepUser;
+    onSessionChange?.(keepUser, locked);
     bindCommandScope("", "");
     if (!keepUser) { user = null; publishUser(null); }
     onTransition();
@@ -37,6 +39,7 @@ export function createSessionLifecycle({ publishUser, bindCommandScope, onTransi
     begin,
     invalidate(): void {
       generation += 1;
+      onSessionChange?.(false);
       bindCommandScope("", "");
     },
     commit(expected: number, nextUser: SessionUser | null): boolean {
@@ -44,6 +47,7 @@ export function createSessionLifecycle({ publishUser, bindCommandScope, onTransi
       bindCommandScope(nextUser?.tenant ?? "", nextUser?.id ?? "");
       user = nextUser;
       locked = false;
+      onSessionChange?.(Boolean(nextUser));
       publishUser(nextUser);
       return true;
     },
@@ -58,6 +62,7 @@ export function createSessionLifecycle({ publishUser, bindCommandScope, onTransi
       if (locked) {
         bindCommandScope(user.tenant, user.id);
         locked = false;
+        onSessionChange?.(true);
         onTransition();
       }
     },

@@ -8,10 +8,10 @@ import {
   type MathCorrectionResponse,
   type MathUnderstandingResponse
 } from "../../../api/mathUnderstanding";
-import { isFormulaEvidenceSubject } from "./mathEvidenceSubjects";
+import { isFormulaEvidenceSubject } from "../../shared/mathEvidenceSubjects";
 import { selectEffectiveMathArtifact } from "./mathEffectiveEvidence";
 
-export { isFormulaEvidenceSubject } from "./mathEvidenceSubjects";
+export { isFormulaEvidenceSubject } from "../../shared/mathEvidenceSubjects";
 
 type JsonRecord = Record<string, unknown>;
 

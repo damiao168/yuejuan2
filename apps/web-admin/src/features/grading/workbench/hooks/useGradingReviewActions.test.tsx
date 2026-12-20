@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   returnReviewTask: vi.fn(), confirm: vi.fn(), refreshCurrent: vi.fn(), mathRefresh: vi.fn(),
   rememberCurrent: vi.fn(), loadTaskContext: vi.fn(), runAction: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn()
 }));
-vi.mock("antd", () => ({ Modal: { confirm: mocks.confirm } }));
+vi.mock("antd", () => ({ App: { useApp: () => ({ modal: { confirm: mocks.confirm } }) } }));
 vi.mock("../../../../api/review", () => ({ submitHumanGrade: mocks.submitHumanGrade, returnReviewTask: mocks.returnReviewTask }));
 vi.mock("../../../../auth/reviewDraftFallback", () => ({
   removeReviewDraftFallback: mocks.removeFallback, loadReviewDraftFallback: vi.fn(), saveReviewDraftFallback: vi.fn()
@@ -26,7 +26,7 @@ vi.mock("../../../../auth/reviewDraftFallback", () => ({
 vi.mock("../gradingTaskContext", () => ({ loadTaskContext: mocks.loadTaskContext }));
 
 function task(id: string): ReviewTask {
-  return { id, status: "in_progress", assigned_to: "teacher" } as ReviewTask;
+  return { id, tenant_id: "tenant", status: "in_progress", assigned_to: "teacher" } as ReviewTask;
 }
 
 function context(id: string, revision = 3): WorkbenchContext {
@@ -240,7 +240,7 @@ describe("grading review submission lifecycle", () => {
     it(`preserves the loaded ${destination} editor when an earlier A submission finishes`, async () => {
       await mount();
       const pending = submitGrade(true);
-      expect(mocks.submitHumanGrade).toHaveBeenCalledWith("A", expect.objectContaining({ score: 6, expected_revision: 3 }));
+      expect(mocks.submitHumanGrade).toHaveBeenCalledWith("A", expect.objectContaining({ score: 6, expected_revision: 3 }), "tenant");
       await act(async () => { selectTask(destination); });
       const previousContext = current.ctx;
       const previousDraft = current.draft;
@@ -300,7 +300,7 @@ describe("grading review submission lifecycle", () => {
     await mount();
     const pending = actions.submitGrade();
     await act(async () => { finishSubmit({ human_grade: { id: "grade-A", score: 6 } }); await pending; });
-    expect(mocks.submitHumanGrade).toHaveBeenCalledWith("A", expect.objectContaining({ score_only: true, score: 6, rubric_selections: [] }));
+    expect(mocks.submitHumanGrade).toHaveBeenCalledWith("A", expect.objectContaining({ score_only: true, score: 6, rubric_selections: [] }), "tenant");
     expect(mocks.submitHumanGrade.mock.calls[0][1]).not.toHaveProperty("auto_submit");
     expect(current.selectedTaskId).toBe("A");
     expect(current.ctx?.task.status).toBe("submitted");
@@ -313,6 +313,8 @@ describe("grading review submission lifecycle", () => {
       finishSubmit({ task: { id: "A", status: "submitted", revision: 4 } });
       await pending;
     });
+    expect(current.ctx?.task.assigned_to).toBe("teacher");
+    expect(current.ctx?.reviewContext.task).toEqual(current.ctx?.task);
     expect(current.ctx?.task.status).toBe("submitted");
     expect(current.ctx?.reviewContext.expected_revision).toBe(4);
     expect(current.draft.score).toBe(6);

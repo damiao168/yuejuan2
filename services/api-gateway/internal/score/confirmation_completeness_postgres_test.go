@@ -19,6 +19,11 @@ import (
 // 每次在随机数据库应用正式迁移；夹具和清理均不修改传入 DSN 对应的业务库。
 func confirmationTestDB(t *testing.T) *sql.DB {
 	t.Helper()
+	return confirmationTestDBThrough(t, "")
+}
+
+func confirmationTestDBThrough(t *testing.T, lastMigration string) *sql.DB {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("EDUGRADE_E2E_DATABASE_URL"))
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for isolated score PostgreSQL test")
@@ -52,6 +57,9 @@ func confirmationTestDB(t *testing.T) *sql.DB {
 	}
 	slices.Sort(paths)
 	for _, path := range paths {
+		if lastMigration != "" && filepath.Base(path) > lastMigration {
+			break
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

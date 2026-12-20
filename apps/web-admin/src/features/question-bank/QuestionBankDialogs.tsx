@@ -7,22 +7,18 @@ import type {
   CreateQuestionBankItemRequest,
   CreateQuestionBankRequest,
   QuestionBankACLResponse,
-  QuestionBankItem,
   QuestionBankMetadataSchemaResponse,
-  QuestionBankSearchItem,
-  QuestionBankSearchPage,
 } from "@edugrade/sdk";
 import type { School } from "../../api/org";
-import { ResponsiveTable } from "../../components/ResponsiveTable";
 import { ContentFields } from "./ContentFields";
 import { subjects, types } from "./questionBankOptions";
 import { workflowLabels, type ACLFormValues, type MetadataSchemaFormValues, type SearchFilters } from "./questionBankTypes";
 import { bankRoleOptions, questionBankMemberAmbiguous, questionBankMemberLabel, type QuestionBankMember } from "./questionBankMembers";
 import { QuestionBankClassificationFields } from "./QuestionBankClassificationFields";
+import featureStyles from "./question-bank.module.css";
 
 type QueryView<T> = Pick<UseQueryResult<T, Error>, "data" | "isError" | "isLoading" | "error" | "refetch">;
 const aclActionLabels: Record<string, string> = { read: "浏览题目", create: "新建题目", edit: "编辑草稿", review: "审核题目", publish: "发布题目", retire: "停止选用", statistics: "查看统计", manage: "管理结构与授权" };
-const difficultyLabels: Record<string, string> = { easy: "容易", medium: "中等", hard: "较难", unclassified: "尚未标注" };
 function SearchFiltersContainer({ open, onCancel, container, children }: Readonly<{ open: boolean; onCancel: () => void; container?: HTMLElement | null; children: ReactNode }>) {
   if (container) return open ? createPortal(<section aria-label="筛选题目" className="question-bank-inline-filters"><h2>筛选题目</h2><Button onClick={onCancel}>收起筛选</Button>{children}</section>, container) : null;
   return <Modal title="组合检索" open={open} onCancel={onCancel} footer={null} width={980} destroyOnHidden>{children}</Modal>;
@@ -60,15 +56,10 @@ type QuestionBankDialogsProps = Readonly<{
   schemaForm: FormInstance;
   saveSchema: (values: MetadataSchemaFormValues) => void;
   searchOpen: boolean;
-  showSearchResults?: boolean;
   searchContainer?: HTMLElement | null;
   setSearchOpen: (open: boolean) => void;
   searchFilters: SearchFilters;
   setSearchFilters: Dispatch<SetStateAction<SearchFilters>>;
-  setSearchOffset: (offset: number) => void;
-  searchOffset: number;
-  searchResults: QueryView<QuestionBankSearchPage>;
-  selectItem: (item: QuestionBankItem, versionId?: string, onSelected?: () => void) => void;
   kind: "question" | "rubric_template";
   createItem: (values: CreateQuestionBankItemRequest) => void;
   defaults: Omit<CreateQuestionBankItemRequest, "metadata"> & {metadata: Partial<CreateQuestionBankItemRequest["metadata"]>};
@@ -78,8 +69,7 @@ export function QuestionBankDialogs(props: QuestionBankDialogsProps) {
   const {
     bankId, dialog, setDialog, saving, schoolOptions, schools, createBank, aclOpen,
     setAclOpen, aclForm, saveACL, acl, schemaOpen, setSchemaOpen, currentSchema, schemaReadable, schemaFormReady, schemaLoadFailed,
-    schemaForm, saveSchema, searchOpen, setSearchOpen, searchFilters,
-    setSearchFilters, setSearchOffset, searchOffset, searchResults, selectItem,
+    schemaForm, saveSchema, searchOpen, setSearchOpen, searchFilters, setSearchFilters,
     kind, createItem, defaults, members, protectedMemberIds = [],
   } = props;
   const selectedIds = [...(acl.data?.acl.bindings.map(binding=>binding.user_id) ?? []), ...(acl.data?.acl.groups.flatMap(group=>group.member_user_ids) ?? [])];
@@ -149,7 +139,7 @@ export function QuestionBankDialogs(props: QuestionBankDialogsProps) {
 					<h3>用户授权</h3>
 					<Form.List name="bindings">
 						{(fields, { add, remove }) => <>
-							{fields.map(({ key, ...field }) => <div className="question-bank-rule-row" key={key}>
+							{fields.map(({ key, ...field }) => <div className={featureStyles.ruleRow} key={key}>
 								<Form.Item {...field} name={[field.name,"user_id"]} rules={[{required:true}]}><Select showSearch optionFilterProp="label" loading={members?.isLoading} options={assignableMembers} placeholder="按姓名或账号选择本校人员" /></Form.Item>
 								<Form.Item noStyle shouldUpdate>{() => <Form.Item {...field} name={[field.name,"preset"]} extra={roleHelp[aclForm.getFieldValue(["bindings",field.name,"preset"])]} rules={[{required:true}]}><Select options={bankRoleOptions} /></Form.Item>}</Form.Item>
 								<Button danger onClick={() => remove(field.name)}>移除</Button>
@@ -160,7 +150,7 @@ export function QuestionBankDialogs(props: QuestionBankDialogsProps) {
 					<h3>题库组</h3>
 					<Form.List name="groups">
 						{(fields, { add, remove }) => <>
-							{fields.map(({ key, ...field }) => <div className="question-bank-group-row" key={key}>
+							{fields.map(({ key, ...field }) => <div className={featureStyles.groupRow} key={key}>
 								<Form.Item {...field} name={[field.name,"id"]} hidden><Input /></Form.Item>
 								<Form.Item {...field} name={[field.name,"name"]} label="组名" rules={[{required:true}]}><Input /></Form.Item>
 								<Form.Item noStyle shouldUpdate>{() => <Form.Item {...field} name={[field.name,"preset"]} label="职责权限" extra={roleHelp[aclForm.getFieldValue(["groups",field.name,"preset"])]} rules={[{required:true}]}><Select options={bankRoleOptions} /></Form.Item>}</Form.Item>
@@ -182,23 +172,17 @@ export function QuestionBankDialogs(props: QuestionBankDialogsProps) {
                 </Form>
             </Modal>
             <SearchFiltersContainer open={searchOpen} onCancel={() => setSearchOpen(false)} container={props.searchContainer}>
-				<div className="question-bank-filter-grid">
-					<Input.Search value={searchFilters.q} placeholder="题干或题目编号" onChange={event=>setSearchFilters(current=>({...current,q:event.target.value}))} onSearch={()=>{setSearchOffset(0);if (props.showSearchResults !== false) void searchResults.refetch();}} />
-					<Select allowClear placeholder="学科" value={searchFilters.subject_code} options={subjects} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,subject_code:value}))}} />
-					<Select allowClear placeholder="题型" value={searchFilters.question_type} options={types} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,question_type:value}))}} />
-					<Select allowClear placeholder="版本状态" value={searchFilters.workflow_status} options={Object.entries(workflowLabels).map(([value,label])=>({value,label}))} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,workflow_status:value}))}} />
-					<Select aria-label="检索难度" allowClear placeholder="难度标签" value={searchFilters.difficulty_band} options={[{value:"easy",label:"容易"},{value:"medium",label:"中等"},{value:"hard",label:"较难"}]} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,difficulty_band:value}))}} />
-					<Select aria-label="检索知识点" allowClear showSearch optionFilterProp="label" placeholder="按名称选择知识点" loading={currentSchema.isLoading} disabled={!schemaReadable || (!knowledgeTerms.length && !searchFilters.knowledge_point)} value={searchFilters.knowledge_point} options={knowledgeOptions} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,knowledge_point:value}))}} />
-					<Select value={searchFilters.mode} options={[{value:"default",label:"已发布 + 我的草稿"},{value:"published",label:"当前发布版"},{value:"my_drafts",label:"我的草稿"},{value:"all",label:"全部可见版本"}]} onChange={value=>{setSearchOffset(0);setSearchFilters(current=>({...current,mode:value}))}} />
+				<div className={featureStyles.filterGrid}>
+					<Input.Search value={searchFilters.q} placeholder="题干或题目编号" onChange={event => setSearchFilters(current => ({ ...current, q: event.target.value }))} />
+					<Select allowClear placeholder="学科" value={searchFilters.subject_code} options={subjects} onChange={value => setSearchFilters(current => ({ ...current, subject_code: value }))} />
+					<Select allowClear placeholder="题型" value={searchFilters.question_type} options={types} onChange={value => setSearchFilters(current => ({ ...current, question_type: value }))} />
+					<Select allowClear placeholder="版本状态" value={searchFilters.workflow_status} options={Object.entries(workflowLabels).map(([value,label])=>({value,label}))} onChange={value => setSearchFilters(current => ({ ...current, workflow_status: value }))} />
+					<Select aria-label="检索难度" allowClear placeholder="难度标签" value={searchFilters.difficulty_band} options={[{value:"easy",label:"容易"},{value:"medium",label:"中等"},{value:"hard",label:"较难"}]} onChange={value => setSearchFilters(current => ({ ...current, difficulty_band: value }))} />
+					<Select aria-label="检索知识点" allowClear showSearch optionFilterProp="label" placeholder="按名称选择知识点" loading={currentSchema.isLoading} disabled={!schemaReadable || (!knowledgeTerms.length && !searchFilters.knowledge_point)} value={searchFilters.knowledge_point} options={knowledgeOptions} onChange={value => setSearchFilters(current => ({ ...current, knowledge_point: value }))} />
+					<Select value={searchFilters.mode} options={[{value:"default",label:"已发布 + 我的草稿"},{value:"published",label:"当前发布版"},{value:"my_drafts",label:"我的草稿"},{value:"all",label:"全部可见版本"}]} onChange={value => setSearchFilters(current => ({ ...current, mode: value }))} />
 				</div>
 				{schemaLoadFailed ? <Alert type="warning" message="知识点目录读取失败" action={<Button onClick={()=>void currentSchema.refetch()}>重试知识点目录</Button>} /> : emptyKnowledgeNotice}
-                {props.showSearchResults === false ? <Button onClick={() => { setSearchOffset(0); setSearchOpen(false); }}>查看筛选结果</Button> : <ResponsiveTable<QuestionBankSearchItem> className="dense-data-table" rowKey={record=>record.version.id} loading={searchResults.isLoading} dataSource={searchResults.data?.items ?? []} columns={[
-					{title:"编号",render:(_,record)=><Button type="link" onClick={()=>selectItem(record.item,record.version.id,()=>setSearchOpen(false))}>{record.item.item_code}</Button>},
-					{title:"题干",dataIndex:["version","stem"],ellipsis:true},
-					{title:"版本",render:(_,record)=>`v${record.version.version_no} · ${workflowLabels[record.version.workflow_status]}`},
-					{title:"难度",render:(_,record)=>difficultyLabels[record.version.metadata.difficulty_band] ?? "其他难度标签"},
-					{title:"统计",render:(_,record)=>record.statistics_available?"已有观测":"尚无观测"},
-				]} pagination={{current:searchOffset/20+1,pageSize:20,total:searchResults.data?.total,showSizeChanger:false,onChange:page=>setSearchOffset((page-1)*20)}} />}
+				<Button onClick={() => setSearchOpen(false)}>查看筛选结果</Button>
 			</SearchFiltersContainer>
 			<Modal
 				title={

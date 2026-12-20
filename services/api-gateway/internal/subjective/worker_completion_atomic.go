@@ -2,12 +2,10 @@ package subjective
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 
+	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
@@ -15,36 +13,11 @@ type rowQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func workerResultHash(input WorkerResultInput) (string, error) {
-	if input.resultHash != "" {
-		return input.resultHash, nil
-	}
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:]), nil
-}
-
-func workerCompletionInput(run GradingRun, grade Grade, input WorkerResultInput) (workerruntime.CompleteInput, error) {
-	hash, err := workerResultHash(input)
-	if err != nil {
-		return workerruntime.CompleteInput{}, err
-	}
-	return workerruntime.CompleteInput{LeaseToken: input.LeaseToken, ResultSchemaVersion: input.ResultSchemaVersion,
-		Result: map[string]any{"run_id": run.ID, "grade_id": grade.ID, "worker_result_hash": hash}, DurationMS: input.DurationMS}, nil
-}
-
 func validateWorkerCompletion(run GradingRun, task workerruntime.Task, prepared WorkerExecutionContext, input WorkerResultInput, grade Grade) error {
-	if task.Status != workerruntime.StatusSucceeded && !workerRunActive(run) {
+	if !workerRunActive(run) {
 		return errors.Join(ErrWorkerCompletionRejected, workerruntime.ErrInvalidTransition)
 	}
-	if task.Status == workerruntime.StatusSucceeded && run.Status != RunSucceeded {
-		// runtime 已报告成功但来源运行不是成功态时，不能用回放把失败运行复活。
-		return errors.Join(ErrWorkerCompletionRejected, workerruntime.ErrConflict)
-	}
-	if task.Status != workerruntime.StatusSucceeded && !runContextVersionMatches(run, prepared.Context) {
+	if !runContextVersionMatches(run, prepared.Context) {
 		return errors.Join(ErrWorkerCompletionRejected, ErrWorkerResultVersionConflict)
 	}
 	if run.TenantID != task.TenantID || task.ID != input.TaskID || task.SourceType != "subjective_grading_run" || task.SourceID != run.ID ||
@@ -61,16 +34,6 @@ func validateWorkerCompletion(run GradingRun, task workerruntime.Task, prepared 
 		grade.MathCorrectionRevision != run.MathCorrectionRevision || grade.MathScoringVersion != run.MathScoringVersion ||
 		grade.AdapterRequestID != run.RequestID || !workerResultMatchesRun(run, input) {
 		return errors.Join(ErrWorkerCompletionRejected, ErrWorkerTaskMismatch)
-	}
-	if task.Status == workerruntime.StatusSucceeded {
-		hash, err := workerResultHash(input)
-		if err != nil {
-			return err
-		}
-		// 成绩 ID 相同不代表模型结果相同；回放必须绑定首次接受的完整请求。
-		if task.Result["worker_result_hash"] != hash || task.Result["run_id"] != run.ID || task.Result["grade_id"] != grade.ID {
-			return errors.Join(ErrWorkerCompletionRejected, workerruntime.ErrConflict)
-		}
 	}
 	return nil
 }
@@ -89,7 +52,8 @@ func validateCompletionCapability(ctx context.Context, tenantID string, input Wo
 
 func validateCompletionWorker(ctx context.Context, task workerruntime.Task) error {
 	if capability, ok := workerruntime.TaskCapabilityFromContext(ctx); ok &&
-		(capability.WorkerService != task.WorkerService || capability.WorkerInstanceID != task.WorkerInstanceID || capability.SourceType != task.SourceType || capability.SourceID != task.SourceID) {
+		(capability.AttemptCount != task.AttemptCount || capability.WorkerService != task.WorkerService ||
+			capability.WorkerInstanceID != task.WorkerInstanceID || capability.SourceType != task.SourceType || capability.SourceID != task.SourceID) {
 		return errors.Join(ErrWorkerCompletionRejected, ErrWorkerTaskMismatch)
 	}
 	return nil
@@ -130,16 +94,20 @@ func (s *MemoryStore) CompleteWorkerAtomic(ctx context.Context, tenantID, actorI
 		if err != nil {
 			return err
 		}
-		if task.Status != workerruntime.StatusSucceeded && run.ExamQuestionSnapshotID != "" {
+		if err := validateCompletionWorker(ctx, task); err != nil {
+			return err
+		}
+		if task.Status == workerruntime.StatusSucceeded {
+			result, err = replayWorkerCompletion(run, task, input, nil)
+			return err
+		}
+		if run.ExamQuestionSnapshotID != "" {
 			current, ok := s.contexts[key(tenantID, run.AnswerSegmentID)]
 			if !ok || !runContextVersionMatches(run, current) {
 				return errors.Join(ErrWorkerCompletionRejected, ErrWorkerResultVersionConflict)
 			}
 		}
 		if err := validateWorkerCompletion(run, task, prepared, input, grade); err != nil {
-			return err
-		}
-		if err := validateCompletionWorker(ctx, task); err != nil {
 			return err
 		}
 		if actorID == "" {
@@ -149,7 +117,11 @@ func (s *MemoryStore) CompleteWorkerAtomic(ctx context.Context, tenantID, actorI
 		if err != nil {
 			return err
 		}
-		complete, err := workerCompletionInput(run, grade, input)
+		run, err = s.updateRunLocked(tenantID, run.ID, completedWorkerRunInput(grade, task, input))
+		if err != nil {
+			return err
+		}
+		complete, err := workerCompletionReceipt(run, grade, task, input)
 		if err != nil {
 			return err
 		}
@@ -157,19 +129,15 @@ func (s *MemoryStore) CompleteWorkerAtomic(ctx context.Context, tenantID, actorI
 		if err != nil {
 			return errors.Join(ErrWorkerCompletionRejected, err)
 		}
-		run, err = s.updateRunLocked(tenantID, run.ID, UpdateRunInput{Status: RunSucceeded, GradeID: grade.ID, AttemptCount: task.AttemptCount, ExecutionDiagnostics: diagnosticsFromOutput(input.Output, "")})
-		if err != nil {
-			return err
-		}
-		result = WorkerCompletionResult{Run: run, Grade: grade, Task: task}
+		result = WorkerCompletionResult{Run: run, Grade: grade, Task: publicWorkerCompletionTask(task), Applied: true}
 		return nil
 	})
 	committed = err == nil
 	return result, err
 }
 
-// CompleteWorkerAtomic 把成绩、用量、runtime 完成和运行终态放入同一 PostgreSQL 事务。
-// runtime 校验或运行更新失败会回滚成绩；不能靠调整独立提交顺序修复半成功。
+// CompleteWorkerAtomic 把成绩、用量、运行终态和首次响应放入同一 PostgreSQL 事务。
+// 先锁运行再锁任务。并发回调看到已完成任务时，只校验和读取回执。
 func (s *PostgresStore) CompleteWorkerAtomic(ctx context.Context, tenantID, actorID string, prepared WorkerExecutionContext, input WorkerResultInput, grade Grade, _ workerCompletionRuntime) (WorkerCompletionResult, error) {
 	if err := validateCompletionCapability(ctx, tenantID, input); err != nil {
 		return WorkerCompletionResult{}, err
@@ -187,10 +155,18 @@ func (s *PostgresStore) CompleteWorkerAtomic(ctx context.Context, tenantID, acto
 	if err != nil {
 		return WorkerCompletionResult{}, errors.Join(ErrWorkerCompletionRejected, err)
 	}
+	if err := validateCompletionWorker(ctx, task); err != nil {
+		return WorkerCompletionResult{}, err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		return replayWorkerCompletion(run, task, input, func() (Grade, error) {
+			return loadLegacyCompletionGrade(ctx, tx, run, task)
+		})
+	}
 	if err := validateWorkerCompletion(run, task, prepared, input, grade); err != nil {
 		return WorkerCompletionResult{}, err
 	}
-	if task.Status != workerruntime.StatusSucceeded && run.ExamQuestionSnapshotID != "" {
+	if run.ExamQuestionSnapshotID != "" {
 		var current bool
 		if prepared.Context.InputVersionID != "" {
 			current, err = imageBindingCurrentInTx(ctx, tx, tenantID, run)
@@ -213,9 +189,6 @@ WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND seg.question_id=$6::uuid AN
 			return WorkerCompletionResult{}, errors.Join(ErrWorkerCompletionRejected, ErrWorkerResultVersionConflict)
 		}
 	}
-	if err := validateCompletionWorker(ctx, task); err != nil {
-		return WorkerCompletionResult{}, err
-	}
 	if actorID == "" {
 		actorID = task.CreatedBy
 	}
@@ -223,7 +196,11 @@ WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND seg.question_id=$6::uuid AN
 	if err != nil {
 		return WorkerCompletionResult{}, err
 	}
-	complete, err := workerCompletionInput(run, grade, input)
+	run, err = updateRunInDB(ctx, tx, tenantID, run.ID, completedWorkerRunInput(grade, task, input))
+	if err != nil {
+		return WorkerCompletionResult{}, err
+	}
+	complete, err := workerCompletionReceipt(run, grade, task, input)
 	if err != nil {
 		return WorkerCompletionResult{}, err
 	}
@@ -231,14 +208,24 @@ WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND seg.question_id=$6::uuid AN
 	if err != nil {
 		return WorkerCompletionResult{}, errors.Join(ErrWorkerCompletionRejected, err)
 	}
-	run, err = updateRunInDB(ctx, tx, tenantID, run.ID, UpdateRunInput{Status: RunSucceeded, GradeID: grade.ID, AttemptCount: task.AttemptCount, ExecutionDiagnostics: diagnosticsFromOutput(input.Output, "")})
-	if err != nil {
-		return WorkerCompletionResult{}, err
+	// 回放在上方已返回。进程内执行没有 HTTP 身份，完成审计与成绩一起提交一次。
+	if input.nativeAudit {
+		if err := auth.AppendAuditInTx(ctx, tx, auth.AuditEvent{
+			TenantID: tenantID, Action: "subjective.worker_completed",
+			TargetType: "subjective_grading_run", TargetID: run.ID,
+			Reason: "complete subjective worker result", UserAgent: "edugrade-worker", RequestID: run.RequestID,
+		}); err != nil {
+			return WorkerCompletionResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return WorkerCompletionResult{}, err
 	}
-	return WorkerCompletionResult{Run: run, Grade: grade, Task: task}, nil
+	return WorkerCompletionResult{Run: run, Grade: grade, Task: publicWorkerCompletionTask(task), Applied: true}, nil
+}
+
+func completedWorkerRunInput(grade Grade, task workerruntime.Task, input WorkerResultInput) UpdateRunInput {
+	return UpdateRunInput{Status: RunSucceeded, GradeID: grade.ID, AttemptCount: task.AttemptCount, ExecutionDiagnostics: diagnosticsFromOutput(input.Output, "")}
 }
 
 // MarkWorkerProcessing 用同一锁序检查任务后标记运行；不能让迟到的准备请求把成功运行改回 processing。

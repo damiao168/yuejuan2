@@ -13,4 +13,19 @@ scrape_configs:
   - job_name: edugrade-api-gateway
     metrics_path: /metrics
     static_configs:
-      - targets: ["api-gateway:8080"]
+      - targets: ["api-gateway:9091"]
+
+  - job_name: edugrade-background-worker
+    # Compose 为同一服务返回每个副本的地址，逐个采集以区分各实例的指标。
+    dns_sd_configs:
+      - names: ["edugrade-worker"]
+        type: A
+        port: 9091
+        refresh_interval: 15s
+
+  - job_name: edugrade-grading-agent
+    scheme: https
+    tls_config:
+      ca_file: /run/secrets/internal-ca/ca.crt
+    static_configs:
+      - targets: ["grading-agent:8100"]

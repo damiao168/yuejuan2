@@ -5,87 +5,89 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
+
+const createWechatLoginChallengeSQL = `
+SELECT public.auth_wechat_create($1::uuid, $2, $3, $4, $5, $6, $7)`
 
 func (s *PostgresStore) CreateWechatLoginChallenge(ctx context.Context, input CreateWechatLoginChallengeInput) error {
-	_, err := s.db.ExecContext(ctx, `
-WITH expired AS (
-  DELETE FROM auth_wechat_login_challenge WHERE expires_at < now() - interval '1 day' RETURNING id
-)
-INSERT INTO auth_wechat_login_challenge (
-  id, state_hash, poll_token_hash, tenant_code, status,
-  remember_device, public_device, expires_at
-) VALUES ($1::uuid, $2, $3, $4, 'pending', $5, $6, $7)
-`, input.ID, input.StateHash, input.PollTokenHash, input.TenantCode, input.RememberDevice, input.PublicDevice, input.ExpiresAt)
-	return err
+	return wechatChallengeChanged(s.db.QueryRowContext(ctx, createWechatLoginChallengeSQL, input.ID, input.StateHash,
+		input.PollTokenHash, input.TenantCode, input.RememberDevice, input.PublicDevice, input.ExpiresAt))
 }
 
-func scanWechatChallenge(row interface{ Scan(...any) error }) (WechatLoginChallenge, error) {
-	var challenge WechatLoginChallenge
-	var tenantID, userID sql.NullString
-	var errorCode sql.NullString
-	var authorizedAt, consumedAt sql.NullTime
-	err := row.Scan(
-		&challenge.ID, &challenge.StateHash, &challenge.PollTokenHash,
-		&challenge.TenantCode, &challenge.Status, &errorCode,
-		&tenantID, &userID, &challenge.RememberDevice, &challenge.PublicDevice,
-		&challenge.ExpiresAt, &authorizedAt, &consumedAt,
-	)
+const deleteExpiredWechatLoginChallengesSQL = `SELECT public.auth_wechat_cleanup()`
+
+// DeleteExpiredWechatLoginChallenges 由维护池每轮最多清理 500 条过期超过一天的挑战。
+// 数据库跳过已锁定的行，只返回本批删除数量，不能把清理放回二维码请求路径。
+func (s *PostgresStore) DeleteExpiredWechatLoginChallenges(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, deleteExpiredWechatLoginChallengesSQL).Scan(&count)
+	return count, err
+}
+
+func wechatChallengeChanged(row *sql.Row) error {
+	var changed bool
+	if err := row.Scan(&changed); err != nil {
+		return err
+	}
+	if !changed {
+		return ErrInvalidCredentials
+	}
+	return nil
+}
+
+func wechatChallengeResult(challenge WechatLoginChallenge, err error) (WechatLoginChallenge, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return WechatLoginChallenge{}, ErrInvalidCredentials
 	}
 	if err != nil {
 		return WechatLoginChallenge{}, err
 	}
-	challenge.ErrorCode = errorCode.String
-	challenge.TenantID, challenge.UserID = tenantID.String, userID.String
-	if authorizedAt.Valid {
-		challenge.AuthorizedAt = authorizedAt.Time
-	}
-	if consumedAt.Valid {
-		challenge.ConsumedAt = consumedAt.Time
-	}
 	return challenge, nil
 }
 
-const wechatChallengeProjection = `
-SELECT id::text, state_hash, poll_token_hash, tenant_code, status, error_code,
-       tenant_id::text, user_id::text, remember_device, public_device,
-       expires_at, authorized_at, consumed_at
-FROM auth_wechat_login_challenge`
-
+// FindWechatLoginChallengeByState 只给换码流程返回未过期、未授权的挑战编号和组织代码。
 func (s *PostgresStore) FindWechatLoginChallengeByState(ctx context.Context, stateHash string, now time.Time) (WechatLoginChallenge, error) {
-	return scanWechatChallenge(s.db.QueryRowContext(ctx, wechatChallengeProjection+`
-WHERE state_hash=$1 AND expires_at>$2 AND consumed_at IS NULL
-`, stateHash, now))
+	challenge := WechatLoginChallenge{Status: "pending"}
+	err := s.db.QueryRowContext(ctx, `
+SELECT id::text, tenant_code FROM public.auth_wechat_pending($1, $2)`, stateHash, now).
+		Scan(&challenge.ID, &challenge.TenantCode)
+	return wechatChallengeResult(challenge, err)
 }
 
 func (s *PostgresStore) FindWechatLoginChallenge(ctx context.Context, id, pollTokenHash string, now time.Time) (WechatLoginChallenge, error) {
-	challenge, err := scanWechatChallenge(s.db.QueryRowContext(ctx, wechatChallengeProjection+`
-WHERE id=$1::uuid AND poll_token_hash=$2
-`, id, pollTokenHash))
+	var challenge WechatLoginChallenge
+	err := s.db.QueryRowContext(ctx, `
+SELECT id::text, status, coalesce(error_code,''), coalesce(tenant_id::text,''), coalesce(user_id::text,''), expires_at
+FROM public.auth_wechat_poll($1::uuid, $2)`, id, pollTokenHash).
+		Scan(&challenge.ID, &challenge.Status, &challenge.ErrorCode, &challenge.TenantID, &challenge.UserID, &challenge.ExpiresAt)
 	if err == nil && challenge.Status == "pending" && !challenge.ExpiresAt.After(now) {
 		challenge.Status = "expired"
 	}
-	return challenge, err
+	return wechatChallengeResult(challenge, err)
 }
 
 func (s *PostgresStore) FindUserByWechatIdentity(ctx context.Context, tenantCode, appID, unionID, openID string) (UserWithPassword, error) {
-	// 微信身份须已绑定到输入代码对应的学校或租户及应用；多个账号候选时拒绝，不能按返回顺序登录。
-	var tenantID, userID string
-	err := s.db.QueryRowContext(ctx, `
-WITH candidates AS (
-  SELECT DISTINCT u.tenant_id, u.id
-  FROM wechat_identity wi
-  JOIN tenant t ON t.id=wi.tenant_id AND t.status='active' AND t.deleted_at IS NULL
-  JOIN app_user u ON u.tenant_id=wi.tenant_id AND u.id=wi.user_id AND u.status='active' AND u.deleted_at IS NULL
-  LEFT JOIN school sc ON sc.tenant_id=u.tenant_id AND sc.id=u.school_id
-  WHERE (t.code=$1 OR (sc.code=$1 AND $1<>'platform' AND sc.status='active' AND sc.deleted_at IS NULL))
-    AND wi.app_id=$2 AND wi.deleted_at IS NULL
-    AND (($3 <> '' AND wi.union_id=$3) OR ($4 <> '' AND wi.open_id=$4))
-)
-SELECT tenant_id::text, id::text FROM candidates WHERE (SELECT count(*) FROM candidates)=1
-`, tenantCode, appID, unionID, openID).Scan(&tenantID, &userID)
+	// 先独立解析挑战保存的代码，不能让某个微信标识恰好只绑定了一校就消除跨租户歧义。
+	tenantID, err := s.resolveLoginTenant(ctx, tenantCode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserWithPassword{}, ErrWechatIdentityUnbound
+	}
+	if err != nil {
+		return UserWithPassword{}, err
+	}
+	if bound, ok := db.TenantFromContext(ctx); ok && bound != tenantID {
+		return UserWithPassword{}, ErrWechatIdentityUnbound
+	}
+	ctx = db.WithTenant(ctx, tenantID)
+
+	// 租户内仍需核对账号所属学校和应用。两个标识指向不同账号时，不能任取一个登录。
+	var userID string
+	err = s.db.QueryRowContext(ctx, `
+SELECT id::text FROM public.auth_wechat_account($1, $2, $3, $4, $5::uuid)
+`, tenantCode, appID, unionID, openID, tenantID).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserWithPassword{}, ErrWechatIdentityUnbound
 	}
@@ -100,44 +102,39 @@ func (s *PostgresStore) FindUserByID(ctx context.Context, tenantID, userID strin
 	return s.findUserByIdentity(ctx, tenantID, "", userID)
 }
 
-func (s *PostgresStore) AuthorizeWechatLoginChallenge(ctx context.Context, id, tenantID, userID string, now time.Time) error {
-	result, err := s.db.ExecContext(ctx, `
-UPDATE auth_wechat_login_challenge
-SET status='authorized', tenant_id=$2::uuid, user_id=$3::uuid, authorized_at=$4, updated_at=$4
-WHERE id=$1::uuid AND status='pending' AND expires_at>$4
-`, id, tenantID, userID, now)
-	if err != nil {
-		return err
-	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
+// AuthorizeWechatLoginChallenge 仅允许在刚匹配到的租户内确认回调。数据库同时复核挑战和微信绑定。
+func (s *PostgresStore) AuthorizeWechatLoginChallenge(ctx context.Context, input AuthorizeWechatLoginChallengeInput, now time.Time) error {
+	if tenantID, ok := db.TenantFromContext(ctx); !ok || tenantID != input.TenantID {
 		return ErrInvalidCredentials
 	}
-	return nil
+	return wechatChallengeChanged(s.db.QueryRowContext(ctx, `
+SELECT public.auth_wechat_authorize($1::uuid, $2, $3::uuid, $4::uuid, $5, $6, $7, $8)`,
+		input.ID, input.StateHash, input.TenantID, input.UserID, input.AppID, input.UnionID, input.OpenID, now))
 }
 
-func (s *PostgresStore) FailWechatLoginChallenge(ctx context.Context, id, code string, now time.Time) error {
-	result, err := s.db.ExecContext(ctx, `
-UPDATE auth_wechat_login_challenge
-SET status='failed', error_code=$2, updated_at=$3
-WHERE id=$1::uuid AND status='pending' AND expires_at>$3
-`, id, code, now)
-	if err != nil {
-		return err
-	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
-		return ErrInvalidCredentials
-	}
-	return nil
+func (s *PostgresStore) FailWechatLoginChallenge(ctx context.Context, id, stateHash, code string, now time.Time) error {
+	return wechatChallengeChanged(s.db.QueryRowContext(ctx, `
+SELECT public.auth_wechat_fail($1::uuid, $2, $3, $4)`, id, stateHash, code, now))
 }
 
+// ConsumeWechatLoginChallenge 要求先从有效轮询凭据解析租户，再在该租户内原子消费。
+// 设备模式只能取自本次更新返回的记录，避免并发轮询复用先前查询的授权。
 func (s *PostgresStore) ConsumeWechatLoginChallenge(ctx context.Context, id, pollTokenHash string, now time.Time) (WechatLoginChallenge, error) {
-	// 授权状态、有效期和轮询凭据在同一次更新里检查，并发轮询只有一个能消费成功。
-	return scanWechatChallenge(s.db.QueryRowContext(ctx, `
-UPDATE auth_wechat_login_challenge
-SET status='consumed', consumed_at=$3, updated_at=$3
-WHERE id=$1::uuid AND poll_token_hash=$2 AND status='authorized' AND expires_at>$3
-RETURNING id::text, state_hash, poll_token_hash, tenant_code, status, error_code,
-          tenant_id::text, user_id::text, remember_device, public_device,
-          expires_at, authorized_at, consumed_at
-`, id, pollTokenHash, now))
+	tenantID, ok := db.TenantFromContext(ctx)
+	if !ok {
+		return WechatLoginChallenge{}, ErrInvalidCredentials
+	}
+	challenge := WechatLoginChallenge{Status: "consumed"}
+	var authorizedAt sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+SELECT id::text, tenant_id::text, user_id::text, remember_device, public_device, expires_at, authorized_at, consumed_at,
+       coalesce(authorized_epoch,0), coalesce(authorized_binding::text,'')
+FROM public.auth_wechat_consume($1::uuid, $2, $3::uuid, $4)`, id, pollTokenHash, tenantID, now).
+		Scan(&challenge.ID, &challenge.TenantID, &challenge.UserID, &challenge.RememberDevice, &challenge.PublicDevice,
+			&challenge.ExpiresAt, &authorizedAt, &challenge.ConsumedAt, &challenge.authorizedEpoch, &challenge.authorizedBinding)
+	if err == nil && (challenge.authorizedEpoch <= 0 || challenge.authorizedBinding == "") {
+		return WechatLoginChallenge{}, ErrWechatIdentityUnbound
+	}
+	challenge.AuthorizedAt = authorizedAt.Time
+	return wechatChallengeResult(challenge, err)
 }

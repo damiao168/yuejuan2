@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Progress, Popover, Select, Space, Upload } from 'antd';
 import { Copy, MoreHorizontal, Plus, Redo2, Save, Settings2, Trash2, Undo2, Upload as UploadIcon, WandSparkles } from 'lucide-react';
-import { EmptyState } from '../../../components/PageState';
+import { EmptyState } from '../../../components/common/PageState';
 import { ClearTemplateQuestionRegionsButton } from './ClearTemplateQuestionRegionsButton';
 import type { TemplatePageViewState, TemplateSourceStatusView, TemplateSourceToolbarView } from './templateViewTypes';
 import { isDialogTarget } from './templateViewRules';

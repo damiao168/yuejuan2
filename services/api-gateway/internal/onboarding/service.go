@@ -136,23 +136,21 @@ func (s *Service) schoolReadiness(ctx context.Context, actor Actor) OnboardingRe
 }
 
 func aiCheck(summary SystemReadinessSummary) ReadinessCheck {
+	// 旧部署可能仍报本地模型就绪。只接受受管 API 模式，其余状态按人工阅卷显示。
+	if summary.AIMode != "external" {
+		summary.AIMode, summary.AIConfigured, summary.AIAvailable, summary.AIModel = "manual", false, false, ""
+	}
 	metadata := map[string]any{"mode": summary.AIMode, "configured": summary.AIConfigured, "available": summary.AIAvailable}
 	if summary.AIModel != "" {
 		metadata["model"] = summary.AIModel
 	}
 	if !summary.AIConfigured {
-		return ReadinessCheck{Key: "ai_mode", State: CheckAction, Severity: SeverityRecommended, Title: "选择 AI 工作模式", Description: "可以配置本地或第三方模型，也可以继续使用人工阅卷。", ActionCode: "configure_ai", ActionPath: platformModelConfigPath, Metadata: metadata}
+		return ReadinessCheck{Key: "ai_mode", State: CheckAction, Severity: SeverityRecommended, Title: "AI 阅卷尚未配置", Description: "可以为学校配置受管模型 API，也可以继续人工阅卷。", ActionCode: "configure_ai", ActionPath: platformModelConfigPath, Metadata: metadata}
 	}
 	if !summary.AIAvailable {
 		return ReadinessCheck{Key: "ai_mode", State: CheckWarning, Severity: SeverityRecommended, Title: "AI 阅卷当前不可用", Description: "这不会阻断人工阅卷，请检查模型运行状态。", ActionCode: "check_ai", ActionPath: platformModelConfigPath, Metadata: metadata}
 	}
-	title := "AI 阅卷已准备"
-	if summary.AIMode == "local" {
-		title = "当前使用本地模型"
-	} else if summary.AIMode == "external" {
-		title = "当前使用第三方模型"
-	}
-	return ReadinessCheck{Key: "ai_mode", State: CheckReady, Severity: SeverityRecommended, Title: title, Description: "模型状态已确认。", ActionPath: platformModelConfigPath, Metadata: metadata}
+	return ReadinessCheck{Key: "ai_mode", State: CheckReady, Severity: SeverityRecommended, Title: "当前使用受管模型 API", Description: "模型状态已确认。", ActionPath: platformModelConfigPath, Metadata: metadata}
 }
 
 func dataPolicyCheck(policy DataPolicySummary) ReadinessCheck {

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestCompleteOCRTaskIsIdempotentForSamePayload(t *testing.T) {
@@ -18,7 +17,9 @@ func TestCompleteOCRTaskIsIdempotentForSamePayload(t *testing.T) {
 	submissionStore := submission.NewMemoryStore()
 	page := readySubmission(t, submissionStore)
 	runtimeStore := workerruntime.NewMemoryStore()
-	router := testRouter(authStore, submissionStore, ocrpkg.NewMemoryStore(), ocrpkg.NewMemoryQueue(), runtimeStore)
+	source := ocrpkg.NewMemoryStore()
+	queue := ocrpkg.NewMemoryQueue()
+	router := testRouter(authStore, submissionStore, source, queue, runtimeStore)
 	token := login(t, router)
 	task := createTask(t, router, token, page.SubmissionID)
 	worker := ocrWorkerForTask(t, router, task.ID)
@@ -31,13 +32,32 @@ func TestCompleteOCRTaskIsIdempotentForSamePayload(t *testing.T) {
 		t.Fatalf("start expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
 	body := withRuntime(`{"model_version":"ppocr-v5-server","config_hash":"cfg","input_hash":"input","duration_ms":42,"worker_id":"worker-a","preprocess_profile":"default","results":[{"submission_page_id":"`+page.ID+`","text":"OCR text","bbox":[10,20,100,40],"confidence":0.91}]}`, runtimeTask)
+	var first string
 	for attempt := 0; attempt < 2; attempt++ {
+		if attempt == 1 {
+			// 已提交结果的读取不依赖当前答题卡页面列表，仍需通过原任务和租约守卫。
+			router = testRouter(authStore, missingOCRPages{submissionStore}, source, queue, runtimeStore)
+		}
 		req = workerRequest(http.MethodPost, "/api/v1/ocr-tasks/"+task.ID+"/results", bytes.NewBufferString(body), worker)
 		rec = httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"result_count":1`) {
 			t.Fatalf("completion attempt %d expected idempotent 200, got %d %s", attempt+1, rec.Code, rec.Body.String())
 		}
+		if attempt == 0 {
+			first = rec.Body.String()
+		} else if rec.Body.String() != first {
+			t.Fatal("replay did not return the original OCR response")
+		}
+	}
+	completionAudits := 0
+	for _, event := range authStore.Audits() {
+		if event.Action == "ocr.task_completed" && event.TargetID == task.ID {
+			completionAudits++
+		}
+	}
+	if completionAudits != 1 {
+		t.Fatalf("OCR completion audits=%d, want 1", completionAudits)
 	}
 
 	changed := strings.Replace(body, `"OCR text"`, `"changed text"`, 1)
@@ -47,6 +67,12 @@ func TestCompleteOCRTaskIsIdempotentForSamePayload(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ocr_result_conflict") {
 		t.Fatalf("changed duplicate expected 409, got %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+type missingOCRPages struct{ submission.Store }
+
+func (missingOCRPages) ListPages(context.Context, string, string) ([]submission.SubmissionPage, error) {
+	return nil, submission.ErrNotFound
 }
 
 func TestOCRWorkerRoutesRejectHumanEvenWithAValidWorkerLease(t *testing.T) {
@@ -82,8 +108,8 @@ func TestOCRWorkerRoutesRejectHumanEvenWithAValidWorkerLease(t *testing.T) {
 
 type expiredOCRLeaseStore struct{ *workerruntime.MemoryStore }
 
-func (s expiredOCRLeaseStore) AuthorizeLease(ctx context.Context, id, lease, service, instance string, now time.Time) (workerruntime.Task, error) {
-	return s.MemoryStore.AuthorizeLease(ctx, id, lease, service, instance, now.Add(time.Hour))
+func (s expiredOCRLeaseStore) AuthorizeLease(context.Context, string, string, string, string) (workerruntime.Task, error) {
+	return workerruntime.Task{}, workerruntime.ErrLeaseMismatch
 }
 
 func TestOCRCompletionRejectsExpiredLeaseWithoutWritingResults(t *testing.T) {
@@ -102,7 +128,7 @@ func TestOCRCompletionRejectsExpiredLeaseWithoutWritingResults(t *testing.T) {
 	if started.Code != http.StatusOK {
 		t.Fatalf("start before expiry: %d %s", started.Code, started.Body.String())
 	}
-	// 仅把守卫传给真实租约校验器的时间前移，不等待三十秒或改写任务状态；回调必须停在业务写入之前。
+	// 模拟存储返回的租约失效结果，验证回调在业务写入前停止。
 	expiredRouter := testRouter(authStore, submissions, source, queue, expiredOCRLeaseStore{runtime})
 	body := withRuntime(`{"results":[{"submission_page_id":"`+page.ID+`","text":"late","bbox":[1,2,3,4],"confidence":0.9}]}`, worker.task)
 	response := httptest.NewRecorder()

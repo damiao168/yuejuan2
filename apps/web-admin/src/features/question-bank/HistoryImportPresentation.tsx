@@ -3,10 +3,11 @@ import { ExternalLink, SearchCheck } from "lucide-react";
 import type { QuestionBankBatchImportResultItem } from "@edugrade/sdk";
 import type { Question } from "../../api/papers";
 import { questionTypeOptions } from "../../constants/examCatalog";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { importErrorMessage, type ImportDraft } from "./historyImportCommands";
-import { referenceText } from "../grading/workbench/components/FrozenQuestionReference";
+import { referenceText } from "../shared/referenceText";
 import { QuestionBankReferenceImages } from "./QuestionBankReferenceImages";
+import styles from "./history-question-importer.module.css";
 
 function duplicateLabel(kind: string) {
   switch (kind) {
@@ -30,15 +31,15 @@ export function HistoryImportActions({ loading, confirming, previewing, hasPendi
 
 function HistoryImportPreview({ draft, patchDraft }: Readonly<{ draft: ImportDraft; patchDraft: (questionId: string, patch: Partial<ImportDraft>) => void }>) {
   return <List.Item>
-    <div className="history-import-preview">
-      <div className="history-import-preview-head"><strong>第 {draft.preview.source.question_no} 题</strong><Space wrap><Tag>{questionTypeOptions.find((option) => option.value === draft.preview.content.question_type)?.label ?? "题目"}</Tag><Tag>{draft.preview.content.default_score} 分</Tag><Tag color={draft.preview.available ? "green" : "red"}>{draft.preview.available ? "来源一致" : "来源冲突"}</Tag></Space></div>
+    <div className={styles.preview}>
+      <div className={styles.previewHeading}><strong>第 {draft.preview.source.question_no} 题</strong><Space wrap><Tag>{questionTypeOptions.find((option) => option.value === draft.preview.content.question_type)?.label ?? "题目"}</Tag><Tag>{draft.preview.content.default_score} 分</Tag><Tag color={draft.preview.available ? "green" : "red"}>{draft.preview.available ? "来源一致" : "来源冲突"}</Tag></Space></div>
       <MathMarkdown promoteInlineMath={false}>{draft.preview.content.stem}</MathMarkdown>
-      <div className="history-import-row">
+      <div className={styles.row}>
         <label><span>保存方式</span><Select value={draft.decision} options={[{ label: "新建题目", value: "new_item" }, { label: "关联为新版本", value: "new_version", disabled: draft.preview.duplicate_hints.length === 0 }]} onChange={(value) => patchDraft(draft.preview.question_id, { decision: value, existingItemId: undefined })} /></label>
         {draft.decision === "new_item" ? <label><span>题目编号</span><Input value={draft.itemCode} onChange={(event) => patchDraft(draft.preview.question_id, { itemCode: event.target.value })} /></label> : <label><span>更新哪道已有题目</span><Select value={draft.existingItemId} options={[...new Map(draft.preview.duplicate_hints.map((hint) => [hint.item_id, { label: `${hint.item_code} · ${duplicateLabel(hint.kind)}`, value: hint.item_id }])).values()]} onChange={(value) => patchDraft(draft.preview.question_id, { existingItemId: value })} /></label>}
       </div>
-      {draft.preview.content.assessment_archetype === "selected_response" && draft.preview.content.question_type !== "true_false" ? <label className="history-import-options"><span>选项（每行一个；历史题未冻结选项时需补齐）</span><Input.TextArea rows={3} value={draft.optionsText} onChange={(event) => patchDraft(draft.preview.question_id, { optionsText: event.target.value })} /></label> : null}
-      {draft.preview.issues.length ? <ul className="history-import-issues">{draft.preview.issues.map((issue) => <li key={`${issue.code}-${issue.field ?? ""}`}>{issue.message}</li>)}</ul> : null}
+      {draft.preview.content.assessment_archetype === "selected_response" && draft.preview.content.question_type !== "true_false" ? <label className={styles.options}><span>选项（每行一个；历史题未冻结选项时需补齐）</span><Input.TextArea rows={3} value={draft.optionsText} onChange={(event) => patchDraft(draft.preview.question_id, { optionsText: event.target.value })} /></label> : null}
+      {draft.preview.issues.length ? <ul className={styles.issues}>{draft.preview.issues.map((issue) => <li key={`${issue.code}-${issue.field ?? ""}`}>{issue.message}</li>)}</ul> : null}
       {draft.preview.duplicate_hints.length ? <Alert type="warning" showIcon message={`${draft.preview.duplicate_hints.length} 个目标题库命中`} description={<><p>请比较已授权题目，选择新建题目或关联为新草稿版本。</p><ul>{draft.preview.duplicate_hints.map((hint) => <li key={hint.version_id}><strong>{hint.item_code} · v{hint.version_no} · {duplicateLabel(hint.kind)}</strong><p>{hint.stem_summary}</p></li>)}</ul></>} /> : null}
       <details><summary>查看原卷答案与评分标准</summary>
         <h4>参考答案</h4><MathMarkdown>{referenceText(draft.preview.scoring.answer) || "原卷未提供参考答案"}</MathMarkdown>
@@ -52,7 +53,7 @@ function HistoryImportPreview({ draft, patchDraft }: Readonly<{ draft: ImportDra
 
 export function HistoryImportPreviews({ drafts, patchDraft }: Readonly<{ drafts: ImportDraft[]; patchDraft: (questionId: string, patch: Partial<ImportDraft>) => void }>) {
   if (!drafts.length) return null;
-  return <List className="history-import-previews" dataSource={drafts} renderItem={(draft) => <HistoryImportPreview draft={draft} patchDraft={patchDraft} />} />;
+  return <List className={styles.previews} dataSource={drafts} renderItem={(draft) => <HistoryImportPreview draft={draft} patchDraft={patchDraft} />} />;
 }
 
 function receiptLabel(item: QuestionBankBatchImportResultItem) {

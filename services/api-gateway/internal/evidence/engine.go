@@ -1,10 +1,10 @@
 package evidence
 
 import (
-	"math"
 	"strings"
 
-	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
+	"edugrade-enterprise/services/api-gateway/internal/subjective"
 )
 
 type Engine struct {
@@ -24,19 +24,33 @@ func (e *Engine) Verify(ctx Context) VerificationResult {
 		Warnings:       []Issue{},
 		CorrectedFlags: []string{},
 	}
-	if ctx.Grade.SuggestedScore > ctx.Grade.MaxScore {
-		result.fail("score_exceeds_max", "suggested_score exceeds max_score")
+	if issue := gradingevidence.CheckTotalScore(ctx.Grade.SuggestedScore, ctx.Grade.MaxScore); issue != "" {
+		result.fail(string(issue), issue.Message())
 	}
-	if len(ctx.Grade.Evidence) == 0 {
+	imageGrade := isImageGrade(ctx)
+	missingTextSource := ctx.textGradeV1 && !ctx.textBound
+	if !imageGrade && !missingTextSource && len(ctx.Grade.Evidence) == 0 &&
+		(!ctx.textGradeV1 || len(ctx.Grade.MatchedPoints) > 0 || ctx.Grade.SuggestedScore != 0) {
 		result.fail("empty_evidence", "ai_grade evidence is empty")
 	}
-	if ctx.OCRConfidence != nil && *ctx.OCRConfidence < e.MinOCRConfidence {
+	if !imageGrade && !missingTextSource && ctx.OCRConfidence != nil && *ctx.OCRConfidence < e.MinOCRConfidence {
 		result.warn("low_ocr_confidence", "answer OCR confidence is below evidence verification threshold")
 		result.CorrectedFlags = appendFlag(result.CorrectedFlags, "low_ocr_confidence")
 		result.NeedsHumanReview = true
 	}
-	verifyRubricReferences(ctx, &result)
-	verifyAnswerEvidence(ctx, &result)
+	if imageGrade {
+		verifyFrozenImage(ctx, &result)
+	} else if missingTextSource {
+		result.fail("text_evidence_source_unavailable", "the original answer and rubric for this text grade could not be verified")
+	} else {
+		verifyRubricReferences(ctx, &result)
+		previousFailures := len(result.Failed)
+		verifyAnswerEvidence(ctx, &result)
+		if ctx.textGradeV1 && len(result.Failed) == previousFailures &&
+			subjective.ValidateTextEvidence(ctx.Grade.MatchedPoints, ctx.Grade.Evidence, ctx.AnswerText) != nil {
+			result.fail("text_evidence_links_invalid", "graded points do not link to their original text evidence")
+		}
+	}
 	if len(result.Failed) > 0 {
 		result.Passed = false
 		result.NeedsHumanReview = true
@@ -48,38 +62,55 @@ func (e *Engine) Verify(ctx Context) VerificationResult {
 	return result
 }
 
-func verifyRubricReferences(ctx Context, result *VerificationResult) {
-	// rubric 只允许引用已存在的评分点；匹配分数还要与建议总分一致，避免证据和分数各说一套。
-	rubricPoints := rubricPointScores(ctx.Rubric)
-	if len(rubricPoints) == 0 && (len(ctx.Grade.MatchedPoints) > 0 || len(ctx.Grade.MissingPoints) > 0) {
-		result.fail("rubric_missing", "rubric points are required when grade references matched or missing points")
+func isImageGrade(ctx Context) bool {
+	if ctx.imageGrade {
+		return true
 	}
-	if len(rubricPoints) > 0 {
-		for _, point := range append(ctx.Grade.MatchedPoints, ctx.Grade.MissingPoints...) {
-			if _, ok := rubricPoints[point.Code]; !ok {
-				result.fail("rubric_point_not_found", "point "+point.Code+" is not present in rubric")
-			}
+	for _, item := range ctx.Grade.Evidence {
+		if strings.HasPrefix(item.Location, "student_image:") {
+			return true
 		}
 	}
-	matchedTotal := 0.0
-	for _, point := range ctx.Grade.MatchedPoints {
-		matchedTotal += point.Score
+	return false
+}
+
+func verifyFrozenImage(ctx Context, result *VerificationResult) {
+	for _, item := range ctx.Grade.Evidence {
+		if !gradingevidence.ValidNormalizedCropBox(item.BBox) {
+			result.fail("image_evidence_bbox_invalid", "image evidence must have a positive box within the original crop")
+		}
 	}
-	if math.Abs(matchedTotal-ctx.Grade.SuggestedScore) > 0.0001 {
-		result.fail("matched_score_mismatch", "suggested_score does not equal matched_points score total")
+	if ctx.frozenImage == nil {
+		result.fail("image_evidence_source_unavailable", "the frozen image source could not be verified")
+		return
+	}
+	if err := subjective.VerifyHistoricalImageGrade(ctx.frozenImage.context, ctx.frozenImage.grade); err != nil {
+		result.fail("image_evidence_replay_mismatch", "the stored image grade does not reproduce from the frozen evidence")
+	}
+}
+
+func verifyRubricReferences(ctx Context, result *VerificationResult) {
+	// 只有已知的文本协议要求全覆盖，旧客观题及没有协议标记的记录保留原适用范围。
+	for _, issue := range gradingevidence.CheckRubric(ctx.Rubric.Points, ctx.Grade.MatchedPoints, ctx.Grade.MissingPoints, ctx.Grade.SuggestedScore, ctx.textGradeV1) {
+		result.fail(issue.Code, issue.Message())
 	}
 }
 
 func verifyAnswerEvidence(ctx Context, result *VerificationResult) {
-	// 文本校验只做大小写和空白归一化，不把未出现在答卷中的证据当成有效依据。
-	answerText := normalizeText(ctx.AnswerText)
+	// 诊断与入库前校验使用同一引文规则，尤其不能因一个字碰巧命中就把证据标为可靠。
+	answerText := gradingevidence.NormalizeText(ctx.AnswerText)
 	for _, evidence := range ctx.Grade.Evidence {
 		if strings.TrimSpace(evidence.AnswerText) == "" {
 			result.fail("empty_evidence_text", "evidence answer_text is empty")
-		} else if !strings.Contains(answerText, normalizeText(evidence.AnswerText)) {
-			result.fail("evidence_text_not_found", "evidence answer_text is not found in answer segment text")
+		} else {
+			switch gradingevidence.CheckTextQuote(answerText, gradingevidence.NormalizeText(evidence.AnswerText)) {
+			case gradingevidence.TextNotFound:
+				result.fail(string(gradingevidence.TextNotFound), "evidence answer_text is not found in answer segment text")
+			case gradingevidence.TextTooShort:
+				result.fail(string(gradingevidence.TextTooShort), "evidence answer_text is too short to identify support in the answer")
+			}
 		}
-		if len(evidence.BBox) > 0 && !bboxInside(evidence.BBox, ctx.AnswerSegmentBBox) {
+		if !ctx.textGradeV1 && len(evidence.BBox) > 0 && !gradingevidence.BoxWithin(evidence.BBox, ctx.AnswerSegmentBBox) {
 			result.fail("evidence_bbox_out_of_segment", "evidence bbox is outside answer segment bbox")
 		}
 	}
@@ -91,32 +122,6 @@ func (r *VerificationResult) fail(code string, message string) {
 
 func (r *VerificationResult) warn(code string, message string) {
 	r.Warnings = append(r.Warnings, Issue{Code: code, Message: message})
-}
-
-func rubricPointScores(rubric paper.Rubric) map[string]float64 {
-	out := map[string]float64{}
-	for _, point := range rubric.Points {
-		if point.ID != "" {
-			out[point.ID] = point.Score
-		}
-	}
-	return out
-}
-
-func normalizeText(value string) string {
-	return strings.ToLower(strings.Join(strings.Fields(value), ""))
-}
-
-// 坐标按 x、y、width、height 解释；内框四条边都必须落在答题区域内。
-func bboxInside(inner []float64, outer []float64) bool {
-	if len(inner) != 4 || len(outer) != 4 {
-		return false
-	}
-	ix1, iy1 := inner[0], inner[1]
-	ix2, iy2 := inner[0]+inner[2], inner[1]+inner[3]
-	ox1, oy1 := outer[0], outer[1]
-	ox2, oy2 := outer[0]+outer[2], outer[1]+outer[3]
-	return ix1 >= ox1 && iy1 >= oy1 && ix2 <= ox2 && iy2 <= oy2
 }
 
 func appendFlag(flags []string, flag string) []string {

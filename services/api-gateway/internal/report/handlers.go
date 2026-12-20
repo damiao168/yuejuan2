@@ -3,6 +3,8 @@ package report
 import (
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
@@ -107,7 +109,15 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-EduGrade-Report-ID", result.ReportID)
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(result.Content)
+	written, err := w.Write(result.Content)
+	if err == nil && written != len(result.Content) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		// 导出回执已保存，响应头已提交。单独记录传输故障，不能再发送 JSON。
+		slog.WarnContext(r.Context(), "report_export_response_write_failed",
+			"request_id", logger.RequestID(r.Context()), "report_id", result.ReportID, "bytes_written", written, "error", err)
+	}
 }
 
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {

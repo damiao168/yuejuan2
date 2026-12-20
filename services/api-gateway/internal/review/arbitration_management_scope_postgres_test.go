@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"github.com/google/uuid"
 )
 
@@ -21,7 +23,7 @@ func TestPostgresArbitrationManagementListExcludesNavigationOnlySchoolBeforePagi
 	for exam, school := range map[string]string{managedExam: f.school, foreignExam: foreignSchool} {
 		f.insert("exam", map[string]any{"id": exam, "tenant_id": f.tenant, "school_id": school, "name": "synthetic arbitration scope"})
 	}
-	workerID := uuid.NewString()
+	const workerID = "30000000-0000-4000-8000-00000000000a"
 	base := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
 	insert := func(exam, assigned string, offset int) string {
 		id := uuid.NewString()
@@ -87,5 +89,37 @@ func TestPostgresArbitrationManagementListExcludesNavigationOnlySchoolBeforePagi
 	tenantManager := auth.User{ID: f.manager, TenantID: f.tenant, Roles: []string{"tenant_admin"}, Permissions: []string{"arbitration:manage"}}
 	if all := read(tenantManager, auth.AccessScope{TenantID: f.tenant, ActorID: f.manager, TenantWide: true}, nil); len(all.Tasks) != 4 {
 		t.Fatalf("tenant manager scope changed: %#v", all)
+	}
+	wide := auth.AccessScope{TenantID: f.tenant, ActorID: f.manager, TenantWide: true}
+	for _, query := range []url.Values{{"assigned_to": {strings.ToUpper(workerID)}}, {"exam_id": {"{" + managedExam + "}"}}} {
+		if result := read(tenantManager, wide, query); len(result.Tasks) != 0 {
+			t.Fatalf("noncanonical filter %v expanded visibility: %#v", query, result)
+		}
+	}
+	// 非规范历史游标曾比较时间和文本。相同时间的两条记录用来同时验证新旧游标。
+	tiedAt := base.Add(3 * time.Minute)
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE arbitration_task SET created_at=$1 WHERE tenant_id=$2 AND id=$3::uuid`, tiedAt, f.tenant, olderManaged); err != nil {
+		t.Fatal(err)
+	}
+	high, low := newerManaged, olderManaged
+	if high < low {
+		high, low = low, high
+	}
+	if result := read(manager, managerScope, url.Values{"cursor": {pagination.Encode(tiedAt, high)}}); len(result.Tasks) != 1 || result.Tasks[0].ID != low {
+		t.Fatalf("UUID cursor dropped or repeated an equal-time record: %#v", result)
+	}
+	if result := read(manager, managerScope, url.Values{"cursor": {pagination.Encode(tiedAt, "z-legacy-cursor")}}); len(result.Tasks) != 2 || result.Tasks[0].ID != high || result.Tasks[1].ID != low {
+		t.Fatalf("legacy text cursor lost equal-time records: %#v", result)
+	}
+	store := NewPostgresStore(f.db)
+	allowed, err := store.ListArbitrationTasks(t.Context(), f.tenant, ArbitrationFilter{
+		ScopeMode: "assigned", ScopeActorID: strings.ToUpper(workerID), ScopeTaskIDs: []string{foreignAssigned, "invalid"},
+	})
+	if err != nil || len(allowed) != 1 || allowed[0].ID != foreignAssigned {
+		t.Fatalf("invalid actor should preserve only explicit task assignments: %#v, %v", allowed, err)
+	}
+	allowed, err = store.ListArbitrationTasks(t.Context(), f.tenant, ArbitrationFilter{ScopeMode: "assigned"})
+	if err != nil || len(allowed) != 2 || allowed[0].ID != high || allowed[1].ID != low {
+		t.Fatalf("empty actor's legacy unassigned-task behavior changed: %#v, %v", allowed, err)
 	}
 }

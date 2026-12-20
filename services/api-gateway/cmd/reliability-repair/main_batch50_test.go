@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
@@ -134,13 +135,41 @@ func TestBatch50RepairActionPreservesPrecedence(t *testing.T) {
 	}
 }
 
+// 只给操作者一所学校。校级权限需从账户关系解析，不得被修复工具提升为全租户。
+func repairCommandActorSteps() []repairBatch50Step {
+	return []repairBatch50Step{
+		{kind: "query", fragment: "WITH candidates AS", args: []any{"tenant", "", "", "actor", "tenant"}, columns: 16, rows: [][]driver.Value{{
+			"actor", "tenant", "synthetic", "operator", "Operator", "active", "synthetic-private-hash", false, "", "", int64(1), nil, nil,
+			"{school_admin}", "{exam:manage}", []byte(`{"school_admin":{"scope":"school"}}`),
+		}}},
+		{kind: "query", fragment: "WITH scoped_school AS", args: []any{"tenant", "actor", ""}, columns: 4, rows: [][]driver.Value{{
+			"{school}", "{grade}", "{class}", "{exam}",
+		}}},
+	}
+}
+
 func TestBatch50RepairDryRunReadsBothScopesWithoutStartingTransaction(t *testing.T) {
+	request := []byte(`{"school_id":"school","grade_id":"grade","name":"Synthetic dry-run session","grading_mode":"ai_assisted","publish_policy":"manual_after_confirmation","class_ids":["class"],"subjects":[{"subject":"physics","total_score":10,"duration_minutes":30}]}`)
+	hash, err := exam.ExamSessionCommandRequestHash("processing-command", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := repairCommandActorSteps()[0]
+	actor.rows[0][14] = "{}"
 	db, script := repairBatch50DB(t, []repairBatch50Step{
 		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{"tenant", "", "exam"}, columns: 9, rows: [][]driver.Value{{"tenant", "import", int64(2), "processing", "missing", "missing", int64(0), int64(0), int64(0)}}},
-		{kind: "query", fragment: "AND $2=''", args: []any{"tenant", "", "exam"}, columns: 6, rows: [][]driver.Value{{"tenant", "actor", "missing-command", "business-hash", "session", "missing"}, {"tenant", "actor", "processing-command", "business-hash", "session", "processing"}}},
+		{kind: "query", fragment: "AND $2=''", args: []any{"tenant", "", "exam"}, columns: 10, rows: [][]driver.Value{
+			{"tenant", "actor", "missing-command", "business-hash", "session", "completed", "missing", "", "", nil},
+			{"tenant", "actor", "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request},
+			{"tenant", "actor", "review-command", hash, "session", "needs_review", "processing", "receipt", "transport-hash", request},
+		}},
+		actor,
 	})
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var output bytes.Buffer
-	if err := runRepair(t.Context(), db, "tenant", "", "exam", false, &output); err != nil {
+	if err := runRepair(ctx, db, "tenant", "", "exam", false, &output); err != nil {
 		t.Fatal(err)
 	}
 	var report struct {
@@ -151,8 +180,58 @@ func TestBatch50RepairDryRunReadsBothScopesWithoutStartingTransaction(t *testing
 	if err := json.Unmarshal(output.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Mode != "dry-run" || report.Count != 3 || report.Commands[0].Action != "use_business_command_recovery" || report.Commands[0].RecoveryPath != "/api/v1/exam-sessions/commands/missing-command" || report.Commands[1].Action != "complete_replay_from_business_fact" || script.end != "" {
+	if report.Mode != "dry-run" || report.Count != 4 || len(report.Commands) != 3 || script.end != "" ||
+		report.Commands[0].Action != "use_business_command_recovery" || report.Commands[0].RecoveryPath != "/api/v1/exam-sessions/commands/missing-command" ||
+		report.Commands[1].Action != "use_business_command_recovery" || report.Commands[1].Reason != "actor_permission_denied" ||
+		report.Commands[2].Action != "use_business_command_recovery" || report.Commands[2].Reason != "command_needs_review" ||
+		strings.Contains(output.String(), "synthetic-private-hash") {
 		t.Fatalf("dry-run report=%+v transaction=%s", report, script.end)
+	}
+}
+
+func TestExamCommandRepairRejectsUnavailableActorBeforeLoadingSession(t *testing.T) {
+	const secret = "synthetic-private-hash"
+	for _, tc := range []struct{ name, reason string }{
+		{"missing actor", "actor_unavailable"},
+		{"initial password", "actor_password_change_required"},
+		{"missing scope", "actor_scope_unavailable"},
+		{"invalid scope", "actor_scope_unavailable"},
+		{"empty scope", "actor_scope_unavailable"},
+		{"actor lookup error", ""},
+		{"scope lookup error", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := repairCommandActorSteps()
+			actor := &steps[0]
+			if tc.name != "scope lookup error" {
+				steps = steps[:1]
+			}
+			switch tc.name {
+			case "missing actor":
+				actor.rows = nil
+			case "initial password":
+				actor.rows[0][7] = true
+			case "missing scope":
+				actor.rows[0][15] = []byte(`{}`)
+			case "invalid scope":
+				actor.rows[0][15] = []byte(`{"school_admin":{"scope":"tenant"}}`)
+			case "empty scope":
+				actor.rows[0][15] = []byte(`{"school_admin":{"scope":"none"}}`)
+			case "actor lookup error":
+				actor.err = errors.New(secret)
+			case "scope lookup error":
+				steps[1].err = errors.New(secret)
+			}
+			db, script := repairBatch50DB(t, steps)
+			f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", CommandStatus: "completed"}
+			session, reason, err := newExamCommandRecovery(db).recover(t.Context(), f)
+			if session != nil || reason != tc.reason || (err != nil) != (tc.reason == "") || script.end != "" {
+				t.Fatalf("unexpected authorization result: reason=%s error=%t transaction=%s", reason, err != nil, script.end)
+			}
+			if err != nil && strings.Contains(err.Error(), secret) {
+				t.Fatal("repair exposed the underlying authorization query error")
+			}
+		})
 	}
 }
 
@@ -216,8 +295,8 @@ func (s *examBatch50Recovery) RecoverExamSessionCommand(_ context.Context, scope
 }
 
 func TestBatch50ExamReplayRequiresMatchingBusinessFactAndGuardedReceipt(t *testing.T) {
-	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command", SessionID: "session", RequestHash: "business-hash", Action: "complete_replay_from_business_fact"}
-	for _, state := range []string{"success", "wrong session", "processing", "concurrent receipt", "missing receipt"} {
+	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
+	for _, state := range []string{"success", "wrong session", "processing", "scope denied", "concurrent receipt", "missing receipt"} {
 		t.Run(state, func(t *testing.T) {
 			assertExamReplayBusinessFactAndReceipt(t, state, f)
 		})
@@ -270,14 +349,17 @@ func assertExamReplayBusinessFactAndReceipt(t *testing.T, state string, f comman
 	t.Helper()
 	recoverer := &examBatch50Recovery{result: exam.ExamSessionCommandResult{Status: "succeeded", Session: &exam.ExamSession{ID: "session"}}}
 	finding := f
-	var steps []repairBatch50Step
+	steps := repairCommandActorSteps()
 	switch state {
 	case "wrong session":
 		recoverer.result.Session.ID = "other"
 	case "processing":
 		recoverer.result.Status = "processing"
+	case "scope denied":
+		recoverer.err = exam.ErrScopeForbidden
 	case "missing receipt":
 		finding.Action = "use_business_command_recovery"
+		steps = nil
 	default:
 		body, err := json.Marshal(map[string]any{"exam_session": recoverer.result.Session})
 		if err != nil {
@@ -287,7 +369,7 @@ func assertExamReplayBusinessFactAndReceipt(t *testing.T, state string, f comman
 		if state == "concurrent receipt" {
 			changed = 0
 		}
-		steps = []repairBatch50Step{{kind: "exec", fragment: "session.command_request_hash=$5", args: []any{"tenant", "actor", "command", "session", "business-hash", body}, changed: changed}}
+		steps = append(steps, repairBatch50Step{kind: "exec", fragment: "session.command_request_hash=$5 AND session.command_status='completed'", args: []any{"tenant", "actor", "command", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, changed: changed})
 	}
 	db, _ := repairBatch50DB(t, steps)
 	tx, err := db.BeginTx(t.Context(), nil)
@@ -295,14 +377,17 @@ func assertExamReplayBusinessFactAndReceipt(t *testing.T, state string, f comman
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	count, err := applyExamCommandFindings(t.Context(), tx, recoverer, []commandFinding{finding})
+	recovery := newExamCommandRecovery(db)
+	recovery.sessions = recoverer
+	count, err := applyExamCommandFindings(t.Context(), tx, recovery, []commandFinding{finding})
 	if state == "missing receipt" {
 		if err != nil || count != 0 || recoverer.args != nil {
 			t.Fatalf("missing receipt was rebuilt: count=%d args=%v error=%v", count, recoverer.args, err)
 		}
 		return
 	}
-	if recoverer.scope.TenantID != "tenant" || !recoverer.scope.TenantWide || !reflect.DeepEqual(recoverer.args, []string{"actor", "command"}) {
+	if recoverer.scope.TenantID != "tenant" || recoverer.scope.TenantWide || !recoverer.scope.ManagesSchool("school") ||
+		!recoverer.scope.AllowsGrade("grade") || !recoverer.scope.AllowsClass("class") || !reflect.DeepEqual(recoverer.args, []string{"actor", "command"}) {
 		t.Fatalf("recovery scope=%+v args=%v", recoverer.scope, recoverer.args)
 	}
 	if (err == nil) != (state == "success") || (count == 1) != (state == "success") {

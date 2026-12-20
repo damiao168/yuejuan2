@@ -27,6 +27,20 @@ test("chinese short answer requires teacher review", () => {
   assert.equal(capabilityRequiresHumanReview(route), true);
 });
 
+test("a preceding wildcard cannot override a subject-specific route", () => {
+  const matrix = loadCapabilityMatrix();
+  matrix.capabilities.unshift({ ...matrix.default_route, subject: "*", question_type: "short_answer" });
+  const sample = { synthetic: true, question_type: "short_answer", grade_level: "junior_middle" };
+  const exact = resolveCapability({ ...sample, subject: "chinese" }, matrix);
+  const fallback = resolveCapability({ ...sample, subject: "history" }, matrix);
+  assert.equal(exact.subject, "chinese");
+  assert.equal(exact.mode, "llm_assisted");
+  assert.equal(fallback.subject, "*");
+  assert.equal(fallback.mode, "human_only");
+  assert.equal(capabilityRequiresHumanReview(exact), true);
+  assert.equal(capabilityRequiresHumanReview(fallback), true);
+});
+
 test("essay wildcard stays in shadow mode", () => {
   const route = resolveCapability({ subject: "english", question_type: "essay", grade_level: "junior_middle" });
   assert.equal(route.mode, "shadow");

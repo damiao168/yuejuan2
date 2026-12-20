@@ -78,8 +78,8 @@ vi.mock("antd", async () => {
     Pagination: ({ current, onChange }: Readonly<{ current: number; onChange: (page: number) => void }>) => <button type="button" onClick={() => onChange(current + 1)}>下一页版本</button>,
   };
 });
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <div data-markdown>{children}</div> }));
-vi.mock("../../components/PageState", () => ({ ErrorState: ({ message, onRetry }: Readonly<{ message: string; onRetry: () => void }>) => <div role="alert">{message}<button type="button" onClick={onRetry}>重试</button></div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <div data-markdown>{children}</div> }));
+vi.mock("../../components/common/PageState", () => ({ ErrorState: ({ message, onRetry }: Readonly<{ message: string; onRetry: () => void }>) => <div role="alert">{message}<button type="button" onClick={onRetry}>重试</button></div> }));
 vi.mock("./ContentFields", () => ({ ContentFields: () => <input aria-label="题干字段" />, gradeScopeLabel: (value: string) => value === "grade_8" ? "八年级" : value }));
 vi.mock("./ScoringEditor", async () => {
   const { useState } = await import("react");
@@ -88,7 +88,7 @@ vi.mock("./ScoringEditor", async () => {
     return <div data-scoring-instance={identity} data-version={version.id} data-actor={actorId} data-files={String(canManageFiles)}><button type="button" disabled={disabled}>编辑评分</button></div>;
   } };
 });
-vi.mock("../../components/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource, columns, pagination }: Readonly<{ dataSource: Record<string, unknown>[]; columns: { dataIndex?: string; render?: (value: unknown, row: Record<string, unknown>) => ReactNode }[]; pagination: { current: number; onChange: (page: number) => void } }>) => <div>{dataSource.map((row, rowIndex) => <div key={String(row.id ?? (row.item as { id?: string } | undefined)?.id ?? rowIndex)}>{columns.map((column, index) => <span key={index}>{column.render ? column.render(row[column.dataIndex ?? ""], row) : String(row[column.dataIndex ?? ""] ?? "")}</span>)}</div>)}<button type="button" onClick={() => pagination.onChange(pagination.current + 1)}>下一页题目</button></div> }));
+vi.mock("../../components/common/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource, columns, pagination }: Readonly<{ dataSource: Record<string, unknown>[]; columns: { dataIndex?: string; render?: (value: unknown, row: Record<string, unknown>) => ReactNode }[]; pagination?: false | { current: number; onChange: (page: number) => void } }>) => <div>{dataSource.map((row, rowIndex) => <div key={String(row.id ?? (row.item as { id?: string } | undefined)?.id ?? rowIndex)}>{columns.map((column, index) => <span key={index}>{column.render ? column.render(row[column.dataIndex ?? ""], row) : String(row[column.dataIndex ?? ""] ?? "")}</span>)}</div>)}{pagination ? <button type="button" onClick={() => pagination.onChange(pagination.current + 1)}>下一页题目</button> : null}</div> }));
 
 const bank: QuestionBank = { id: "bank", tenant_id: "tenant", school_id: "school", name: "授权题库", description: "", status: "active", revision: 7, created_by: "author", created_at: "2026-01-01", updated_at: "2026-01-01", metadata_schema_version: 3 };
 const item = { id: "item", tenant_id: "tenant", bank_id: bank.id, item_code: "Q-1", subject_code: "mathematics" as const, grade_scope: "grade_8", current_published_version_id: "published", status: "active" as const, created_by: "author", created_at: "2026-01-01", kind: "question" as const, revision: 11 };
@@ -101,7 +101,7 @@ function preview(id: string): QuestionBankImportPreview {
 function query<T>(data: T) { return { data, isError: false, isLoading: false, error: null, refetch: vi.fn() }; }
 type WorkspaceProps = ComponentProps<typeof QuestionBankWorkspace>;
 function workspaceProps(): WorkspaceProps {
-  return { bank, kind: "question", onKindChange: vi.fn(), canManage: true, openSchema: vi.fn(), openAcl: vi.fn(), items: query({ items: [item], total: 45, limit: 20, offset: 0 }), selectItem: vi.fn(), offset: 0, setOffset: vi.fn(), item, selected: version, versions: query({ versions: [version], total: 45, limit: 20, offset: 0 }), version: query({ version }), versionOffset: 0, setVersionId: vi.fn(), saving: false, loadLatest: vi.fn(), canEdit: true, derive: vi.fn(), canRetire: true, retireItem: vi.fn(), boundSchema: query({ schema: { bank_id: bank.id, version: 3, fields: [], taxonomies: [], created_by: "author", created_at: "2026-01-01" } }), editor: {} as WorkspaceProps["editor"], saveVersion: vi.fn(), contentDirty: false, setContentDirty: vi.fn(), scoringDirty: false, conflict: false, editorVersion: version, scoringSaved: vi.fn(), setScoringDirty: vi.fn(), user, comment: "", setComment: vi.fn(), transition: vi.fn(), reviews: query({ reviews: [] }) };
+  return { bank, kind: "question", onKindChange: vi.fn(), canManage: true, openSchema: vi.fn(), openAcl: vi.fn(), items: query({ items: [item], total: 45, limit: 20, offset: 0 }), selectItem: vi.fn(), itemPagination: { mode: "cursor", page: 1 }, item, selected: version, versions: query({ versions: [version], total: 45, limit: 20, offset: 0 }), version: query({ version }), versionOffset: 0, setVersionId: vi.fn(), saving: false, loadLatest: vi.fn(), canEdit: true, derive: vi.fn(), canRetire: true, retireItem: vi.fn(), boundSchema: query({ schema: { bank_id: bank.id, version: 3, fields: [], taxonomies: [], created_by: "author", created_at: "2026-01-01" } }), editor: {} as WorkspaceProps["editor"], saveVersion: vi.fn(), contentDirty: false, setContentDirty: vi.fn(), scoringDirty: false, conflict: false, editorVersion: version, scoringSaved: vi.fn(), setScoringDirty: vi.fn(), user, comment: "", setComment: vi.fn(), transition: vi.fn(), reviews: query({ reviews: [] }) };
 }
 
 describe("question bank batch7 preserved component boundaries", () => {
@@ -190,7 +190,8 @@ describe("question bank batch7 preserved component boundaries", () => {
   });
   it("keeps workspace paging, same-item mobile reopening, and option letters", async () => {
     const actions = { loadLatest: vi.fn(() => Promise.resolve()), derive: vi.fn(() => Promise.resolve()), retireItem: vi.fn(() => Promise.resolve()), transition: vi.fn((_decision: Parameters<WorkspaceProps["transition"]>[0]) => Promise.resolve()) };
-    const props = { ...workspaceProps(), ...actions }; await render(<QuestionBankWorkspace {...props} />); expect(host.textContent).toContain("A. 甲"); expect(host.textContent).toContain("B. 乙"); await click("返回题目列表"); expect(host.querySelector(".is-list")).not.toBeNull(); await click("Q-1"); expect(host.querySelector(".is-detail")).not.toBeNull(); expect(props.selectItem).toHaveBeenCalledWith(item); await click("下一页题目"); expect(props.setOffset).toHaveBeenCalledWith(20); await click("下一页版本"); expect(props.setVersionId).toHaveBeenCalledWith("", 20);
+    const nextPage = vi.fn();
+    const props = { ...workspaceProps(), ...actions, itemPagination: { mode: "cursor" as const, page: 1, nextPage } }; await render(<QuestionBankWorkspace {...props} />); expect(host.textContent).toContain("A. 甲"); expect(host.textContent).toContain("B. 乙"); await click("返回题目列表"); expect(host.querySelector(".is-list")).not.toBeNull(); await click("Q-1"); expect(host.querySelector(".is-detail")).not.toBeNull(); expect(props.selectItem).toHaveBeenCalledWith(item); await click("下一页题目"); expect(nextPage).toHaveBeenCalledOnce(); await click("下一页版本"); expect(props.setVersionId).toHaveBeenCalledWith("", 20);
     for (const label of ["查看最新版本", "创建新版本", "停止选用", "提交审核"]) {
       let returned: unknown;
       await act(async () => { returned = mocks.clickHandlers.get(label)!({ type: "synthetic-click" }); });
@@ -296,6 +297,26 @@ describe("question bank batch7 preserved component boundaries", () => {
   it("does not display a delayed old-bank response after selecting another bank", async () => {
     let resolveOld!: (value: unknown) => void; mocks.banks.mockResolvedValueOnce({ banks: [bank, { ...bank, id: "new", name: "新题库" }], total: 2 }); mocks.search.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; })).mockResolvedValueOnce({ items: [{ item: { ...item, id: "new-item", item_code: "NEW" }, version, statistics_available: false }], total: 1 });
     await render(<BankQuestionPicker examId="exam" scopeKey="tenant:actor" nextOrder={3} onCopied={vi.fn()} />); await click("从题库选题"); await change(host.querySelector('select[aria-label="选题题库"]')!, "bank"); const signal = mocks.search.mock.calls[0]![0].signal as AbortSignal; await change(host.querySelector('select[aria-label="选题题库"]')!, "new"); await act(async () => resolveOld({ items: [{ item: { ...item, item_code: "OLD-LATE" }, version, statistics_available: false }], total: 1 })); await flush(); expect(signal.aborted).toBe(true); expect(host.textContent).toContain("NEW"); expect(host.textContent).not.toContain("OLD-LATE");
+  });
+  it("使用发布题目游标前后翻页，并保留跨页选题", async () => {
+    const first = { item, version: { ...version, id: "published", workflow_status: "published" }, statistics_available: false };
+    const second = { ...first, item: { ...item, id: "second", item_code: "Q-2" }, version: { ...first.version, id: "second-published" } };
+    mocks.search.mockImplementation(async ({ query }) => query.cursor === "next+/"
+      ? { items: [second], total: 21 }
+      : { items: [first], total: 21, next_cursor: "next+/" });
+
+    await render(<BankQuestionPicker examId="exam" scopeKey="tenant:actor" nextOrder={3} onCopied={vi.fn()} />);
+    await click("从题库选题");
+    await change(host.querySelector('select[aria-label="选题题库"]')!, "bank");
+    expect(mocks.search.mock.lastCall?.[0].query).toMatchObject({ mode: "published", cursor: "start" });
+    await click("加入选题");
+    await click("下一页题目");
+    expect(mocks.search.mock.lastCall?.[0].query).toMatchObject({ mode: "published", cursor: "next+/" });
+    await click("加入选题");
+    await click("上一页题目");
+    expect(host.querySelector('[aria-label="选题清单"]')?.textContent).toContain("2 道题");
+    expect(host.querySelector('input[aria-label="Q-2考试题号"]')).not.toBeNull();
+    expect(mocks.search.mock.calls.every(([args]) => !("offset" in args.query))).toBe(true);
   });
   it("copies a multi-question checklist once and validates exam numbering before writing", async () => {
     mocks.search.mockResolvedValue({ items: [

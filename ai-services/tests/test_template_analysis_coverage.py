@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from grading_agent.config import Settings
 from grading_agent.errors import AgentError
-from grading_agent.model import LocalLlamaCppAdapter
+from grading_agent.model import OpenAICompatibleAdapter
 from grading_agent.template_analysis_coverage import (
     COVERAGE_VERSION,
     coverage_model_output_schema,
@@ -168,8 +168,9 @@ def test_supplier_missing_required_bbox_preserves_original_results_and_rejects_w
             "role": "assistant", "content": json.dumps(output)}}],
             "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}}
 
-    settings = Settings(prompt_root=str(Path(__file__).resolve().parents[1] / "prompts"))
-    result = run(LocalLlamaCppAdapter(settings, transport=transport), rows)
+    settings = Settings(model_base_url="https://fixture.example/v1",
+                        prompt_root=str(Path(__file__).resolve().parents[1] / "prompts"))
+    result = run(OpenAICompatibleAdapter(settings, transport=transport), rows)
     sent_schema = calls[0]["response_format"]["json_schema"]["schema"]
     observation_schema = sent_schema["properties"]["observations"]["items"]
     assert {"index", "bbox"} <= set(observation_schema["required"])

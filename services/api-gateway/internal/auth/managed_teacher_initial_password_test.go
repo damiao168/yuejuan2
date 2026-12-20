@@ -20,6 +20,7 @@ func TestManagedTeacherRequiresConfirmedInitialPassword(t *testing.T) {
 		{"confirmation missing", "InitialPass123!", "", http.StatusBadRequest, nil},
 		{"mismatch", "InitialPass123!", "OtherInitial123!", http.StatusBadRequest, nil},
 		{"too short", "1234567", "1234567", http.StatusBadRequest, nil},
+		{"eight-character teacher password", "12345678", "12345678", http.StatusCreated, nil},
 		{"valid passphrase", " 初始密码保留空格和中文123 ", " 初始密码保留空格和中文123 ", http.StatusCreated, nil},
 		{"arbitrator missing", "", "", http.StatusBadRequest, []string{"arbitrator"}},
 		{"arbitrator valid", "InitialPass123!", "InitialPass123!", http.StatusCreated, []string{"arbitrator"}},
@@ -66,6 +67,35 @@ func TestManagedTeacherRequiresConfirmedInitialPassword(t *testing.T) {
 				t.Fatal("creation must return the first-change marker without a password or invitation")
 			}
 		})
+	}
+}
+
+func TestDirectlyCreatedSchoolAdministratorRequiresTwelveCharacterPassword(t *testing.T) {
+	store, actor, scope := managedAccessFixture(t)
+	handler := NewHandler(store, time.Hour)
+	for _, test := range []struct {
+		password string
+		status   int
+	}{
+		{"12345678901", http.StatusBadRequest},
+		{"123456789012", http.StatusCreated},
+	} {
+		body, err := json.Marshal(map[string]string{
+			"username": "school-owner", "display_name": "学校管理员", "role_code": "school_admin", "school_id": "school-1", "password": test.password,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(string(body)))
+		req = req.WithContext(WithAccessScope(WithUser(req.Context(), actor), scope))
+		rec := httptest.NewRecorder()
+		handler.CreateManagedUser(rec, req)
+		if rec.Code != test.status {
+			t.Fatalf("password length=%d status=%d want=%d body=%s", len(test.password), rec.Code, test.status, rec.Body.String())
+		}
+		if test.status == http.StatusBadRequest && !strings.Contains(rec.Body.String(), `"code":"weak_password"`) {
+			t.Fatalf("expected a password policy error, got %s", rec.Body.String())
+		}
 	}
 }
 

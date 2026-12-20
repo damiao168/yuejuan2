@@ -49,7 +49,7 @@ func TestGatewaySchemaVersionPostgres(t *testing.T) {
 	if _, err = database.ExecContext(ctx, `CREATE TABLE schema_migration(filename text)`); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"", "000001", RequiredSchemaVersion, "999999"} {
+	for _, version := range []string{"", "000001", MinCompatibleSchemaVersion, MaxSupportedSchemaVersion, "999999"} {
 		if _, err = database.ExecContext(ctx, `TRUNCATE schema_migration`); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestGatewaySchemaVersionPostgres(t *testing.T) {
 			}
 		}
 		err = VerifySchemaVersion(ctx, database)
-		if (err == nil) != (version == RequiredSchemaVersion) {
+		if (err == nil) != (version == MinCompatibleSchemaVersion || version == MaxSupportedSchemaVersion) {
 			t.Fatalf("version %q: %v", version, err)
 		}
 	}

@@ -73,7 +73,7 @@ func TestManagedModelDiscoveryReusesSavedKeyForSameOriginPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	prober := &originManagedProber{}
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(prober)
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(prober)
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	for _, test := range []struct {
 		target string
@@ -139,7 +139,7 @@ func TestManagedUpdateKeepsKeyForPathChangeAndRequiresInputForNewOrigin(t *testi
 				result.OK, result.ErrorCode = false, "model_not_found"
 			}
 			prober := &originManagedProber{result: &result}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(prober)
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(prober)
 			input := ManagedAPIConfigUpdateInput{ClientExpectedUpdatedAt: source.UpdatedAt.Format(time.RFC3339Nano), DisplayName: source.DisplayName, AdapterType: source.AdapterType,
 				BaseURL: test.target, APIKey: test.explicitKey, ModelName: source.ModelName, ModelVersion: source.ModelVersion,
 				Region: source.Region, Status: source.Status}

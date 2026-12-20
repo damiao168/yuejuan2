@@ -23,18 +23,22 @@ func streamConversationModel(ctx context.Context, model modelgovernance.AgentStr
 	callCtx, cancel := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(limit, func() { cancel(errConversationModelIdle) })
 	defer func() { timer.Stop(); cancel(nil) }()
-	response, err := model.Stream(callCtx, connection, request, func(event modelgovernance.AgentEvent) error {
-		if event.Delta != "" && (event.Type == "content" || event.Type == "reasoning") {
-			timer.Reset(limit)
-		}
-		return emit(event)
-	})
+	var response modelgovernance.AgentResponse
+	dispatchCtx, err := conversationModelDispatchContext(callCtx, model)
+	if err == nil {
+		response, err = model.Stream(dispatchCtx, connection, request, func(event modelgovernance.AgentEvent) error {
+			if event.Delta != "" && (event.Type == "content" || event.Type == "reasoning") {
+				timer.Reset(limit)
+			}
+			return emit(event)
+		})
+	}
 	logConversationContextAccuracy(ctx, connection.Config, estimate, response.Usage)
 	if ctx.Err() != nil {
-		return response, ctx.Err()
+		return response, conversationDispatchError(err, ctx.Err())
 	}
 	if errors.Is(context.Cause(callCtx), errConversationModelIdle) {
-		return response, reject(504, "ai_chat_model_timeout", "模型响应超时，请重试或切换模型。")
+		return response, conversationDispatchError(err, reject(504, "ai_chat_model_timeout", "模型响应超时，请重试或切换模型。"))
 	}
 	err = reportConversationActualInput(ctx, request, estimate, response.Usage.InputTokens, err)
 	return response, err
@@ -54,12 +58,16 @@ func (s *ConversationService) completeConversationModel(ctx context.Context, p p
 	callCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	started := time.Now()
-	response, err := s.deps.Model.Complete(callCtx, p.connection, request)
+	var response modelgovernance.AgentResponse
+	dispatchCtx, err := conversationModelDispatchContext(callCtx, s.deps.Model)
+	if err == nil {
+		response, err = s.deps.Model.Complete(dispatchCtx, p.connection, request)
+	}
 	logConversationContextAccuracy(ctx, p.connection.Config, estimate, response.Usage)
 	if ctx.Err() != nil {
-		err = ctx.Err()
+		err = conversationDispatchError(err, ctx.Err())
 	} else if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-		err = reject(504, "ai_chat_model_timeout", "模型响应超时，请重试或切换模型。")
+		err = conversationDispatchError(err, reject(504, "ai_chat_model_timeout", "模型响应超时，请重试或切换模型。"))
 	}
 	if callCtx.Err() == nil {
 		err = reportConversationActualInput(ctx, request, estimate, response.Usage.InputTokens, err)

@@ -101,6 +101,32 @@ func TestCompletionRetriesFailedObjectWithoutDuplicateAsset(t *testing.T) {
 	}
 }
 
+func TestCompletionRequestHashMismatchPreservesConfirmedChunks(t *testing.T) {
+	ctx, service, captures, _, _, batch := newTestService(t)
+	id, input := readyCompletion(t, service, batch)
+	wrongHash := sha256Hex([]byte("older local scan"))
+	for _, requestHash := range []string{wrongHash, "malformed digest"} {
+		if _, err := service.Complete(ctx, testTenant, testActor, id, CompleteInput{SHA256: requestHash}); !errors.Is(err, ErrHashMismatch) {
+			t.Fatalf("complete with invalid request hash: %v", err)
+		}
+	}
+	if _, err := service.Complete(ctx, "other-tenant", testActor, id, CompleteInput{SHA256: wrongHash}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant completion exposed upload state: %v", err)
+	}
+	session, err := service.Get(ctx, testTenant, id)
+	if err != nil || session.Status != "uploading" || session.ConfirmedOffset != input.Size || session.CompletionToken != "" {
+		t.Fatalf("stale request changed confirmed state: %+v %v", session, err)
+	}
+	result, err := service.Complete(ctx, testTenant, testActor, id, CompleteInput{SHA256: input.SHA256})
+	if err != nil || result.Status != "completed" {
+		t.Fatalf("complete without reupload: %+v %v", result, err)
+	}
+	registered, err := captures.ListFiles(ctx, testTenant, batch)
+	if err != nil || len(registered) != 1 || registered[0].ID != result.CaptureFileID {
+		t.Fatalf("registrations: %+v %v", registered, err)
+	}
+}
+
 func TestCompletionLeaseRecoveryFencesOldFinalizer(t *testing.T) {
 	ctx, service, _, _, _, batch := newTestService(t)
 	id, input := readyCompletion(t, service, batch)

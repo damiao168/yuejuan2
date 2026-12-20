@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+func testRubricDraftModel(_ context.Context, _ string) (*DocumentModelConfig, error) {
+	return &DocumentModelConfig{ModelName: "school-document-model", APIKey: "test-model-credential"}, nil
+}
+
 func TestSuggestMathRubricDraftUsesCurrentCandidateWithoutPersistingSuggestion(t *testing.T) {
 	const token = "test-service-token-with-at-least-32-characters"
 	store, job := candidateImport(t)
@@ -27,6 +31,7 @@ func TestSuggestMathRubricDraftUsesCurrentCandidateWithoutPersistingSuggestion(t
 	}))
 	defer server.Close()
 	service := &DocumentImportService{store: store, parser: NewHTTPDocumentParser(server.URL, token, time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	result, err := service.SuggestMathRubricDraft(context.Background(), "tenant", job.ID, MathRubricDraftInput{CandidateID: "q15", ExpectedGeneration: 2, ExpectedUpdatedAt: job.UpdatedAt.Format(time.RFC3339Nano)})
 	if err != nil || len(result.SuggestedRubricCandidates) != 1 {
 		t.Fatalf("draft failed: %#v, %v", result, err)
@@ -76,6 +81,7 @@ func TestSuggestMathRubricDraftRejectsReviewSavedDuringInference(t *testing.T) {
 	}))
 	defer server.Close()
 	service := &DocumentImportService{store: store, parser: NewHTTPDocumentParser(server.URL, token, time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	_, err := service.SuggestMathRubricDraft(context.Background(), "tenant", job.ID, MathRubricDraftInput{CandidateID: "q1", ExpectedGeneration: job.Generation, ExpectedUpdatedAt: job.UpdatedAt.Format(time.RFC3339Nano)})
 	if err != ErrConflict {
 		t.Fatalf("save during inference must invalidate result, got %v", err)
@@ -110,7 +116,8 @@ func TestMathRubricDraftRejectsUnboundModelResponse(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(result) }))
 			defer server.Close()
 			client := NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), time.Second)
-			if _, err := client.SuggestMathRubricDraft(context.Background(), question, nil, solution, nil); err == nil {
+			model, _ := testRubricDraftModel(t.Context(), "tenant")
+			if _, err := client.SuggestMathRubricDraft(context.Background(), question, nil, solution, model); err == nil {
 				t.Fatal("unbound suggestion must not reach teacher review")
 			}
 		})

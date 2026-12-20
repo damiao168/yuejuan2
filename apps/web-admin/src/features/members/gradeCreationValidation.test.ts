@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { AcademicYear, Grade } from "../../api/org";
+import type { Grade, School } from "../../api/org";
 import { currentGradeSchoolYear, expectedGradeLevel, gradeCreationIssue, gradeEditIssue, gradeSchoolYearHint } from "./gradeCreationValidation";
 
 const grade = (entry: number, level: number, overrides: Partial<Grade> = {}): Grade => ({ id: `grade-${entry}`, tenant_id: "tenant", school_id: "school", education_stage: "senior", entry_year: entry, grade_cohort_id: `cohort-${entry}`, name: "旧名称", level_no: level, academic_year: "2026-2027", status: "active", ...overrides });
 const input = { schoolId: "school", stage: "senior" as const, entryYear: 2026, schoolYear: 2026, grades: [] as Grade[], ready: true };
 
 describe("届别创建和当前年级约束", () => {
-  it("按上海九月学年兜底，配置的本校当前学年优先且不受其他学校影响", () => {
-    expect(currentGradeSchoolYear([], "school", new Date("2026-08-31T15:59:59Z"))).toBe(2025);
-    expect(currentGradeSchoolYear([], "school", new Date("2026-08-31T16:00:00Z"))).toBe(2026);
-    const years = [{ school_id: "school", is_current: true, start_year: 2027 }, { school_id: "school", is_current: false, start_year: 2028 }, { school_id: "other", is_current: true, start_year: 2030 }] as AcademicYear[];
-    expect(currentGradeSchoolYear(years, "school", new Date("2026-01-01"))).toBe(2027);
+  it("只使用学校接口返回的本校学年", () => {
+    const schools = [{ id: "other", current_academic_year_start: 2030 }, { id: "school", current_academic_year_start: 2027 }] as School[];
+    expect(currentGradeSchoolYear(schools, "school")).toBe(2027);
+    expect(currentGradeSchoolYear(schools, "missing")).toBeUndefined();
+    expect(gradeCreationIssue({ ...input, schoolYear: undefined })?.code).toBe("grade_context_unavailable");
+    expect(gradeEditIssue({ ...input, schoolYear: undefined, grade: grade(2026, 10), level: 10 })?.code).toBe("grade_context_unavailable");
   });
   it("固定入学年份对应当前年级，初高中分开", () => {
     expect([2026, 2025, 2024].map(year => expectedGradeLevel("senior", year, 2026))).toEqual([10, 11, 12]);

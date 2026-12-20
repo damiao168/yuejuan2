@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/grading"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 // ImageModelConfig 只在内部认证请求中传递；凭据不得写入运行、日志或浏览器响应。
@@ -192,7 +193,7 @@ func (h *Handler) probeImageModelRequest(ctx context.Context, adapter *HTTPAdapt
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, adapter.baseURL+"/grading/probe-image-v3", bytes.NewReader(raw))
+	req, err := httpx.NewInternalRequest(ctx, http.MethodPost, adapter.baseURL+"/grading/probe-image-v3", bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}

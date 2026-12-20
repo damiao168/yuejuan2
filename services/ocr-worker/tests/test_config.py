@@ -1,15 +1,10 @@
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from ocr_worker.config import load_settings, resolve_formula_plan
-from ocr_worker.deployment_profile import (
-    FORMULA_PROFILE_SCHEMA,
-    descriptor_fingerprint,
-    formula_hardware_descriptor,
-    formula_software_descriptor,
-    resolve_formula_runtime_plan,
-)
+from ocr_worker.config import load_settings
 
 BASE_ENV = {
     "EDUGRADE_API_BASE_URL": "http://api-gateway:8080",
@@ -20,12 +15,58 @@ BASE_ENV = {
 
 
 class ConfigTests(unittest.TestCase):
+    @patch.dict(os.environ, {**BASE_ENV, "EDUGRADE_OCR_WORKER_PASSWORD": ""}, clear=True)
+    def test_password_and_math_token_load_from_files(self):
+        with TemporaryDirectory() as temporary:
+            password_file = Path(temporary) / "ocr-password"
+            password_file.write_bytes(b"ocr-file-password\r\n")
+            token_file = Path(temporary) / "math-token"
+            token = "verifier-file-token" * 2
+            token_file.write_text(token, encoding="utf-8")
+            with patch.dict(os.environ, {
+                "EDUGRADE_OCR_WORKER_PASSWORD_FILE": str(password_file),
+                "EDUGRADE_MATH_VERIFY_TOKEN_FILE": str(token_file),
+            }):
+                settings = load_settings()
+
+        self.assertEqual(settings.password, "ocr-file-password")
+        self.assertEqual(settings.math_verify_token, token)
+
+    @patch.dict(os.environ, BASE_ENV, clear=True)
+    def test_ambiguous_password_sources_are_rejected_before_reading(self):
+        with (
+            patch.dict(os.environ, {"EDUGRADE_OCR_WORKER_PASSWORD_FILE": "unused-private-path"}),
+            self.assertRaisesRegex(ValueError, "^set only one of EDUGRADE_OCR_WORKER_PASSWORD"),
+        ):
+            load_settings()
+
+    @patch.dict(os.environ, {**BASE_ENV, "EDUGRADE_OCR_WORKER_PASSWORD": ""}, clear=True)
+    def test_invalid_password_files_do_not_fall_back_or_disclose_the_path(self):
+        with TemporaryDirectory() as temporary:
+            password_file = Path(temporary) / "private-path"
+            with patch.dict(os.environ, {"EDUGRADE_OCR_WORKER_PASSWORD_FILE": str(password_file)}):
+                cases = (
+                    (None, "could not read a UTF-8 secret"),
+                    (b"\xff", "could not read a UTF-8 secret"),
+                    (b"\r\n", "must contain one non-empty credential"),
+                    (b"first\nsecond", "must contain one non-empty credential"),
+                    (b"a" * 8193, "must contain one non-empty credential"),
+                )
+                for content, expected in cases:
+                    with self.subTest(expected=expected):
+                        if content is not None:
+                            password_file.write_bytes(content)
+                        with self.assertRaisesRegex(ValueError, expected) as failure:
+                            load_settings()
+                        self.assertNotIn(str(password_file), str(failure.exception))
+
     @patch.dict(os.environ, BASE_ENV, clear=True)
     def test_reliable_lease_defaults_are_valid(self):
         settings = load_settings()
 
         self.assertEqual(settings.batch_size, 1)
         self.assertEqual(settings.lease_seconds, 300)
+        self.assertEqual(settings.worker_id, "ocr-worker")
         self.assertEqual(settings.heartbeat_interval, 10)
         self.assertEqual(settings.heartbeat_timeout, 3)
         self.assertTrue(settings.ocr_runtime_enabled)
@@ -40,9 +81,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.formula_model_lifecycle, "auto")
         self.assertFalse(settings.formula_prewarm_fallback)
         self.assertEqual(settings.math_verify_base_url, "https://math-verification-worker:8092")
-        plan = resolve_formula_plan(settings)
-        self.assertEqual((plan.lifecycle, plan.batch_size), ("per_job", 1))
-        self.assertEqual(plan.source, "compatibility_default")
+
+    @patch.dict(os.environ, {**BASE_ENV, "EDUGRADE_OCR_WORKER_ID": "scan", "EDUGRADE_WORKER_REPLICA_IDENTITY": "true"}, clear=True)
+    @patch("edugrade_worker_runtime.identity.os.getpid", return_value=1)
+    def test_compose_replicas_use_different_lease_owners(self, _getpid):
+        with patch("edugrade_worker_runtime.identity.socket.gethostname", return_value="replica-a"):
+            first = load_settings().worker_id
+            self.assertEqual(load_settings().worker_id, first)
+        with patch("edugrade_worker_runtime.identity.socket.gethostname", return_value="replica-b"):
+            self.assertEqual(load_settings().worker_id, "scan-replica-b-1")
+        self.assertEqual(first, "scan-replica-a-1")
 
     @patch.dict(
         os.environ,
@@ -109,27 +157,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.formula_model_lifecycle, "resident")
         self.assertEqual(settings.formula_recognition_batch_size, 8)
         self.assertTrue(settings.formula_prewarm_fallback)
-        plan = resolve_formula_plan(settings)
-        self.assertEqual((plan.lifecycle, plan.batch_size, plan.source), ("resident", 8, "explicit"))
-
-    @patch.dict(os.environ, BASE_ENV, clear=True)
-    def test_formula_lifecycle_auto_uses_only_compatible_measured_profile(self):
-        settings = load_settings()
-        hardware = formula_hardware_descriptor(settings.device)
-        profile = {
-            "schema_version": FORMULA_PROFILE_SCHEMA,
-            "hardware_fingerprint": descriptor_fingerprint(hardware),
-            "software": formula_software_descriptor(settings),
-            "evidence": {"output_consistency_passed": True},
-            "recommendation": {"lifecycle": "resident", "batch_size": 4},
-        }
-
-        plan = resolve_formula_runtime_plan(settings, profile)
-        self.assertEqual((plan.lifecycle, plan.batch_size, plan.source), ("resident", 4, "measured_profile"))
-        profile["hardware_fingerprint"] = "different-machine"
-        rejected = resolve_formula_runtime_plan(settings, profile)
-        self.assertEqual((rejected.lifecycle, rejected.batch_size), ("per_job", 1))
-        self.assertEqual(rejected.reason, "profile_hardware_mismatch")
 
     @patch.dict(os.environ, {**BASE_ENV, "EDUGRADE_FORMULA_MODEL_LIFECYCLE": "sometimes"}, clear=True)
     def test_formula_lifecycle_must_be_supported(self):

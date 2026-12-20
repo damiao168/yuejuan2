@@ -327,6 +327,7 @@ FOR UPDATE OF cp
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	pages := []sheetCapturePageState{}
 	for rows.Next() {
 		var page sheetCapturePageState
@@ -334,13 +335,11 @@ FOR UPDATE OF cp
 			&page.PageID, &page.SubmissionID, &page.BatchID, &page.PageNo,
 			&page.Status, &page.QualityStatus, &page.ConflictCode, &page.ConflictPageID,
 		); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		pages = append(pages, page)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
 	if err = rows.Close(); err != nil {

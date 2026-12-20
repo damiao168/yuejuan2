@@ -14,6 +14,7 @@ export type RemotePageAnalyzer = (input: {
   registrationMarks?: LayoutRegion[];
   fillGradingGroups?: TemplateFillGradingGroup[];
   unassignedCandidates?: TemplateEditorCandidate[];
+  objectiveNumberHints?: Array<{ box: AnalysisBox; questionNo: string }>;
   objectiveGroups?: LayoutRegion[]; notice?: string; modelName?: string; processingSucceeded?: boolean; retainLocalFallback?: boolean;
   retainLocalFillCandidates?: boolean }>;
 
@@ -132,6 +133,14 @@ export function createTemplatePageAnalyzer({ templateId, revision, sourceHash, q
     };
     const detectedObjectiveGroups = response.analysis.semantic_status === "completed" ? candidates
       .filter(candidate => candidate.role === "objective_group" && candidate.semantic_check === "supported") : [];
+    // 只显示在本场正式选择题中有唯一对应的模型题号；此处不需要完整选项框，供人工核对。
+    const objectiveNumberHints = detectedObjectiveGroups.filter(candidate => candidate.origin !== "local_detector")
+      .flatMap(candidate => (candidate.objective_items ?? []).flatMap(item => {
+        if (!validBox(item.bbox) || !containsObjectiveBox(candidate.proposed_bbox!, item.bbox)) return [];
+        const questionNo = normalize(item.printed_question_label);
+        const matching = questions.filter(question => isObjectiveQuestion(question) && normalize(question.question_no) === questionNo);
+        return matching.length === 1 ? [{ box: item.bbox, questionNo: matching[0].question_no }] : [];
+      }));
     const objectiveGroups: LayoutRegion[] = [];
     const allObjectiveBoxes: LayoutRegion[] = detectedObjectiveGroups
       .map(candidate => ({ id: crypto.randomUUID(), ...candidate.proposed_bbox!, ...metadata(candidate), label: "选择题区域", suggestion_source: "multimodal_layout" }));
@@ -201,7 +210,7 @@ export function createTemplatePageAnalyzer({ templateId, revision, sourceHash, q
     const modelName = response.analysis.semantic_status === "completed" ? response.analysis.model_identity?.model_name : undefined;
     const fillGradingGroups = response.analysis.semantic_status === "completed" ? response.analysis.fill_grading_groups ?? [] : [];
     const groupedRegions = applyAutomaticFillGradingGroups(fillGradingGroups, regions, identityRegions, questions);
-    return { regions: groupedRegions, unassigned, unassignedCandidates, identityRegions, registrationMarks, fillGradingGroups, objectiveGroups, notice, modelName,
+    return { regions: groupedRegions, unassigned, unassignedCandidates, identityRegions, registrationMarks, fillGradingGroups, objectiveGroups, objectiveNumberHints, notice, modelName,
       processingSucceeded: response.analysis.semantic_status === "completed" && !rejectedPartitionBatch, retainLocalFallback: false,
       retainLocalFillCandidates: Boolean(localFillFailure) };
   };

@@ -14,8 +14,8 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/idempotency"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 	"edugrade-enterprise/services/api-gateway/internal/server"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
@@ -24,26 +24,35 @@ import (
 const tenantID = "00000000-0000-0000-0000-000000000002"
 const userID = "00000000-0000-0000-0000-000000000501"
 
-func TestGenerateSegmentsIdempotentAndManualUpdate(t *testing.T) {
+func TestSegmentStoreIdempotentAndManualUpdate(t *testing.T) {
 	authStore := authStoreWithPermissions(t, []string{"segment:manage"})
 	submissionStore := submission.NewMemoryStore()
 	item := readySubmission(t, submissionStore)
-	paperStore := paper.NewMemoryStore()
-	createQuestion(t, paperStore, item.ExamID, "Q1", 1, map[string]any{"page": 1.0, "x": 10.0, "y": 20.0, "w": 100.0, "h": 40.0})
+	pages, err := submissionStore.ListPages(context.Background(), tenantID, item.ID)
+	if err != nil || len(pages) != 1 {
+		t.Fatalf("submission pages = %#v, %v", pages, err)
+	}
 	segmentStore := segment.NewMemoryStore()
-	router := testRouter(authStore, paperStore, submissionStore, segmentStore)
+	router := testRouter(authStore, submissionStore, segmentStore, nil)
 	token := login(t, router)
 
-	result := generateSegments(t, router, token, item.ID)
-	if !result.Valid || len(result.Segments) != 1 {
-		t.Fatalf("expected one valid segment, got %#v", result)
+	// 直接写入测试题块，覆盖存储的重复保护和现行人工更正接口。
+	input := segment.CreateSegmentInput{
+		TenantID: tenantID, SubmissionID: item.ID, SubmissionPageID: pages[0].ID,
+		QuestionID: "question-1", QuestionNo: "Q1", BBox: []float64{10, 20, 100, 40},
+		Source: "configured_answer_area", Status: "generated",
 	}
-	result = generateSegments(t, router, token, item.ID)
-	if len(result.Segments) != 1 {
-		t.Fatalf("repeat generate must stay idempotent, got %#v", result)
+	segments, err := segmentStore.CreateSegments(t.Context(), []segment.CreateSegmentInput{input})
+	if err != nil || len(segments) != 1 {
+		t.Fatalf("create segment = %#v, %v", segments, err)
+	}
+	segmentID := segments[0].ID
+	replayed, err := segmentStore.CreateSegments(t.Context(), []segment.CreateSegmentInput{input})
+	if err != nil || len(replayed) != 1 || replayed[0].ID != segmentID {
+		t.Fatalf("repeat create must return original segment %s, got %#v, %v", segmentID, replayed, err)
 	}
 
-	req := authedRequest(http.MethodPatch, "/api/v1/answer-segments/"+result.Segments[0].ID, bytes.NewBufferString(`{"bbox":[11,21,101,41],"status":"accepted","review_notes":"aligned manually"}`), token)
+	req := authedRequest(http.MethodPatch, "/api/v1/answer-segments/"+segmentID, bytes.NewBufferString(`{"bbox":[11,21,101,41],"status":"accepted","review_notes":"aligned manually"}`), token)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"accepted"`) || !strings.Contains(rec.Body.String(), `"source":"manual"`) {
@@ -56,82 +65,119 @@ func TestGenerateSegmentsIdempotentAndManualUpdate(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"question_no"`) != 1 {
 		t.Fatalf("list expected one segment, got %d %s", rec.Code, rec.Body.String())
 	}
-
-	assertAuditAction(t, authStore, "segment.generated")
 	assertAuditAction(t, authStore, "segment.updated")
 }
 
-func TestGenerateSegmentsReportsMissingPageAndAnswerArea(t *testing.T) {
+func TestLegacySegmentGenerationGoneWithoutWriteOrReplay(t *testing.T) {
 	authStore := authStoreWithPermissions(t, []string{"segment:manage"})
 	submissionStore := submission.NewMemoryStore()
-	item := readySubmission(t, submissionStore)
-	paperStore := paper.NewMemoryStore()
-	createQuestion(t, paperStore, item.ExamID, "Q1", 1, map[string]any{"page": 2.0, "x": 10.0, "y": 20.0, "w": 100.0, "h": 40.0})
-	createQuestion(t, paperStore, item.ExamID, "Q2", 2, nil)
-	router := testRouter(authStore, paperStore, submissionStore, segment.NewMemoryStore())
-	token := login(t, router)
-
-	result := generateSegments(t, router, token, item.ID)
-	if result.Valid || len(result.Issues) != 2 {
-		t.Fatalf("expected two generation issues, got %#v", result)
-	}
-	codes := marshal(t, result.Issues)
-	if !strings.Contains(codes, "submission_page_missing") || !strings.Contains(codes, "answer_area_missing") {
-		t.Fatalf("unexpected issues: %s", codes)
-	}
-}
-
-func TestLegacySegmentGenerationIsExplicitlyDeprecated(t *testing.T) {
-	authStore := authStoreWithPermissions(t, []string{"segment:manage"})
-	submissionStore := submission.NewMemoryStore()
-	item := readySubmission(t, submissionStore)
-	paperStore := paper.NewMemoryStore()
-	createQuestion(t, paperStore, item.ExamID, "Q1", 1, map[string]any{"page": 1.0, "x": 10.0, "y": 20.0, "w": 100.0, "h": 40.0})
-	router := testRouter(authStore, paperStore, submissionStore, segment.NewMemoryStore())
-	token := login(t, router)
-
-	req := authedRequest(http.MethodPost, "/api/v1/submissions/"+item.ID+"/segment-answers", nil, token)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("legacy compatibility route expected 200, got %d %s", rec.Code, rec.Body.String())
-	}
-	if rec.Header().Get("Deprecation") != "true" || rec.Header().Get("Sunset") == "" ||
-		!strings.Contains(rec.Header().Get("Warning"), "deprecated") ||
-		!strings.Contains(rec.Header().Get("Link"), "successor-version") {
-		t.Fatalf("legacy route must advertise its replacement and sunset: %#v", rec.Header())
-	}
-}
-
-func TestSegmentationRequiresReadySubmission(t *testing.T) {
-	authStore := authStoreWithPermissions(t, []string{"segment:manage"})
-	submissionStore := submission.NewMemoryStore()
-	item, err := submissionStore.Create(context.Background(), tenantID, "exam-1", userID, submission.CreateSubmissionInput{SourceType: "scanner_upload", ExpectedPageCount: 1})
+	ready := readySubmission(t, submissionStore)
+	pending, err := submissionStore.Create(t.Context(), tenantID, "exam-pending", userID, submission.CreateSubmissionInput{
+		SourceType: "scanner_upload", ExpectedPageCount: 1,
+	})
 	if err != nil {
-		t.Fatalf("create submission: %v", err)
+		t.Fatalf("create pending submission: %v", err)
 	}
-	router := testRouter(authStore, paper.NewMemoryStore(), submissionStore, segment.NewMemoryStore())
+	segmentStore := segment.NewMemoryStore()
+	receipts := &legacyGenerateReceiptProbe{Store: idempotency.NewMemoryStore()}
+	// 模拟归档考试，再经真实路由组合验证兼容响应，防止恢复归档写入或者吞掉 410。
+	for _, item := range []submission.Submission{ready, pending} {
+		authStore.AddResourceBoundary("submission", item.ID, auth.ResourceBoundary{TenantID: tenantID, ExamID: item.ExamID, SchoolID: "school-1"})
+	}
+	archived := &legacyGenerateArchiveProbe{MemoryStore: authStore}
+	router := testRouter(archived, submissionStore, segmentStore, receipts)
 	token := login(t, router)
-	req := authedRequest(http.MethodPost, "/api/v1/submissions/"+item.ID+"/segment-answers", nil, token)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "submission_not_ready_for_segmentation") {
-		t.Fatalf("expected not ready conflict, got %d %s", rec.Code, rec.Body.String())
+
+	for _, item := range []submission.Submission{ready, pending} {
+		for _, key := range []string{"", "legacy-segment-command"} {
+			req := authedRequest(http.MethodPost, "/api/v1/submissions/"+item.ID+"/segment-answers", nil, token)
+			if key != "" {
+				req.Header.Set(idempotency.Header, key)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusGone || rec.Header().Get("X-EduGrade-Error-Code") != "legacy_segment_generation_retired" {
+				t.Fatalf("retired request for status %s and key %q = %d %s", item.Status, key, rec.Code, rec.Body.String())
+			}
+			wantLink := `</api/v1/exams/` + item.ExamID + `/capture-batches>; rel="successor-version"`
+			if rec.Header().Get("Deprecation") != "true" || rec.Header().Get("Link") != wantLink ||
+				rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("missing retirement response headers: %#v", rec.Header())
+			}
+		}
+		segments, err := segmentStore.ListBySubmission(t.Context(), tenantID, item.ID)
+		if err != nil || len(segments) != 0 {
+			t.Fatalf("retired request affected segments: %v, %v", segments, err)
+		}
+	}
+	if receipts.lookups != 0 {
+		t.Fatalf("retired route must not consult old success receipts, got %d lookups", receipts.lookups)
+	}
+	if archived.lookups != 4 {
+		t.Fatalf("retired route must resolve a live exam once per request, got %d archive lookups", archived.lookups)
+	}
+	for _, event := range authStore.Audits() {
+		if event.Action == "segment.generated" {
+			t.Fatalf("retired route emitted generation audit: %#v", event)
+		}
 	}
 }
 
-func TestSegmentPermissionDenied(t *testing.T) {
-	authStore := authStoreWithPermissions(t, []string{"system:read"})
+func TestLegacySegmentGenerationChecksAccessBeforeReturningMigrationLink(t *testing.T) {
 	submissionStore := submission.NewMemoryStore()
 	item := readySubmission(t, submissionStore)
-	router := testRouter(authStore, paper.NewMemoryStore(), submissionStore, segment.NewMemoryStore())
-	token := login(t, router)
-	req := authedRequest(http.MethodPost, "/api/v1/submissions/"+item.ID+"/segment-answers", nil, token)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d %s", rec.Code, rec.Body.String())
+	withoutPermission := authStoreWithPermissions(t, []string{"system:read"})
+	withPermission := authStoreWithPermissions(t, []string{"segment:manage"})
+	withPermission.AddResourceBoundary("submission", "other-tenant-submission", auth.ResourceBoundary{
+		TenantID: "other-tenant", ExamID: "other-tenant-exam",
+	})
+	for _, tc := range []struct {
+		name     string
+		store    *auth.MemoryStore
+		subID    string
+		hasToken bool
+		want     int
+	}{
+		{"anonymous", withPermission, item.ID, false, http.StatusUnauthorized},
+		{"permission denied", withoutPermission, item.ID, true, http.StatusForbidden},
+		{"missing", withPermission, "missing", true, http.StatusNotFound},
+		{"other tenant", withPermission, "other-tenant-submission", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := testRouter(tc.store, submissionStore, segment.NewMemoryStore(), nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/submissions/"+tc.subID+"/segment-answers", nil)
+			if tc.hasToken {
+				req.Header.Set("Authorization", "Bearer "+login(t, router))
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.want || rec.Header().Get("Link") != "" {
+				t.Fatalf("access check = %d %s, headers %#v, want %d and no link", rec.Code, rec.Body.String(), rec.Header(), tc.want)
+			}
+		})
 	}
+}
+
+type legacyGenerateReceiptProbe struct {
+	idempotency.Store
+	lookups int
+}
+
+type legacyGenerateArchiveProbe struct {
+	*auth.MemoryStore
+	lookups int
+}
+
+func (s *legacyGenerateArchiveProbe) IsExamArchived(context.Context, string, string) (bool, error) {
+	s.lookups++
+	return true, nil
+}
+
+func (s *legacyGenerateReceiptProbe) Begin(context.Context, idempotency.BeginInput) (idempotency.Record, bool, error) {
+	s.lookups++
+	return idempotency.Record{
+		State: "completed", ResponseStatus: http.StatusOK, ResponseBody: []byte(`{"result":{"valid":true}}`),
+	}, false, nil
 }
 
 func TestSegmentImageRequiresCacheRevalidation(t *testing.T) {
@@ -160,7 +206,7 @@ func TestSegmentImageRequiresCacheRevalidation(t *testing.T) {
 		ProcessingStatus:   "completed",
 		RegistrationStatus: "completed",
 	}}
-	handler := segment.NewHandler(store, nil, nil, auth.NewMemoryStore(), fileStore, files.NewMemoryObjectStorage())
+	handler := segment.NewHandler(store, nil, auth.NewMemoryStore(), fileStore, files.NewMemoryObjectStorage())
 	req := httptest.NewRequest(http.MethodHead, "/api/v1/answer-segments/segment-1/image", nil)
 	req.SetPathValue("id", "segment-1")
 	req = req.WithContext(auth.WithUser(req.Context(), auth.User{ID: userID, TenantID: tenantID}))
@@ -203,16 +249,19 @@ func (s evidenceStore) evidenceTenantID() string {
 	return tenantID
 }
 
-func testRouter(authStore *auth.MemoryStore, paperStore paper.Store, submissionStore submission.Store, segmentStore segment.Store) http.Handler {
+func testRouter(authStore auth.Store, submissionStore submission.Store, segmentStore segment.Store, receipts idempotency.Store) http.Handler {
 	cfg := config.Config{
-		Service: config.ServiceConfig{Name: "test", Environment: "test", ReadinessTimeout: time.Millisecond},
+		// 用生产配置启用命令防重策略，验证历史调用缺键时仍能得到退役理由。
+		Service: config.ServiceConfig{Name: "test", Environment: "production", ReadinessTimeout: time.Millisecond},
 		Auth:    config.AuthConfig{SessionTTL: time.Hour},
 	}
 	return server.NewMemoryRouter(cfg, logger.New(io.Discard, "error"), nil, files.NewMemoryObjectStorage(), func(stores *server.ApplicationStores) {
 		stores.Identity.Auth = authStore
-		stores.Exam.Paper = paperStore
 		stores.Exam.Submissions = submissionStore
 		stores.Exam.Segments = segmentStore
+		if receipts != nil {
+			stores.Idempotency = receipts
+		}
 	})
 }
 
@@ -288,38 +337,6 @@ func readySubmission(t *testing.T, store submission.Store) submission.Submission
 	return out
 }
 
-func createQuestion(t *testing.T, store paper.Store, examID string, questionNo string, sortOrder int, area map[string]any) {
-	t.Helper()
-	_, err := store.CreateQuestion(context.Background(), tenantID, examID, userID, paper.CreateQuestionInput{
-		QuestionNo:      questionNo,
-		QuestionType:    "short_answer",
-		Score:           10,
-		KnowledgePoints: []string{"mechanics"},
-		AnswerArea:      area,
-		SortOrder:       sortOrder,
-	})
-	if err != nil {
-		t.Fatalf("create question: %v", err)
-	}
-}
-
-func generateSegments(t *testing.T, router http.Handler, token string, submissionID string) segment.GenerateResult {
-	t.Helper()
-	req := authedRequest(http.MethodPost, "/api/v1/submissions/"+submissionID+"/segment-answers", nil, token)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("generate expected 200, got %d %s", rec.Code, rec.Body.String())
-	}
-	var response struct {
-		Result segment.GenerateResult `json:"result"`
-	}
-	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	return response.Result
-}
-
 func authedRequest(method string, path string, body *bytes.Buffer, token string) *http.Request {
 	var reader io.Reader
 	if body != nil {
@@ -338,13 +355,4 @@ func assertAuditAction(t *testing.T, store *auth.MemoryStore, action string) {
 		}
 	}
 	t.Fatalf("missing audit action %s in %#v", action, store.Audits())
-}
-
-func marshal(t *testing.T, value any) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	return string(raw)
 }

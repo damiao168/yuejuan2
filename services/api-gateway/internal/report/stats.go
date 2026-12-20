@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
@@ -410,50 +411,85 @@ func addDistribution(stats *ScoreStats, rate float64) {
 	stats.Distribution[4].Count++
 }
 
-func buildExportCSV(tenantID string, examID string, actorID string, overview OverviewReport, classes []ClassReport, questions []QuestionAnalysis, quality GradingQualityReport) ExportResult {
+func buildExportCSV(tenantID string, examID string, actorID string, overview OverviewReport, classes []ClassReport, questions []QuestionAnalysis, quality GradingQualityReport) (ExportResult, error) {
 	var buf bytes.Buffer
-	writer := csv.NewWriter(&buf)
+	// 旧接口的持久回执需要完整 CSV，只有编码成功后才附上内容。
+	result, err := writeExportCSV(&buf, tenantID, examID, actorID, overview, classes, questions, quality)
+	if err != nil {
+		return ExportResult{}, err
+	}
+	result.Content = buf.Bytes()
+	return result, nil
+}
+
+func writeExportCSV(out io.Writer, tenantID, examID, actorID string, overview OverviewReport, classes []ClassReport, questions []QuestionAnalysis, quality GradingQualityReport) (ExportResult, error) {
+	writer := csv.NewWriter(out)
 	exportedAt := time.Now().UTC().Format(time.RFC3339)
 	watermark := fmt.Sprintf("EduGrade report export tenant=%s exam=%s actor=%s at=%s", tenantID, examID, actorID, exportedAt)
 	rows := 0
-	_ = writer.Write([]string{"section", "key", "value", "watermark"})
-	write := func(section string, key string, value string) {
-		_ = writer.Write(csvsafe.Row([]string{section, key, value, watermark}))
-		rows++
+	if err := writer.Write([]string{"section", "key", "value", "watermark"}); err != nil {
+		return ExportResult{}, err
 	}
-	write("overview", "student_count", fmt.Sprintf("%d", overview.StudentCount))
-	write("overview", "average", fmt.Sprintf("%.2f", overview.Stats.Average))
-	write("overview", "median", fmt.Sprintf("%.2f", overview.Stats.Median))
+	type row struct{ key, value string }
+	writeRows := func(section string, records ...row) error {
+		for _, record := range records {
+			if err := writer.Write(csvsafe.Row([]string{section, record.key, record.value, watermark})); err != nil {
+				return err
+			}
+			rows++
+		}
+		return nil
+	}
+	if err := writeRows("overview",
+		row{"student_count", fmt.Sprintf("%d", overview.StudentCount)},
+		row{"average", fmt.Sprintf("%.2f", overview.Stats.Average)},
+		row{"median", fmt.Sprintf("%.2f", overview.Stats.Median)},
+	); err != nil {
+		return ExportResult{}, err
+	}
 	for _, class := range classes {
-		write("class", class.ClassName+"_average", fmt.Sprintf("%.2f", class.Stats.Average))
+		if err := writeRows("class", row{class.ClassName + "_average", fmt.Sprintf("%.2f", class.Stats.Average)}); err != nil {
+			return ExportResult{}, err
+		}
 	}
 	for _, question := range questions {
-		write("question", question.QuestionNo+"_score_rate", fmt.Sprintf("%.2f", question.ScoreRate))
+		if err := writeRows("question", row{question.QuestionNo + "_score_rate", fmt.Sprintf("%.2f", question.ScoreRate)}); err != nil {
+			return ExportResult{}, err
+		}
 	}
 	// 不可评估的指标不能写成 0；空值与 available/reason 一起导出，避免把“没有样本”误读为真实零值。
-	writeMetric := func(key string, metric Metric) {
+	writeMetric := func(key string, metric Metric) error {
 		value := ""
 		if metric.Available {
 			value = fmt.Sprintf("%.2f", metric.Value)
 		}
-		write("grading_quality", key, value)
-		write("grading_quality", key+"_available", fmt.Sprintf("%t", metric.Available))
-		write("grading_quality", key+"_numerator", fmt.Sprintf("%d", metric.Numerator))
-		write("grading_quality", key+"_denominator", fmt.Sprintf("%d", metric.Denominator))
-		if metric.Reason != "" {
-			write("grading_quality", key+"_reason", metric.Reason)
+		records := []row{
+			{key, value},
+			{key + "_available", fmt.Sprintf("%t", metric.Available)},
+			{key + "_numerator", fmt.Sprintf("%d", metric.Numerator)},
+			{key + "_denominator", fmt.Sprintf("%d", metric.Denominator)},
 		}
+		if metric.Reason != "" {
+			records = append(records, row{key + "_reason", metric.Reason})
+		}
+		return writeRows("grading_quality", records...)
 	}
-	writeMetric("ai_adoption_rate", quality.AIAdoptionRate)
-	writeMetric("ocr_failure_rate", quality.OCRFailureRate)
+	if err := writeMetric("ai_adoption_rate", quality.AIAdoptionRate); err != nil {
+		return ExportResult{}, err
+	}
+	if err := writeMetric("ocr_failure_rate", quality.OCRFailureRate); err != nil {
+		return ExportResult{}, err
+	}
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return ExportResult{}, err
+	}
 	return ExportResult{
 		Filename:    fmt.Sprintf("exam-%s-report.csv", examID),
 		ContentType: "text/csv; charset=utf-8",
-		Content:     buf.Bytes(),
 		RowCount:    rows,
 		Watermark:   watermark,
-	}
+	}, nil
 }
 
 func parseStringList(raw []byte) []string {
@@ -496,15 +532,6 @@ func cleanStrings(in []string) []string {
 		seen[item] = true
 		out = append(out, item)
 	}
-	return out
-}
-
-func parseJSONMap(raw []byte) map[string]any {
-	if len(raw) == 0 {
-		return nil
-	}
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
 	return out
 }
 

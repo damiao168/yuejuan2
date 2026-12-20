@@ -297,7 +297,9 @@ type UpdateRunInput struct {
 
 type WorkerResultInput struct {
 	// resultHash 在服务器结算前冻结原请求；结算可能修改共享切片，但回放必须比较 worker 原始输出。
-	resultHash          string
+	resultHash string
+	// nativeAudit 仅由进程内队列设置，不接受外部请求传入。
+	nativeAudit         bool
 	TaskID              string        `json:"task_id"`
 	LeaseToken          string        `json:"lease_token"`
 	ResultSchemaVersion string        `json:"result_schema_version"`

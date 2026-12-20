@@ -47,13 +47,8 @@ func legacyGradeEntryYear(input Grade) int {
 }
 
 func currentSchoolYearStart(now time.Time) int {
-	// 学年按中国学校九月开学划分；一月至八月仍属于上一年开始的学年。
-	now = now.In(time.FixedZone("Asia/Shanghai", 8*60*60))
-	year := now.Year()
-	if now.Month() < time.September {
-		year--
-	}
-	return year
+	// 内存存储沿用未配置租户的默认日历。
+	return schoolYearStart(now.In(time.FixedZone(DefaultTenantTimezone, 8*60*60)), time.September)
 }
 
 func applyGradePatch(item Grade, input GradePatch) (Grade, error) {

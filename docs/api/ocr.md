@@ -1,16 +1,12 @@
 # OCR Task API
 
-当前文档属于 `STORY-012 OCR 服务接口与任务队列`。
-
 ## 边界
 
-本模块实现 OCR 任务、状态、队列抽象和外部 OCR worker 结果回写。系统不会在本 Story 中执行真实 OCR 推理，也不会生成模拟识别文本。
-
-真实 OCR 引擎、图像预处理、版面解析、答题区域切分和人工校正 UI 属于后续 Story。
+OCR Worker 通过网关调用学校授权的多模态 API。答卷 OCR 与数学识别使用学校分配的答题卡视觉模型。升级前已排队的试卷 OCR 和公式任务使用学校的试卷识别模型。
 
 ## 权限
 
-所有接口必须携带 Bearer token，并要求 `ocr:manage` 权限。服务端按当前登录用户的 `tenant_id` 隔离数据。
+管理接口要求 `ocr:manage` 权限。内部识别、任务启动和结果回写要求 Worker 服务身份及当前任务租约。服务端从认证身份或持久租约推导租户。
 
 ## 状态
 
@@ -30,8 +26,8 @@ processing -> failed
 
 ```json
 {
-  "engine": "paddleocr",
-  "engine_version": "pp-ocrv5",
+  "engine": "multimodal-api",
+  "engine_version": "vision-v1",
   "min_confidence": 0.8
 }
 ```
@@ -44,8 +40,8 @@ processing -> failed
     "id": "ocr_task_001",
     "submission_id": "submission_001",
     "status": "queued",
-    "engine": "paddleocr",
-    "engine_version": "pp-ocrv5",
+    "engine": "multimodal-api",
+    "engine_version": "vision-v1",
     "min_confidence": 0.8,
     "result_count": 0,
     "requires_human_review": false
@@ -107,6 +103,10 @@ worker 回写结构化 OCR 结果。仅 `processing` 任务可提交结果。
 }
 ```
 
+## 内部视觉识别
+
+`POST /api/v1/internal/worker/tasks/{taskId}/ocr-vision` 接受文字、公式或公式区域识别请求。提交一张 PNG、JPEG 或 WebP 图像，原始文件上限为 12 MiB。调用者提交任务租约和图像，网关从租约确认学校和允许的操作。服务返回结果、模型版本和配置版本。任务执行期间配置变更时，应中止本次尝试并重新领取。
+
 ## 审计
 
 以下动作写入 `audit_log`：
@@ -133,8 +133,8 @@ Response:
       "id": "ocr_task_001",
       "submission_id": "submission_001",
       "status": "queued",
-      "engine": "paddleocr",
-      "engine_version": "pp-ocrv5",
+      "engine": "multimodal-api",
+      "engine_version": "vision-v1",
       "min_confidence": 0.8,
       "attempt_count": 0
     }
@@ -180,38 +180,11 @@ ROI 仅适用于原始页面像素坐标。只要一页有配准/模板坐标区
 属于 `registered_file_asset_id`，不能直接用于裁剪本接口返回的原始 `file_asset_id`。
 小数 bbox 向外取整裁剪，结果平移使用实际整数裁剪起点，保持证据像素一致。
 
-## Local CPU OCR profile
+## Multimodal OCR provider
 
-Ryzen 7 5800H / 16 GB 本地建议从以下配置开始（`EDUGRADE_OCR_BATCH_SIZE` 必须保持 1）：
+答卷 OCR 由平台为学校分配的多模态模型执行。Worker 使用任务租约请求识别，由网关确定学校和模型。任务中的旧引擎标记继续兼容，完成记录包含实际模型版本。模型不可用时按任务原有错误路径处理，教师仍可核对原图。
 
-```dotenv
-EDUGRADE_OCR_MODEL_VERSION=ppocr-v5-mobile
-EDUGRADE_OCR_DEVICE=cpu
-EDUGRADE_OCR_CPU_THREADS=4
-EDUGRADE_OCR_ENABLE_MKLDNN=auto
-EDUGRADE_OCR_ENABLE_HPI=false
-EDUGRADE_OCR_USE_TEXTLINE_ORIENTATION=true
-EDUGRADE_OCR_TEXT_DET_LIMIT_TYPE=min
-EDUGRADE_OCR_TEXT_DET_LIMIT_SIDE_LEN=64
-EDUGRADE_OCR_TEXT_RECOGNITION_BATCH_SIZE=1
-EDUGRADE_OCR_BATCH_SIZE=1
-```
-
-`auto` 仅对 mobile 优先尝试 MKLDNN；已知 oneDNN/PIR readiness 兼容错误会记录 warning
-并回退到 plain CPU，未知错误和显式 `true` 失败都会直接暴露。HPI 仅为实验开关，默认关闭。
-上述默认值是保守的本地候选配置：本地线程矩阵中 4 threads 的平均耗时最佳；
-`max=960 + recognition batch=4` 虽提升整页速度，但合成数学 ROI 的 CER gate 未通过，
-因此只保留为 benchmark challenger。区域推理始终使用 `min=64`，避免小 crop 不被放大。
-基准命令：
-
-```bash
-python services/ocr-worker/benchmarks/benchmark_local.py --sample-dir lab/evals/synthetic/fujian-2024-junior-math-v1/answer-sheets --cpu-threads 8 --run-id local-baseline-v1
-python services/ocr-worker/benchmarks/benchmark_local.py --roi-dataset lab/evals/synthetic/fujian-2024-junior-math-v1 --cpu-threads 4 --run-id optimized-safe
-```
-
-使用真实脱敏数据时可传 `--manifest`；这些命令需要安装本地 Paddle 依赖或使用已缓存模型的
-OCR Docker 镜像。合成集测试不等于生产质量 gate 通过；缺少 bbox IoU、low-confidence
-recall 标注时输出 N/A。最终实测与验收限制见 `docs/evaluation/local-ocr-performance-2026-09-01.md`。
+[Paddle OCR 实测记录](../evaluation/local-ocr-performance-2026-09-01.md)对应退役前的本地模型和测试集。当前模型的质量和容量需要独立测量。
 
 ### POST /api/v1/ocr-tasks/{id}/results metadata
 
@@ -222,7 +195,7 @@ Worker result requests may include:
 ```json
 {
   "worker_id": "ocr-worker-1",
-  "model_version": "ppocr-v5-server",
+  "model_version": "school-vision-model-v1",
   "config_hash": "sha256:...",
   "input_hash": "sha256:...",
   "duration_ms": 1532,

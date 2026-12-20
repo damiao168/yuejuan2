@@ -42,7 +42,7 @@ func (c *HTTPManagedAPIChatter) StreamChat(ctx context.Context, connection Manag
 	if dashscope {
 		req.Header.Set("X-DashScope-SSE", "enable")
 	}
-	response, err := client.Do(req)
+	response, err := doManagedChatGeneration(client, req, connection.Config)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (c *HTTPManagedAPIChatter) request(ctx context.Context, endpoint string, co
 	req.Header.Set("Accept", managedChatJSONContentType)
 	req.Header.Set(managedChatContentTypeHeader, managedChatJSONContentType)
 	req.Header.Set("User-Agent", "EduGrade-Admin-Chat/1.0")
-	response, err := client.Do(req)
+	response, err := doManagedChatGeneration(client, req, connection.Config)
 	if err != nil {
 		return nil, 0, err
 	}

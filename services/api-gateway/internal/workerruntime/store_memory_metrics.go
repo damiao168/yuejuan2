@@ -14,6 +14,18 @@ func (s *MemoryStore) MetricsAcrossTenants(_ context.Context, platformTenantID s
 	return s.metrics(platformTenantID, true), nil
 }
 
+func (s *MemoryStore) OCRWorkerHeartbeats(_ context.Context) ([]WorkerHeartbeat, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := []WorkerHeartbeat{}
+	for _, worker := range s.heartbeats {
+		if worker.WorkerService == "ocr-worker" && worker.QueueName == "ocr" {
+			result = append(result, WorkerHeartbeat{WorkerService: worker.WorkerService, QueueName: worker.QueueName, LastSeenAt: worker.LastSeenAt})
+		}
+	}
+	return result, nil
+}
+
 func (s *MemoryStore) metrics(tenantID string, acrossTenants bool) Metrics {
 	// 任务和 worker 心跳在同一读锁内统计，期间写入方不能改动这些存储记录。
 	s.mu.RLock()

@@ -8,10 +8,9 @@ import (
 )
 
 func TestPostgresManagedTeacherPersistsInitialPasswordAndSchoolLogin(t *testing.T) {
-	ctx, db := managedSchoolPostgresFixture(t)
-	for _, table := range []string{"tenant", "school"} {
-		execAuthScopeFixture(t, ctx, db, "CREATE TABLE "+table+" (LIKE public."+table+" INCLUDING ALL)")
-	}
+	// 学校代码在 public 中唯一解析，复制表不能验证跨租户重名拒绝。
+	ctx := t.Context()
+	db, _, _ := sessionTenantRLSFixture(t)
 	tenant, school, actorID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	execAuthScopeFixture(t, ctx, db, `INSERT INTO tenant(id,tenant_id,name,code,status) VALUES($1,$1,'Synthetic institution','teacher-tenant','active')`, tenant)
 	execAuthScopeFixture(t, ctx, db, `INSERT INTO school(id,tenant_id,name,code,status) VALUES($1,$2,'Synthetic school','T053','active')`, school, tenant)

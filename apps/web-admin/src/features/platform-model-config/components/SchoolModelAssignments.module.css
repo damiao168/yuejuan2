@@ -1,0 +1,15 @@
+.assignments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 232px), 1fr));
+  gap: 12px 18px;
+  padding: 12px 18px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.field { display: grid; grid-template-rows: 26px auto; align-items: center; min-width: 0; gap: 4px; }
+.field :global(.ant-select) { min-width: 0; width: 100%; }
+.label { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.label label { color: #334155; font-size: var(--eg-font-body); font-weight: 600; }
+.label small { color: #64748b; }
+.label button { margin-left: auto; padding: 0; }

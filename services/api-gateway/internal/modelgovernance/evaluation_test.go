@@ -189,7 +189,7 @@ func TestEvaluationHandlersUseStrictJSONAndAuditLifecycle(t *testing.T) {
 	audits := auth.NewMemoryStore()
 	tenantID := "tenant-1"
 	local, external := seedEvaluationDeployments(t, store, tenantID)
-	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{
 		ID:          "actor-1",
 		TenantID:    tenantID,
@@ -287,7 +287,7 @@ func TestEvaluationHandlersUseStrictJSONAndAuditLifecycle(t *testing.T) {
 }
 
 func TestEvaluationHandlerRejectsUnknownFields(t *testing.T) {
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{
 		ID:          "actor",
 		TenantID:    "tenant-1",

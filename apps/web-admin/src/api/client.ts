@@ -1,19 +1,10 @@
-import { getApiErrorMessage } from "./userError";
+import { ApiClientError as SharedApiClientError, createEduGradeTransport, createSessionExpiryMonitor, createSSEParser, getWebAdminApiErrorMessage, type ApiErrorPayload as SharedApiErrorPayload, type ServerSentEvent, type TransportErrorDetails } from "@edugrade/auth-client";
 export { getPaperImportUserMessage, getSafeUserText, getUserErrorMessage } from "./userError";
 
 export const RECENT_AUTH_REQUIRED_EVENT = "edugrade:recent-auth-required";
+export { parseRetryAfterSeconds, SESSION_EXPIRED_EVENT } from "@edugrade/auth-client";
 
-export interface ApiErrorPayload {
-  error?: {
-    code?: string;
-    message?: string;
-  };
-  code?: string;
-  message?: string;
-  request_id?: string;
-  trace_id?: string;
-  field_errors?: Record<string, string[]>;
-  conflict_revision?: number;
+export interface ApiErrorPayload extends SharedApiErrorPayload {
   providers?: Array<{
     key: string;
     display_name: string;
@@ -21,29 +12,8 @@ export interface ApiErrorPayload {
   validation?: import("./modelApiConfig").ManagedAPIProbeResult;
 }
 
-export class ApiClientError extends Error {
-  status: number;
-  code: string;
-  requestId?: string;
-  traceId?: string;
-  fieldErrors?: Record<string, string[]>;
-  conflictRevision?: number;
-  retryAfterSeconds?: number;
-  payload: ApiErrorPayload;
-
-  constructor(status: number, code: string, message: string, context: ApiErrorPayload = {}, retryAfterSeconds?: number) {
-    super(message);
-    this.name = "ApiClientError";
-    this.status = status;
-    this.code = code;
-    this.requestId = context.request_id;
-    this.traceId = context.trace_id;
-    this.fieldErrors = context.field_errors;
-    this.conflictRevision = context.conflict_revision;
-    this.retryAfterSeconds = retryAfterSeconds;
-    this.payload = context;
-  }
-}
+export const ApiClientError = SharedApiClientError<ApiErrorPayload>;
+export type ApiClientError = InstanceType<typeof ApiClientError>;
 
 export interface ApiClientOptions {
   baseUrl?: string;
@@ -53,56 +23,44 @@ export interface ApiClientOptions {
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly getToken?: () => string | null;
+  private readonly sessionExpiry = createSessionExpiryMonitor();
+  private readonly transport = createEduGradeTransport({
+    url: (path) => this.url(path),
+    authMode: "cookie-csrf",
+    getToken: () => this.getToken?.() ?? null,
+    createError: toError,
+    watchSession: (path, credentials) => this.sessionExpiry.watch(path, credentials),
+    onRecentAuthRequired: () => {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event(RECENT_AUTH_REQUIRED_EVENT));
+    },
+    // 旧同步导出返回 CSV，附键会使网关拒绝超过 2 MiB 的响应。
+    requiresIdempotency: (path, method) => method !== "POST" || path.split("?", 1)[0] !== "/api/v1/audit-logs/export",
+  });
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? import.meta.env.VITE_API_BASE_URL ?? "");
     this.getToken = options.getToken;
   }
 
+  setSession(active: boolean, locked = false) {
+    if (active) this.sessionExpiry.activate(locked);
+    else this.sessionExpiry.clear();
+  }
+
   url(path: string): string {
     return `${this.baseUrl}${path}`;
   }
 
-  authorizationHeader(): string | null {
-    const token = this.getToken?.();
-    return token ? `Bearer ${token}` : null;
+  request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.transport.request<T>(path, init);
   }
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
-    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
-    if (init.body && !headers.has("Content-Type") && !isFormData) {
-      headers.set("Content-Type", "application/json");
-    }
-    const authorization = this.authorizationHeader();
-    if (authorization) {
-      headers.set("Authorization", authorization);
-    }
-    addBrowserCSRFHeader(init.method, headers);
-    addIdempotencyHeader(path, init.method, headers);
-    const response = await fetch(this.url(path), { ...init, headers, credentials: init.credentials ?? "include" });
-    if (!response.ok) {
-      throw await this.toError(response);
-    }
-    if (response.status === 204) {
-      return undefined as T;
-    }
-    return (await response.json()) as T;
+  upload<T>(path: string, body: FormData, onProgress: (percent: number) => void): Promise<T> {
+    return this.transport.upload<T>(path, body, onProgress);
   }
 
   async requestBlob(path: string, init: RequestInit = {}) {
-    const headers = new Headers(init.headers);
-    const authorization = this.authorizationHeader();
-    if (authorization) {
-      headers.set("Authorization", authorization);
-    }
-    addBrowserCSRFHeader(init.method, headers);
-    addIdempotencyHeader(path, init.method, headers);
-    const response = await fetch(this.url(path), { ...init, headers, credentials: init.credentials ?? "include" });
-    if (!response.ok) {
-      throw await this.toError(response);
-    }
+    const response = await this.transport.send(path, init);
     return {
       blob: await response.blob(),
       contentType: response.headers.get("Content-Type") ?? "application/octet-stream",
@@ -111,81 +69,38 @@ export class ApiClient {
     };
   }
 
-  async requestEventStream<T>(path: string, init: RequestInit, onEvent: (event: T) => void): Promise<void> {
+  async requestEventStream<T>(path: string, init: RequestInit, onEvent: (event: T, frame: ServerSentEvent) => void): Promise<void> {
     const headers = new Headers(init.headers);
-    headers.set("Accept", "text/event-stream");
     headers.set("Content-Type", "application/json");
-    const authorization = this.authorizationHeader();
-    if (authorization) headers.set("Authorization", authorization);
-    addBrowserCSRFHeader(init.method, headers);
-    addIdempotencyHeader(path, init.method, headers);
-    const response = await fetch(this.url(path), { ...init, headers, credentials: init.credentials ?? "include" });
-    if (!response.ok) throw await this.toError(response);
+    const response = await this.transport.send(path, { ...init, headers }, "text/event-stream");
     if (!response.body) throw new Error("对话流不可用");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = "";
+    const parser = createSSEParser((frame) => {
+      if (frame.data) onEvent(JSON.parse(frame.data) as T, frame);
+    });
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // 网络块不等于 SSE 帧，末尾未闭合片段留待下次读取；结束时仍有残片即报错。
-        const frames = buffer.split(/\r?\n\r?\n/);
-        buffer = frames.pop() ?? "";
-        for (const frame of frames) {
-          const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-          if (data) onEvent(JSON.parse(data) as T);
-        }
+        parser.append(decoder.decode(value, { stream: true }));
       }
-      if (buffer.trim()) throw new Error("对话流意外中断");
+      parser.append(decoder.decode());
+      if (parser.hasIncompleteFrame()) {
+        throw new Error("对话流意外中断");
+      }
     } finally {
       await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
-
-  private async toError(response: Response): Promise<ApiClientError> {
-    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("Retry-After"));
-    try {
-      const payload = (await response.json()) as ApiErrorPayload;
-      const originalCode = payload.error?.code ?? payload.code ?? "request_failed";
-      // 兼容尚未升级的网关，仅识别其固定路由错误；业务记录的 404 仍保留原有含义。
-      const code = response.status === 404 && originalCode === "not_found"
-        && (payload.error?.message ?? payload.message) === "route not found" ? "route_not_found" : originalCode;
-      if (response.status === 428 && code === "recent_auth_required" && typeof window !== "undefined") {
-        window.dispatchEvent(new Event(RECENT_AUTH_REQUIRED_EVENT));
-      }
-      return new ApiClientError(response.status, code, getApiErrorMessage(code, response.status), payload, retryAfterSeconds);
-    } catch {
-      return new ApiClientError(response.status, "request_failed", getApiErrorMessage("request_failed", response.status), {}, retryAfterSeconds);
-    }
-  }
 }
 
-export function parseRetryAfterSeconds(value: string | null, now = Date.now()): number | undefined {
-  if (!value) return undefined;
-  const numeric = Number(value);
-  const seconds = Number.isFinite(numeric) ? numeric : Math.ceil((Date.parse(value) - now) / 1000);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
-}
-
-function addIdempotencyHeader(path: string, method: string | undefined, headers: Headers) {
-  const normalizedMethod = (method ?? "GET").toUpperCase();
-  if (!["POST", "PUT", "PATCH", "DELETE"].includes(normalizedMethod) || path.startsWith("/api/v1/auth/")) {
-    return;
-  }
-  // 默认键只覆盖这一次请求；业务重试要由调用方传入并复用原键。
-  if (!headers.has("Idempotency-Key")) {
-    headers.set("Idempotency-Key", crypto.randomUUID());
-  }
-}
-
-function addBrowserCSRFHeader(method: string | undefined, headers: Headers) {
-  const normalizedMethod = (method ?? "GET").toUpperCase();
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(normalizedMethod) && !headers.has("X-EduGrade-CSRF")) {
-    headers.set("X-EduGrade-CSRF", "1");
-  }
+function toError({ status, code: originalCode, message, payload, retryAfterSeconds }: TransportErrorDetails): ApiClientError {
+  // 旧网关路由固定报错映射为兼容码，业务记录的 404 保留原有含义。
+  const code = status === 404 && originalCode === "not_found" && message === "route not found"
+    ? "route_not_found" : originalCode;
+  return new ApiClientError(status, code, getWebAdminApiErrorMessage(code, status), payload, retryAfterSeconds);
 }
 
 export const apiClient = new ApiClient();

@@ -1,5 +1,4 @@
 import { MockGradingAdapter } from "./mockAdapter.js";
-import { LocalModelAdapter } from "./localModelAdapter.js";
 
 export class NotConfiguredError extends Error {
   constructor(message) {
@@ -39,8 +38,7 @@ export class OpenAICompatibleGradingAdapter {
 export function createAdapter(name = "mock", options = {}) {
   if (name === "mock") return new MockGradingAdapter(options);
   if (name === "openai_compatible") return new OpenAICompatibleGradingAdapter(options.env);
-  if (name === "local") return new LocalModelAdapter(options);
   throw new Error(`Unsupported grading adapter: ${name}`);
 }
 
-export { LocalModelAdapter, MockGradingAdapter };
+export { MockGradingAdapter };

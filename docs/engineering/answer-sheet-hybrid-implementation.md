@@ -73,7 +73,7 @@ OpenCV 匹配使用 ORB 特征、RANSAC 单应变换、内点分布、投影/覆
 
 ## 部署与试用
 
-本机收尾已完成：API、AI 服务健康，学校库页面与真实接口可用。保留另一项并行工作发布的最新前端，其模板库功能已通过实际 HTTP 产物和浏览器核对；没有为统一标签覆盖这版页面。发布记录见[部署验收记录](../../reports/answer-sheet-hybrid-deployment-20261016.json)，页面截图位于 `output/playwright/template-library-live-deployed.png`。
+本机收尾已完成：API、AI 服务健康，学校库页面与真实接口可用。保留另一项并行工作发布的最新前端，其模板库功能已通过实际 HTTP 产物和浏览器核对；没有为统一标签覆盖这版页面。发布记录见[部署验收记录](../audit-history-index.md#本地历史附件)，页面截图位于 `output/playwright/template-library-live-deployed.png`。
 
 实际部署配置原来仍指定 `000189` 和 Alpine AI 镜像，本次已同步为 `000190` 与 `python:3.11.15-slim-trixie`，并持久化新 API/AI 镜像选择。Docker 启动期间遇到残留通信端点故障，保留旧端点后恢复了引擎；未重置 Docker 数据。首次发布遇到并行前端更新，已回退应用镜像后重新发布，保留成功的新增迁移。
 

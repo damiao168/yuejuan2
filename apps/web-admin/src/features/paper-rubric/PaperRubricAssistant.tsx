@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Input, InputNumber, Modal, Segmented, Space } from "antd";
 import { generateQuestionRubricDraft, type Question, type RubricPoint, type SuggestedRubricCandidate } from "../../api/papers";
 import { getUserErrorMessage } from "../../api/client";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { PaperRubricStepAllocator } from "./PaperRubricStepAllocator";
-import { newRubricPointId } from "./rubricPointIdentity";
+import { newRubricPointId } from "../shared/rubricPointIdentity";
 import { rubricSolutionLines, rubricSolutionSources, type RubricSolutionLine, type RubricSolutionSource } from "./rubricSolutionLines";
 import { newRubricAssistantDraft, type RubricAssistantDraft, type SuggestedPointDraft } from "./rubricAssistantDraft";
 import { mergeSolutionLines, proposedSolutionGroups, reindexSolutionLines } from "./rubricSegmentation";
 import { PaperRubricSplitDialog } from "./PaperRubricSplitDialog";
-import "./paper-rubric-assistant.css";
+import styles from "./paper-rubric-assistant.module.css";
 import { PaperRubricJobBoundary, PaperRubricJobSuggestion } from "./PaperRubricJobSuggestion";
 import { rubricJobLabel, usePaperRubricJobs } from "./PaperRubricJobs";
 
@@ -126,7 +126,7 @@ export function PaperRubricAssistant(props: Readonly<AssistantProps>) {
       okText: "放弃并切换", cancelText: "继续编辑", onOk: change });
   }
 
-  return <section className="paper-rubric-assistant" aria-label="快捷设置评分细则">
+  return <section className={styles.assistant} aria-label="快捷设置评分细则">
     {sourceChanged && <Alert type="warning" showIcon message="题目或参考解答已更新，原划分已失效，请按最新内容重新划分" />}
     {method === "steps" ? <Button disabled={blocked || !lines.length} onClick={() => changeMethod("ai", true)}>生成 AI 采分建议</Button> : <Button type="text" disabled={blocked} onClick={() => changeMethod("steps")}>返回采分点草稿</Button>}
     <details><summary>按步骤配分与其他工具</summary>
@@ -134,7 +134,7 @@ export function PaperRubricAssistant(props: Readonly<AssistantProps>) {
       options={[{ label: "按解答步骤配分", value: "steps" }, { label: "AI 建议分值划分", value: "ai" }]} />
     {method === "steps" && job && <Space><span>本题 AI {rubricJobLabel[job.status]}</span><Button type="link" size="small" disabled={blocked} onClick={() => changeMethod("ai")}>查看分值建议</Button></Space>}
     {contentDirty && <Alert type="info" showIcon message="请先保存题目与答案，再按最新内容划分分值" />}
-    {lines.length > 0 && <div className="paper-rubric-segment-toolbar"><p>参考解答已细分为 <strong>{lines.length}</strong> 个单元，可拆分或合并后再配分。</p>
+    {lines.length > 0 && <div className={styles.segmentToolbar}><p>参考解答已细分为 <strong>{lines.length}</strong> 个单元，可拆分或合并后再配分。</p>
       <Space wrap><Button disabled={blocked || !history.length} onClick={undo}>撤销上次拆分或合并</Button>
         {method === "ai" && <Button disabled={blocked} onClick={() => setShowUnits(true)}>查看并调整解答拆分</Button>}</Space>
     </div>}
@@ -153,7 +153,7 @@ export function PaperRubricAssistant(props: Readonly<AssistantProps>) {
         const index = lines.findIndex((line) => line.id === splitId); if (index >= 0) changeLines([...lines.slice(0, index), ...parts, ...lines.slice(index + 1)]);
       }} />}
     <Modal open={showUnits} title="调整解答拆分" width="min(900px, calc(100vw - 24px))" footer={null} onCancel={() => setShowUnits(false)}>
-      <div className="paper-rubric-unit-list">{lines.map((line, index) => <section key={line.id}><strong>单元 {line.position}</strong><MathMarkdown>{line.content}</MathMarkdown>{lineActions(line, index)}</section>)}</div>
+      <div className={styles.unitList}>{lines.map((line, index) => <section key={line.id}><strong>单元 {line.position}</strong><MathMarkdown>{line.content}</MathMarkdown>{lineActions(line, index)}</section>)}</div>
     </Modal>
     {dirty && <p className="muted">当前划分尚未应用。应用到下方采分点后，再保存评分细则。</p>}
   </section>;
@@ -193,7 +193,7 @@ function PaperRubricBoundarySuggestion({ question, lines, sources, disabled, onA
     }
   }
 
-  return <details className="paper-rubric-boundary-suggestion"><summary>让 AI 建议采分段（可选）</summary><div>
+  return <details className={styles.boundarySuggestion}><summary>让 AI 建议采分段（可选）</summary><div>
     <p>AI 根据关键方法与结论建议组合相邻解答单元；采用后由你填写分值。</p>
     <Button disabled={disabled || plan.length > 0} loading={loading} onClick={() => void suggest()}>生成分段建议</Button>
     {error && <Alert type="info" showIcon message={error} />}
@@ -278,7 +278,7 @@ function PaperRubricAISuggestion({ question, lines, disabled, onApply, onDirtyCh
     onApply(points.map((point) => ({ id: point.id, description: `${point.description.trim()}\n参考解答：\n${point.steps.map((step) => step.content).join("\n")}`, score: point.score as number, required: false })));
   }
 
-  return <div className="paper-rubric-ai">
+  return <div className={styles.ai}>
     <p>生成建议 → 核对分值 → 采用到下方评分细则。检查无误后，点击“确认并锁定细则”。</p>
     {!lines.length && <Alert type="info" showIcon message="暂无可用参考解答" description="请先核对并应用答案或教师解析的识别内容，再生成建议。" />}
     <Button loading={loading} disabled={disabled || !lines.length} onClick={regenerate}>{points.length ? "重新生成分值建议" : "生成分值建议"}</Button>
@@ -287,7 +287,7 @@ function PaperRubricAISuggestion({ question, lines, disabled, onApply, onDirtyCh
     {points.length > 0 && <>
       <Alert type="info" showIcon message="AI 建议 · 待教师核对" description="核对采分条件、分值及等价解法；确认后应用为草稿。" />
       {issues.length > 0 && <Alert type="warning" showIcon message="模型提示需核对" description={issues.join("；")} />}
-      {points.map((point, index) => <section className="paper-rubric-ai-point" key={point.id}>
+      {points.map((point, index) => <section className={styles.aiPoint} key={point.id}>
         <strong>建议采分点 {index + 1}</strong>
         <label><span>得分条件</span><Input.TextArea aria-label={`建议采分点 ${index + 1} 得分条件`} disabled={disabled || loading} value={point.description}
           autoSize={{ minRows: 2, maxRows: 6 }} onChange={(event) => setPoints((current) => current.map((item) => item.id === point.id ? { ...item, description: event.target.value } : item))} /></label>

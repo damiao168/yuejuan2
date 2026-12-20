@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
@@ -109,4 +111,114 @@ func TestNormalizedParseProgressRejectsInventedOrFractionalCounts(t *testing.T) 
 	if phase != "structuring" || completed != 0 || total != 0 || route != "" {
 		t.Fatalf("untrusted progress was accepted: %q %d/%d %q", phase, completed, total, route)
 	}
+}
+
+type panicParseInputReader struct{}
+
+func (panicParseInputReader) LoadPaperImportParseRunInput(context.Context, string, string) (PaperImportRunBinding, error) {
+	panic("injected parse input failure")
+}
+
+type parsePanicCommitter struct {
+	failure  PaperImportRuntimeFailure
+	importID string
+}
+
+func (c *parsePanicCommitter) CompletePaperImportParseTask(context.Context, string, string, string, PaperImportRunBinding, PaperImportParseResult, int) (PaperImportJob, error) {
+	return PaperImportJob{}, errors.New("unexpected success settlement")
+}
+
+func (c *parsePanicCommitter) FailPaperImportRuntime(_ context.Context, _, importID string, failure PaperImportRuntimeFailure) error {
+	c.importID, c.failure = importID, failure
+	return nil
+}
+
+func TestClaimedPaperParsePanicFinalizesFailure(t *testing.T) {
+	ctx := t.Context()
+	runtime := workerruntime.NewMemoryStore()
+	_, err := runtime.CreateTask(ctx, "tenant-1", "actor-1", workerruntime.CreateTaskInput{
+		TaskType: "paper_parse", QueueName: "paper-parse", SourceType: "paper_import_parse", SourceID: "input-1",
+		IdempotencyKey: "paper-parse:input-1", PayloadSchemaVersion: "paper-parse.v1",
+		Payload: map[string]any{"paper_import_id": "import-1"}, MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committer := &parsePanicCommitter{}
+	var reported string
+	executor := &ParseTaskExecutor{
+		inputs: panicParseInputReader{}, committer: committer, runtime: runtime,
+		instanceID: "parser-1", leaseSeconds: 300, heartbeatInterval: time.Minute,
+		reportPanic: func(_ context.Context, worker, _ string) { reported = worker },
+	}
+	worked, err := executor.RunOnce(ctx)
+	if !worked || !errors.Is(err, safego.ErrPanic) {
+		t.Fatalf("parse panic did not return through the claimed failure path: worked=%v err=%v", worked, err)
+	}
+	if reported != "paper_parse" || committer.importID != "import-1" || committer.failure.Retryable ||
+		committer.failure.LeaseToken == "" || committer.failure.ErrorCode != "paper_parse_failed" {
+		t.Fatalf("panic failed to settle the original lease: report=%q import=%q error_code=%q", reported, committer.importID, committer.failure.ErrorCode)
+	}
+}
+
+type heartbeatCancelledParseRepository struct{ PaperImportRepository }
+
+func (heartbeatCancelledParseRepository) GetPaperImport(context.Context, string, string) (PaperImportJob, error) {
+	return PaperImportJob{ID: "import-1", RunID: "run-1", Generation: 1, Status: "processing"}, nil
+}
+
+func (heartbeatCancelledParseRepository) LoadPaperImportParseRunInput(context.Context, string, string) (PaperImportRunBinding, error) {
+	return PaperImportRunBinding{ImportID: "import-1", RunID: "run-1", Generation: 1}, nil
+}
+
+type heartbeatCancelledDocumentParser struct{}
+
+func (heartbeatCancelledDocumentParser) Parse(ctx context.Context, _ DocumentParseRequest, _ func(map[string]any) error) (DocumentParseResponse, error) {
+	<-ctx.Done()
+	return DocumentParseResponse{}, ctx.Err()
+}
+
+type parseHeartbeatFailureRuntime struct {
+	workerruntime.Store
+	calls int
+}
+
+func (s *parseHeartbeatFailureRuntime) Heartbeat(ctx context.Context, tenantID, taskID string, input workerruntime.HeartbeatInput) (workerruntime.Task, error) {
+	s.calls++
+	if s.calls > 1 {
+		panic("injected parse heartbeat failure")
+	}
+	return s.Store.Heartbeat(ctx, tenantID, taskID, input)
+}
+
+// 初始续租成功后，虚拟时钟触发后台续租 panic；解析器按常规返回取消错误，结算仍禁止自动重试。
+func TestClaimedPaperParseHeartbeatPanicPreservesNonRetryableFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runtime := &parseHeartbeatFailureRuntime{Store: workerruntime.NewMemoryStore()}
+		_, err := runtime.CreateTask(t.Context(), "tenant-1", "actor-1", workerruntime.CreateTaskInput{
+			TaskType: "paper_parse", QueueName: "paper-parse", SourceType: "paper_import_parse", SourceID: "input-1",
+			IdempotencyKey: "paper-parse:input-1", PayloadSchemaVersion: "paper-parse.v1",
+			Payload: map[string]any{"paper_import_id": "import-1"}, MaxAttempts: 2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repository := heartbeatCancelledParseRepository{}
+		service := NewDocumentImportService(repository, nil, nil, "", "", time.Minute)
+		service.parser = heartbeatCancelledDocumentParser{}
+		committer := &parsePanicCommitter{}
+		var reports int
+		executor := &ParseTaskExecutor{
+			service: service, inputs: repository, committer: committer, runtime: runtime,
+			instanceID: "parser-1", leaseSeconds: 300, heartbeatInterval: time.Second,
+			reportPanic: func(context.Context, string, string) { reports++ },
+		}
+		worked, err := executor.RunOnce(t.Context())
+		if !worked || !errors.Is(err, safego.ErrPanic) || !errors.Is(err, context.Canceled) || reports != 1 || runtime.calls != 2 {
+			t.Fatalf("heartbeat panic was hidden by parser cancellation: worked=%v error=%v reports=%d calls=%d", worked, err, reports, runtime.calls)
+		}
+		if committer.importID != "import-1" || committer.failure.LeaseToken == "" || committer.failure.Retryable || committer.failure.ErrorCode != "paper_parse_failed" {
+			t.Fatalf("heartbeat panic did not finalize its lease without retry: import=%q failure=%#v", committer.importID, committer.failure)
+		}
+	})
 }

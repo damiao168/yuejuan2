@@ -1,0 +1,22 @@
+.page { display: grid; gap: 18px; max-width: 1100px; margin: 0 auto; }
+.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.heading h1 { margin: 0 0 5px; font-size: var(--eg-font-title); }
+.heading p { margin: 0; color: var(--text-muted); }
+.section { padding: 22px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.section h2 { margin: 0 0 18px; font-size: 18px; }
+.sectionHeading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.sectionHeading h2 { margin: 0; }
+.editor { display: grid; gap: 14px; }
+.editor dl > div { align-items: center; }
+.editor input { max-width: 320px; }
+.editor dd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.editor p { margin: 0; }
+.currentPhone { color: var(--text-muted); }
+.section dl { margin: 0; }
+.section dl > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.section dt { color: var(--text-muted); }
+.section dd { margin: 0; overflow-wrap: anywhere; }
+.section :global(.muted) { margin-bottom: 0; }
+.subjects { font-size: 16px; font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 600px) { .section { padding: 16px; } .section dl > div { grid-template-columns: 84px minmax(0, 1fr); gap: 12px; } }

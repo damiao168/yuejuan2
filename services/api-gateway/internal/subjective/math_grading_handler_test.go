@@ -239,7 +239,7 @@ type mathWorkerCompletionFixture struct {
 	output  AdapterOutput
 }
 
-// 先准备数学证据并领取任务，再取得待提交输出；主动执行场景仍在这之后调用执行入口。
+// 先准备数学证据并领取任务，再取得待提交输出；主动执行场景接着调用 Go 生成逻辑。
 func prepareMathWorkerCompletionFixture(t *testing.T, scenario string) mathWorkerCompletionFixture {
 	t.Helper()
 	handler, store, adapter, value := newMathHandlerFixture(t, scenario == "unresolved")
@@ -273,14 +273,10 @@ func prepareMathWorkerCompletionFixture(t *testing.T, scenario string) mathWorke
 
 func assertMathWorkerExecutionUsesServerScore(t *testing.T, handler *Handler, adapter *mathHandlerAdapter, task, claimed workerruntime.Task, run GradingRun) {
 	t.Helper()
-	w := httptest.NewRecorder()
-	handler.ExecuteWorker(w, mathHandlerRequest(t, map[string]string{"task_id": task.ID, "lease_token": claimed.LeaseToken}, "runId", run.ID))
-	var body struct {
-		ResultSchemaVersion string        `json:"result_schema_version"`
-		Output              AdapterOutput `json:"output"`
-	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.ResultSchemaVersion != "math-grade-v2" || body.Output.SuggestedScore != 2 || !adapter.sawMathCrop {
-		t.Fatalf("worker execution escaped math/crop/scoring boundary: %d %s", w.Code, w.Body.String())
+	generation, err := handler.workerExecutionService().Generate(workerruntime.WithTaskCapability(t.Context(), claimed),
+		WorkerPrepareInput{TenantID: "tenant-a", RunID: run.ID, TaskID: task.ID, LeaseToken: claimed.LeaseToken})
+	if err != nil || generation.Result.ResultSchemaVersion != "math-grade-v2" || generation.Result.Output.SuggestedScore != 2 || !adapter.sawMathCrop {
+		t.Fatalf("worker execution escaped math/crop/scoring boundary: %+v %v", generation.Result, err)
 	}
 }
 

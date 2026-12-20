@@ -1,9 +1,10 @@
 package capture
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
+	"errors"
 	"net/http"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 func (h *Handler) CreateRegistrationCorrection(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +93,7 @@ func (h *Handler) CompleteRegistrationCorrection(w http.ResponseWriter, r *http.
 	user := mustUser(r)
 	correctionID := r.PathValue("id")
 	var input CorrectionPreviewResultInput
-	if !decodeStrict(w, r, &input) {
+	if !decodeStrict(w, r, &input) || !requireCaptureResultLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
 	correction, err := h.store.GetRegistrationCorrection(r.Context(), user.TenantID, correctionID)
@@ -102,7 +103,7 @@ func (h *Handler) CompleteRegistrationCorrection(w http.ResponseWriter, r *http.
 	}
 	task, err := h.runtime.Get(r.Context(), user.TenantID, input.TaskID)
 	if err != nil || task.SourceType != "page_registration_correction" || task.SourceID != correctionID || correction.RuntimeTaskID != task.ID {
-		httpx.Error(w, r, http.StatusConflict, "correction_task_mismatch", "worker task does not belong to this correction")
+		httpx.Error(w, r, http.StatusConflict, "correction_task_mismatch", errCorrectionTaskMismatch.Error())
 		return
 	}
 	baseRun, err := h.store.GetRegistrationRun(r.Context(), user.TenantID, correction.BaseRegistrationRunID)
@@ -126,6 +127,10 @@ func (h *Handler) CompleteRegistrationCorrection(w http.ResponseWriter, r *http.
 		return
 	}
 	for _, segment := range input.Segments {
+		if registrationCropHasIntent(segment) {
+			writeError(w, r, ErrInvalidInput)
+			return
+		}
 		asset, assetErr := h.files.Get(r.Context(), user.TenantID, segment.FileAssetID)
 		if assetErr != nil || asset.ExamID != context.ExamID || asset.OwnerType != "page_registration_correction_preview" || asset.OwnerID != correctionID || asset.HashSHA256 != segment.SHA256 {
 			httpx.Error(w, r, http.StatusBadRequest, "correction_segment_asset_invalid", "preview segment has an invalid owner, hash, or exam")
@@ -141,12 +146,14 @@ func (h *Handler) CompleteRegistrationCorrection(w http.ResponseWriter, r *http.
 		httpx.Error(w, r, http.StatusServiceUnavailable, "capture_command_unavailable", "atomic capture completion is unavailable")
 		return
 	}
-	out, err := coordinator.SubmitRegistrationCorrectionResultCommand(r.Context(), user.TenantID, correctionID, input, h.runtime)
+	out, applied, err := coordinator.SubmitRegistrationCorrectionResultCommand(r.Context(), user.TenantID, correctionID, input, h.runtime)
 	if err != nil {
 		writeCaptureCompletionError(w, r, err)
 		return
 	}
-	h.auditAction(r, "page.registration_correction_preview_ready", "page_registration_correction", out.ID, "manual correction preview completed")
+	if applied {
+		h.auditAction(r, "page.registration_correction_preview_ready", "page_registration_correction", out.ID, "manual correction preview completed")
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"correction": out})
 }
 
@@ -154,7 +161,7 @@ func (h *Handler) FailRegistrationCorrection(w http.ResponseWriter, r *http.Requ
 	user := mustUser(r)
 	correctionID := r.PathValue("id")
 	var input CorrectionPreviewFailureInput
-	if !decodeStrict(w, r, &input) {
+	if !decodeStrict(w, r, &input) || !requireCaptureResultLease(w, r, input.TaskID, input.LeaseToken) {
 		return
 	}
 	correction, err := h.store.GetRegistrationCorrection(r.Context(), user.TenantID, correctionID)
@@ -164,19 +171,18 @@ func (h *Handler) FailRegistrationCorrection(w http.ResponseWriter, r *http.Requ
 	}
 	task, err := h.runtime.Get(r.Context(), user.TenantID, input.TaskID)
 	if err != nil || task.SourceType != "page_registration_correction" || task.SourceID != correctionID || correction.RuntimeTaskID != task.ID {
-		httpx.Error(w, r, http.StatusConflict, "correction_task_mismatch", "worker task does not belong to this correction")
+		httpx.Error(w, r, http.StatusConflict, "correction_task_mismatch", errCorrectionTaskMismatch.Error())
 		return
 	}
-	updatedTask, err := h.runtime.Fail(r.Context(), user.TenantID, input.TaskID, workerruntime.FailInput{LeaseToken: input.LeaseToken, Retryable: input.Retryable, ErrorCode: input.ErrorCode, ErrorDetail: input.ErrorDetail, DurationMS: input.DurationMS})
+	out, taskStatus, err := h.store.SubmitRegistrationCorrectionFailureCommand(r.Context(), user.TenantID, correctionID, input)
 	if err != nil {
-		writeRuntimeError(w, r, err)
-		return
-	}
-	out, err := h.store.ApplyRegistrationCorrectionFailure(r.Context(), user.TenantID, correctionID, input.ErrorCode, input.ErrorDetail)
-	if err != nil {
-		writeError(w, r, err)
+		if errors.Is(err, errCorrectionTaskMismatch) {
+			httpx.Error(w, r, http.StatusConflict, "correction_task_mismatch", errCorrectionTaskMismatch.Error())
+			return
+		}
+		writeWorkerCommandError(w, r, err)
 		return
 	}
 	h.auditAction(r, "page.registration_correction_failed", "page_registration_correction", out.ID, input.ErrorCode)
-	httpx.JSON(w, http.StatusOK, map[string]any{"correction": out, "task_status": updatedTask.Status})
+	httpx.JSON(w, http.StatusOK, map[string]any{"correction": out, "task_status": taskStatus})
 }

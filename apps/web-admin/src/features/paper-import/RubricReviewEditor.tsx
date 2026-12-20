@@ -1,8 +1,8 @@
 import { Button, Input, InputNumber, Select, Space, Switch } from "antd";
 import { Plus, Trash2 } from "lucide-react";
 import type { RubricPayload, RubricPoint } from "../../api/papers";
-import { createScoringExample, StructuredListEditor } from "../../components/StructuredTeacherFields";
-import { newRubricPointId, rubricPointIdentityError } from "../paper-rubric/rubricPointIdentity";
+import { createScoringExample, StructuredListEditor } from "../shared/StructuredTeacherFields";
+import { newRubricPointId, rubricPointIdentityError } from "../shared/rubricPointIdentity";
 
 function JsonArrayEditor({ label, value, draftText, onChange, onDraftChange }: Readonly<{
   label: string; value: unknown[]; draftText?: string;

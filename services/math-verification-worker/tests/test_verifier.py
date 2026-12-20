@@ -37,6 +37,19 @@ def test_cancellation_preserves_excluded_denominator_values():
     assert solve(equation, "x")["solution_set"] == "EmptySet"
 
 
+@pytest.mark.parametrize("left", [r"x+\frac{x}{x}+x", r"\frac{x}{x}+x+x"])
+def test_unrestricted_siblings_preserve_the_denominator_exclusion(left):
+    original = parse_restricted_latex(left)
+    simplified = parse_restricted_latex("2x+1")
+    real = verify_equivalence(original, simplified, {"variables": {"x": "real"}})
+    assert (real.status, real.relation) == ("contradicted", "defined_domain_changed")
+    # 当前符号引擎无法判定这两个整数域集合相等，不能用化简结果放行。
+    integer = verify_equivalence(original, simplified, {"variables": {"x": "integer"}})
+    assert (integer.status, integer.relation) == ("uncertain", "domain_not_resolved")
+    # 正实数本身不含零，原式与化简式在这个声明域内应当等价。
+    assert verify_equivalence(original, simplified, {"variables": {"x": "positive_real"}}).status == "verified"
+
+
 def test_radical_domain_and_unsupported_constraints_fail_closed():
     equation = parse_restricted_latex(r"\sqrt{x-2}=0")
     assert solve(equation, "x")["solution_set"] == "{2}"

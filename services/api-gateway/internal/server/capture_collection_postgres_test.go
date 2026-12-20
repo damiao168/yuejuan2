@@ -4,6 +4,7 @@ import (
 	"context"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/capture"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -216,6 +217,21 @@ func TestCaptureCollectionCompletionWithPostgresTestDatabase(t *testing.T) {
 	}
 	if _, err = store.CompleteCollection(ctx, f.TenantID, f.ExamID, f.AdminID, input); err != nil {
 		t.Fatalf("same command must recover: %v", err)
+	}
+	// 即使 HTTP 传输层没有键，也应按正文命令恢复原回执。收卷成功本身已经推进当前版本。
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := e2eExpectStatus(t, router, http.MethodPost, "/api/v1/exams/"+f.ExamID+"/complete-collection", token, string(body), http.StatusOK)
+	var recovered struct{ Summary capture.CollectionSummary }
+	if err := json.Unmarshal(replay.Body.Bytes(), &recovered); err != nil {
+		t.Fatal(err)
+	}
+	if replay.Header().Get("Idempotency-Replayed") != "" || recovered.Summary.ExamID != f.ExamID ||
+		!recovered.Summary.Closed || recovered.Summary.Revision <= input.Revision ||
+		recovered.Summary.Revision != done.Revision || recovered.Summary.ReadyCount != done.ReadyCount {
+		t.Fatalf("expected the original collection receipt without a transport key, got %+v", recovered.Summary)
 	}
 	if _, err = db.Exec(`UPDATE capture_file SET updated_at=now() WHERE id=$1::uuid`, failedID); err == nil {
 		t.Fatal("late result must not reactivate excluded source")

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Form, Input, InputNumber, Modal, Select, Space, type TableColumnsType } from "antd";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { getUserErrorMessage } from "../../../api/client";
-import { createClass, createGrade, deleteClass, deleteGrade, updateClass, updateGrade, listAcademicYears, listClasses, listGrades, listSchools, listStudents, type AcademicYear, type Grade, type School, type SchoolClass, type Student } from "../../../api/org";
+import { createClass, createGrade, deleteClass, deleteGrade, updateClass, updateGrade, listClasses, listGrades, listSchools, listStudents, type Grade, type School, type SchoolClass, type Student } from "../../../api/org";
 import type { SessionUser } from "../../../auth/session";
-import { ErrorState, LoadingState } from "../../../components/PageState";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
-import { StatusTag } from "../../../components/StatusTag";
+import { ErrorState, LoadingState } from "../../../components/common/PageState";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { classCohortLabel, classLocalName, gradeCohortGroups, gradeCohortKey, gradeCohortLabel, gradeCurrentLevelLabel, gradeCurrentLevelNumber, gradeEntryYear, gradeLevelOptions } from "../gradeCohortPresentation";
-import "../../../styles/features/class-management-cohort.css";
+import styles from "../../../styles/features/class-management-cohort.module.css";
 import { currentGradeSchoolYear, expectedGradeLevel, gradeCreationIssue, gradeEditIssue, gradeSchoolYearHint } from "../gradeCreationValidation";
 
 async function allStudents() {
@@ -39,7 +39,6 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
   if (currentScope.current !== scopeKey) { currentScope.current = scopeKey; loadVersion.current++; }
   const [schools, setSchools] = useState<School[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
-  const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [studentCountComplete, setStudentCountComplete] = useState(true);
@@ -67,11 +66,10 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
     const version = ++loadVersion.current;
     setLoading(true); setError("");
     try {
-      const [schoolResult, gradeResult, classResult, studentResult, yearResult] = await Promise.all([listSchools(), listGrades(canChooseSchool ? undefined : fixedSchoolId || undefined), listClasses(), allStudents(), listAcademicYears(canChooseSchool ? undefined : fixedSchoolId || undefined)]);
+      const [schoolResult, gradeResult, classResult, studentResult] = await Promise.all([listSchools(), listGrades(canChooseSchool ? undefined : fixedSchoolId || undefined), listClasses(), allStudents()]);
       if (version !== loadVersion.current) return;
       setSchools(schoolResult.schools.filter(item => item.status === "active"));
       setGrades(gradeResult.grades);
-      setAcademicYears(yearResult.academic_years);
       setClasses(classResult.classes);
       setStudents(studentResult.rows);
       setStudentCountComplete(studentResult.complete);
@@ -82,12 +80,12 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
 
   const currentSchoolId = canChooseSchool ? (schools.some(school => school.id === scopeSchoolId) ? scopeSchoolId : schools[0]?.id || "") : fixedSchoolId;
   const creationSchoolId = canChooseSchool ? gradeSchool || currentSchoolId : currentSchoolId;
-  const creationYear = currentGradeSchoolYear(academicYears, creationSchoolId);
+  const creationYear = currentGradeSchoolYear(schools, creationSchoolId);
   const calculatedLevel = expectedGradeLevel(gradeStage, gradeYear, creationYear);
   const newGradeIssue = gradeCreationIssue({ schoolId: creationSchoolId, stage: gradeStage, entryYear: gradeYear, schoolYear: creationYear, grades, ready: !loading && !error });
   const editedGrade = editTarget?.kind === "grade" ? editTarget.value : undefined;
-  const editSchoolYear = currentGradeSchoolYear(academicYears, editedGrade?.school_id ?? currentSchoolId);
-  const expectedEditLevel = editedGrade ? expectedGradeLevel(editedGrade.education_stage, gradeEntryYear(editedGrade) ?? 0, editSchoolYear) : undefined;
+  const editSchoolYear = currentGradeSchoolYear(schools, editedGrade?.school_id ?? currentSchoolId);
+  const expectedEditLevel = editedGrade ? expectedGradeLevel(editedGrade.education_stage, gradeEntryYear(editedGrade), editSchoolYear) : undefined;
   const editIssue = editedGrade ? gradeEditIssue({ schoolId: editedGrade.school_id, stage: editedGrade.education_stage, entryYear: gradeEntryYear(editedGrade), schoolYear: editSchoolYear, grades, ready: !loading && !error, grade: editedGrade, level: editedLevel }) : undefined;
   useEffect(() => { if (dialog === "grade") gradeForm.setFieldsValue({ level_no: calculatedLevel }); }, [dialog, calculatedLevel, gradeForm]);
   const visibleGroups = useMemo(() => gradeCohortGroups(grades.filter(grade => grade.school_id === currentSchoolId)), [grades, currentSchoolId]);
@@ -165,7 +163,7 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
   async function submitGrade(values: GradeValues) {
     if (!currentSchoolId || saving) return;
     const schoolId = canChooseSchool ? values.school_id : currentSchoolId;
-    const schoolYear = currentGradeSchoolYear(academicYears, schoolId);
+    const schoolYear = currentGradeSchoolYear(schools, schoolId);
     const issue = gradeCreationIssue({ schoolId, stage: values.education_stage, entryYear: values.entry_year, schoolYear, grades, ready: !loading && !error });
     if (issue) { message.error(issue.message); return; }
     const level = expectedGradeLevel(values.education_stage, values.entry_year, schoolYear)!;
@@ -187,16 +185,16 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
   if (loading && !grades.length) return <LoadingState label="正在加载年级与班级" />;
   if (error && !grades.length) return <ErrorState message={error} onRetry={() => void load()} />;
   if (!canChooseSchool && !fixedSchoolId) return <ErrorState message="当前账号尚未确定本校管理范围，请重新登录或联系管理员核对。" onRetry={() => void load()} />;
-  return <div className="member-management-page class-management-page class-cohort-page">
-    <section className="member-management-heading"><div><h1>年级与班级</h1><p>按固定入学届别管理班级；当前年级按学校学年对应校正。</p></div><Space wrap><Button icon={<RefreshCw size={15} />} loading={loading} onClick={() => void load()}>刷新</Button><Button disabled={!currentSchoolId || saving || loading || Boolean(error)} onClick={() => { gradeForm.resetFields(); gradeForm.setFieldsValue({ school_id: currentSchoolId, entry_year: currentGradeSchoolYear(academicYears, currentSchoolId), education_stage: "senior" }); setDialog("grade"); }}>新增年级</Button><Button type="primary" icon={<Plus size={15} />} disabled={!selectedGrade || saving} onClick={() => { classForm.resetFields(); setDialog("class"); }}>新增班级</Button></Space></section>
+  return <div className={`member-management-page class-management-page ${styles.page}`}>
+    <section className="member-management-heading"><div><h1>年级与班级</h1><p>按固定入学届别管理班级；当前年级按学校学年对应校正。</p></div><Space wrap><Button icon={<RefreshCw size={15} />} loading={loading} onClick={() => void load()}>刷新</Button><Button disabled={!currentSchoolId || saving || loading || Boolean(error)} onClick={() => { gradeForm.resetFields(); gradeForm.setFieldsValue({ school_id: currentSchoolId, entry_year: currentGradeSchoolYear(schools, currentSchoolId), education_stage: "senior" }); setDialog("grade"); }}>新增年级</Button><Button type="primary" icon={<Plus size={15} />} disabled={!selectedGrade || saving} onClick={() => { classForm.resetFields(); setDialog("class"); }}>新增班级</Button></Space></section>
     {error ? <Alert type="warning" showIcon message={error} /> : null}
     {actionError ? <Alert type="error" showIcon message={actionError} /> : null}
-    <div className="class-cohort-toolbar" aria-label="班级范围">
+    <div className={styles.toolbar} aria-label="班级范围">
       {canChooseSchool ? <label>学校<Select aria-label="学校" value={currentSchoolId || undefined} options={schools.map(school => ({ value: school.id, label: school.name }))} onChange={id => { setScopeSchoolId(id); setCohortKey(""); }} /></label> : null}
       <label>届别年级<Select aria-label="届别年级" value={selectedGroup?.key} placeholder="请选择届别年级" options={visibleGroups.map(group => ({ value: group.key, label: gradeCohortLabel(group.grade) }))} onChange={setCohortKey} /></label>
       <span className="muted-cell">{visibleClasses.length} 个班级</span>
     </div>
-    <section className="member-table-section class-cohort-table"><div className="section-head"><div><h2>{gradeCohortLabel(selectedGrade)}</h2><p>{selectedGrade ? `${currentSchoolName} · 入学届别保持不变` : "请先新增年级"}</p></div>{selectedGrade ? <Space wrap><Button size="small" disabled={saving} onClick={() => openEdit({ kind: "grade", value: selectedGrade })}>编辑年级</Button><Button danger size="small" icon={<Trash2 size={14} />} disabled={saving} onClick={() => confirmDelete({ kind: "grade", value: selectedGrade })}>删除年级</Button></Space> : null}</div><ResponsiveTable className="dense-data-table" rowKey="id" size="small" columns={columns} dataSource={visibleClasses} pagination={{ pageSize: 20, showSizeChanger: false }} /></section>
+    <section className={`member-table-section ${styles.table}`}><div className="section-head"><div><h2>{gradeCohortLabel(selectedGrade)}</h2><p>{selectedGrade ? `${currentSchoolName} · 入学届别保持不变` : "请先新增年级"}</p></div>{selectedGrade ? <Space wrap><Button size="small" disabled={saving} onClick={() => openEdit({ kind: "grade", value: selectedGrade })}>编辑年级</Button><Button danger size="small" icon={<Trash2 size={14} />} disabled={saving} onClick={() => confirmDelete({ kind: "grade", value: selectedGrade })}>删除年级</Button></Space> : null}</div><ResponsiveTable className="dense-data-table" rowKey="id" size="small" columns={columns} dataSource={visibleClasses} pagination={{ pageSize: 20, showSizeChanger: false }} /></section>
     <Modal title={editTarget?.kind === "grade" ? "编辑年级" : "编辑班级"} open={Boolean(editTarget)} okText="保存" cancelText="取消" confirmLoading={saving} maskClosable={!saving} closable={!saving} okButtonProps={{ disabled: Boolean(editIssue) }} cancelButtonProps={{ disabled: saving }} onOk={() => editForm.submit()} onCancel={() => { if (!saving) setEditTarget(null); }}>
       <Form name="organization-edit" form={editForm} layout="vertical" disabled={saving} requiredMark={false} onFinish={values => void saveEdit(values)}>
         {editTarget?.kind === "grade" ? <Form.Item label="入学届别"><Input aria-label="入学届别" readOnly value={`${gradeEntryYear(editTarget.value) ?? "未设置"}级`} /></Form.Item> : <Form.Item label="所属届别年级"><Input aria-label="所属届别年级" readOnly value={gradeCohortLabel(selectedGrade)} /></Form.Item>}
@@ -207,7 +205,7 @@ export function ClassManagementPage({ currentUser }: Readonly<{ currentUser: Ses
       </Form>
     </Modal>
     <Modal title="新增年级" open={dialog === "grade"} footer={null} destroyOnHidden onCancel={() => { if (!saving) setDialog(null); }}><Form name="organization-create-grade" form={gradeForm} layout="vertical" disabled={saving} onFinish={values => void submitGrade(values)} initialValues={{ school_id: currentSchoolId, entry_year: creationYear, education_stage: "senior" }}>
-      <Alert type={newGradeIssue ? "warning" : "info"} showIcon message={newGradeIssue ? `当前${creationYear}—${creationYear + 1}学年。${newGradeIssue.message}` : gradeSchoolYearHint(creationYear, gradeStage)} />
+      <Alert type={newGradeIssue ? "warning" : "info"} showIcon message={gradeSchoolYearHint(creationYear, gradeStage, newGradeIssue?.message)} />
       <Form.Item name="school_id" label="学校" hidden={!canChooseSchool} rules={[{ required: true }]}><Select options={schools.map(item => ({ value: item.id, label: item.name }))} /></Form.Item>
       <Form.Item name="education_stage" label="学段" rules={[{ required: true }]}><Select options={[{ value: "junior", label: "初中" }, { value: "senior", label: "高中" }]} /></Form.Item>
       <Form.Item name="entry_year" label="入学年份（届别）" extra="例如2026级，此届别不会随年份或当前年级自动变化。" rules={[{ required: true, message: "请填写入学年份" }, { type: "integer", min: 1900, max: 2100, message: "请填写1900至2100之间的入学年份" }]}><InputNumber min={1900} max={2100} precision={0} /></Form.Item>

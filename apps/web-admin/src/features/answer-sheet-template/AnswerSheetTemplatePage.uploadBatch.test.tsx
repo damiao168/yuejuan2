@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { UploadProps } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AnswerSheetTemplatePage } from "../../pages/AnswerSheetTemplatePage";
+import { AnswerSheetTemplatePage } from "./AnswerSheetTemplatePage";
 import { answerQuestion, answerSource, answerTemplate } from "./testing/answerSheetFixtures";
 import type { TemplatePageViewState } from "./view/templateViewTypes";
 import type { useTemplateEditor } from "./editor/useTemplateEditor";
@@ -42,7 +42,7 @@ vi.mock("../../api/answerSheetTemplateLibrary", () => ({
   instantiateAnswerSheetTemplate: vi.fn(), publishAnswerSheetTemplate: vi.fn()
 }));
 vi.mock("./library/TemplateLibraryPanel", () => ({ TemplateLibraryPanel: ({ canCollect }: { canCollect: boolean }) => { mocks.libraryCanCollect = canCollect; return null; } }));
-vi.mock("../../components/PageState", () => ({ EmptyState: () => null, LoadingState: () => null, ErrorState: () => null }));
+vi.mock("../../components/common/PageState", () => ({ EmptyState: () => null, LoadingState: () => null, ErrorState: () => null }));
 vi.mock("../../router/useUnsavedChangesGuard", () => ({ useUnsavedChangesGuard: () => undefined }));
 vi.mock("./editor/useTemplateEditor", () => ({ useTemplateEditor: (input: Parameters<typeof useTemplateEditor>[0]) => {
   mocks.editorInput = input;

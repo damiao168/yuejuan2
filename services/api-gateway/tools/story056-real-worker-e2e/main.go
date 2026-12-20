@@ -12,11 +12,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 const (
@@ -90,19 +93,52 @@ func main() {
 	if err := client.login(ctx, "platform", "platform_admin", cfg.adminPassword); err != nil {
 		fatalf("authenticate isolated E2E platform admin: %v", err)
 	}
+	admin := client.currentUser()
+	tenant, err := uuid.Parse(stringField(admin, "tenant_id"))
+	adminID := stringField(admin, "id")
+	if err != nil || tenant == uuid.Nil || adminID == "" {
+		fatalf("platform admin login response lacks tenant or user id")
+	}
+	tenantID := tenant.String()
+	database, err := openTenantDatabase(cfg.postgresDSN, tenant)
+	if err != nil {
+		fatalf("open isolated PostgreSQL database: %v", err)
+	}
+	defer database.Close()
+	if err := database.PingContext(ctx); err != nil {
+		fatalf("connect isolated PostgreSQL database: %v", err)
+	}
 
 	switch *phase {
 	case "seed":
-		if err := seed(ctx, cfg, client); err != nil {
+		if err := seed(ctx, cfg, client, database, tenantID, adminID); err != nil {
 			fatalf("seed STORY-056 real-worker fixture: %v", err)
 		}
 		fmt.Printf("{\"phase\":\"seed\",\"result\":\"ready\",\"scope\":\"omr-worker-only\",\"upstream_registration\":\"direct-sql-fixture\",\"run_key\":%q}\n", cfg.runKey)
 	case "verify":
-		if err := verify(ctx, cfg, client); err != nil {
+		if err := verify(ctx, cfg, client, database, tenantID); err != nil {
 			fatalf("verify STORY-056 real-worker fixture: %v", err)
 		}
 		fmt.Printf("{\"phase\":\"verify\",\"result\":\"passed\",\"scope\":\"omr-worker-only\",\"upstream_registration\":\"direct-sql-fixture\",\"run_key\":%q}\n", cfg.runKey)
 	}
+}
+
+func openTenantDatabase(dsn string, tenant uuid.UUID) (*sql.DB, error) {
+	connConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	// 隔离库使用所有者凭据连接。预置和验收均以运行角色访问登录返回的租户，以实际验证行策略。
+	return stdlib.OpenDB(*connConfig, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET ROLE edugrade_tenant_runtime`)
+		if err == nil {
+			_, err = conn.Exec(ctx, `SELECT set_config('edugrade.tenant_id',$1,false)`, tenant.String())
+		}
+		if err != nil {
+			_ = conn.Close(ctx)
+		}
+		return err
+	})), nil
 }
 
 func loadSettings() (settings, error) {
@@ -128,14 +164,7 @@ func loadSettings() (settings, error) {
 	return cfg, nil
 }
 
-func seed(ctx context.Context, cfg settings, client *apiClient) error {
-	admin := client.currentUser()
-	tenantID := stringField(admin, "tenant_id")
-	adminID := stringField(admin, "id")
-	if tenantID == "" || adminID == "" {
-		return errors.New("platform admin login response lacks tenant or user id")
-	}
-
+func seed(ctx context.Context, cfg settings, client *apiClient, database *sql.DB, tenantID, adminID string) error {
 	if _, err := client.json(ctx, http.MethodPost, "/api/v1/users", map[string]any{
 		"username":     cfg.workerUser,
 		"display_name": "STORY-056 isolated page-processing worker",
@@ -279,7 +308,7 @@ func seed(ctx context.Context, cfg settings, client *apiClient) error {
 		return fmt.Errorf("upload real answer source asset: %w", err)
 	}
 	templateIdentity := lockedTemplate{id: templateID, contentHash: templateHash}
-	registration, err := seedRegistrationFixture(ctx, cfg.postgresDSN, registrationSeedScope{tenantID: tenantID, adminID: adminID, examID: examID, studentID: studentID}, templateIdentity, sourceAsset)
+	registration, err := seedRegistrationFixtureDB(ctx, database, registrationSeedScope{tenantID: tenantID, adminID: adminID, examID: examID, studentID: studentID}, templateIdentity, sourceAsset)
 	if err != nil {
 		return err
 	}
@@ -295,7 +324,7 @@ func seed(ctx context.Context, cfg settings, client *apiClient) error {
 	if err != nil {
 		return fmt.Errorf("upload registered answer crop evidence: %w", err)
 	}
-	segmentID, err := completeRegistrationAndSeedSegment(ctx, cfg.postgresDSN, tenantID, questionID, templateIdentity, registration, registrationAssets{registered: registeredAsset, crop: cropAsset})
+	segmentID, err := completeRegistrationAndSeedSegmentDB(ctx, database, tenantID, questionID, templateIdentity, registration, registrationAssets{registered: registeredAsset, crop: cropAsset})
 	if err != nil {
 		return err
 	}
@@ -316,19 +345,13 @@ func seed(ctx context.Context, cfg settings, client *apiClient) error {
 	return nil
 }
 
-func verify(ctx context.Context, cfg settings, client *apiClient) error {
-	db, err := sql.Open("pgx", cfg.postgresDSN)
-	if err != nil {
-		return fmt.Errorf("open isolated PostgreSQL database: %w", err)
-	}
-	defer db.Close()
-
+func verify(ctx context.Context, cfg settings, client *apiClient, database *sql.DB, tenantID string) error {
 	var runID, omrRunID, runStatus, omrStatus, decision, runtimeStatus, overlayID, overlayOwnerType, overlayOwnerID, overlayHash, overlayVisibility, registrationID, registrationStatus, cropOwnerType, cropOwnerID, autoConfirmReason, profileVersion, referenceID, referenceSHA256, referenceFileSHA256, reviewReason string
 	var selectedRaw []byte
 	var autoConfirmed int
 	var autoConfirmEligible bool
 	var score float64
-	err = db.QueryRowContext(ctx, `
+	err := database.QueryRowContext(ctx, `
 SELECT r.id::text, r.status, r.auto_confirmed_count,
 	       o.id::text, o.status, COALESCE(o.decision,''), o.selected_options,
 	       COALESCE(o.overlay_file_asset_id::text,''), COALESCE(wt.status,''), o.auto_confirm_eligible,o.auto_confirm_reason,
@@ -350,8 +373,8 @@ LEFT JOIN question_grade g ON g.tenant_id=o.tenant_id AND g.scoring_run_id=r.id
   AND g.answer_segment_id=o.answer_segment_id AND g.is_current AND g.deleted_at IS NULL
 LEFT JOIN review_task rt ON rt.tenant_id=o.tenant_id AND rt.scoring_run_id=r.id AND rt.answer_segment_id=o.answer_segment_id
   AND rt.source='omr_ambiguous' AND rt.status IN ('pending','assigned','in_progress','returned') AND rt.deleted_at IS NULL
-WHERE t.code='platform' AND r.idempotency_key=$1 AND r.deleted_at IS NULL
-	`, cfg.runKey).Scan(&runID, &runStatus, &autoConfirmed, &omrRunID, &omrStatus, &decision, &selectedRaw, &overlayID, &runtimeStatus, &autoConfirmEligible, &autoConfirmReason, &profileVersion, &referenceID, &referenceSHA256, &referenceFileSHA256, &score, &registrationID, &registrationStatus, &cropOwnerType, &cropOwnerID, &overlayOwnerType, &overlayOwnerID, &overlayHash, &overlayVisibility, &reviewReason)
+WHERE r.tenant_id=$1::uuid AND t.code='platform' AND r.idempotency_key=$2 AND r.deleted_at IS NULL
+	`, tenantID, cfg.runKey).Scan(&runID, &runStatus, &autoConfirmed, &omrRunID, &omrStatus, &decision, &selectedRaw, &overlayID, &runtimeStatus, &autoConfirmEligible, &autoConfirmReason, &profileVersion, &referenceID, &referenceSHA256, &referenceFileSHA256, &score, &registrationID, &registrationStatus, &cropOwnerType, &cropOwnerID, &overlayOwnerType, &overlayOwnerID, &overlayHash, &overlayVisibility, &reviewReason)
 	if err != nil {
 		return fmt.Errorf("read real worker result: %w", err)
 	}

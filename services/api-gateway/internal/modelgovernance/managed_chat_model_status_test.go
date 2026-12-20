@@ -19,7 +19,7 @@ func TestSchoolChatModelCapacityUsesEffectiveApplicationPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		handler := NewHandler(store, nil, nil, testBaseline())
+		handler := NewHandler(store, nil, nil)
 		user := auth.User{ID: uuid.NewString(), TenantID: school, Roles: []string{"school_admin"}}
 		response := performHandlerRequest(t, user, http.MethodGet, "/api/v1/ai-chat/model", "", handler.GetManagedChatModel)
 		var payload struct {

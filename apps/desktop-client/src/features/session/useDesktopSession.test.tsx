@@ -22,7 +22,11 @@ vi.mock("../../lib/localRuntime", () => ({
   deleteStoredCredentials: vi.fn()
 }));
 
-describe("desktop logout", () => {
+function unauthorizedResponse() {
+  return new Response(JSON.stringify({ error: { code: "unauthenticated" } }), { status: 401 });
+}
+
+describe("desktop session lifecycle", () => {
   let root: Root;
   let container: HTMLDivElement;
   let current: ReturnType<typeof useDesktopSession>;
@@ -46,6 +50,7 @@ describe("desktop logout", () => {
   afterEach(async () => {
     await act(async () => { root.unmount(); });
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   async function mountAndLogin() {
@@ -57,6 +62,60 @@ describe("desktop logout", () => {
     await act(async () => { await current.handleLogin(); });
     expect(current.token).toBe("active-bearer");
   }
+
+  it("clears the current desktop identity and native lease once across concurrent 401s", async () => {
+    await mountAndLogin();
+    vi.stubGlobal("fetch", vi.fn(async () => unauthorizedResponse()));
+
+    await act(async () => {
+      await Promise.allSettled([
+        current.client.request("/api/v1/review-tasks"),
+        current.client.requestBlob("/api/v1/files/file-1/download")
+      ]);
+    });
+
+    expect(current.token).toBeNull();
+    expect(current.user).toBeNull();
+    expect(current.expiresAt).toBeNull();
+    expect(current.durableScopeKey).toBe("");
+    expect(current.sessionExpired).toBe(true);
+    expect(current.authError).toBe("登录状态已失效，请重新登录");
+    expect(durable.clearDurableSession).toHaveBeenCalledTimes(2);
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  it("does not invalidate a new login when the previous bearer receives a delayed 401", async () => {
+    await mountAndLogin();
+    let resolveOldRequest!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { resolveOldRequest = resolve; })));
+
+    const oldRequest = current.client.request("/api/v1/review-tasks").catch((error) => error);
+    auth.login.mockResolvedValueOnce({
+      access_token: "new-bearer",
+      expires_at: "2030-01-01T00:00:00Z",
+      user: { id: "user-2", tenant_id: "tenant-2", username: "other", tenant_code: "other" }
+    });
+    durable.bindDurableSession.mockResolvedValueOnce("scope-2");
+    await act(async () => { await current.handleLogin(); });
+    await act(async () => { resolveOldRequest(unauthorizedResponse()); await oldRequest; });
+
+    expect(current.token).toBe("new-bearer");
+    expect(current.user?.id).toBe("user-2");
+    expect(current.durableScopeKey).toBe("scope-2");
+    expect(current.sessionExpired).toBe(false);
+    expect(durable.clearDurableSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards an online identity mismatch even when native cleanup fails", async () => {
+    await mountAndLogin();
+    auth.getCurrentUser.mockResolvedValueOnce({ user: { id: "other-user", tenant_id: "other-tenant" } });
+    durable.clearDurableSession.mockRejectedValueOnce(new Error("native clear failed"));
+    await act(async () => { await current.handleCheckSession(); });
+    expect(current.token).toBeNull();
+    expect(current.user).toBeNull();
+    expect(current.durableScopeKey).toBe("");
+    expect(current.authError).toContain("服务端身份已变化");
+  });
 
   it("revokes the active bearer before clearing local state", async () => {
     await mountAndLogin();

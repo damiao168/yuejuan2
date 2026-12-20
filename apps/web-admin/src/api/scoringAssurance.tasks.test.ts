@@ -9,9 +9,11 @@ const task = { ...source, id: "task-a", tenant_id: "school-a", question_no: "3",
 describe("治理任务关联目录边界", () => {
   it("请求冻结学校与题目，结果仅保留同题同答卷任务，游标继续查找不扩大范围", async () => {
     const request = vi.spyOn(apiClient, "request").mockResolvedValue({ tasks: [task, { ...task, id: "another-answer", answer_segment_id: "segment-b" }, { ...task, id: "another-question", question_id: "question-b" }], has_more: true, next_cursor: "next-1" });
-    const response = await listDisagreementReviewTasks("school-a", source, "cursor-a");
+    const signal = new AbortController().signal;
+    const response = await listDisagreementReviewTasks("school-a", source, "cursor-a", signal);
     const url = new URL(request.mock.calls[0][0], "https://app.example.test");
     expect(Object.fromEntries(url.searchParams)).toEqual({ tenant_id: "school-a", exam_id: "exam-a", question_id: "question-a", limit: "100", cursor: "cursor-a" });
+    expect(request.mock.calls[0][1]?.signal).toBe(signal);
     expect(response.tasks).toEqual([task]);
     expect(response.next_cursor).toBe("next-1");
   });

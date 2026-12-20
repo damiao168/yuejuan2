@@ -5,7 +5,7 @@ import hashlib
 import json
 import socket
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from grading_agent import managed_model
@@ -16,6 +16,7 @@ from grading_agent.template_analysis_diagnostics import (
 )
 from grading_agent.template_analysis_model import prepare_template_model
 from helpers import settings
+from provider_stream import provider_stream, request_body
 
 _PRIVATE = "PRIVATE_SYNTHETIC_REQUEST_VALUE"
 _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["candidates"],
@@ -32,23 +33,9 @@ def digest(value):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def stub_https(monkeypatch, provider_response):
-    # 继续走公开传输函数及响应读取；只有 DNS/TLS socket 被替换，不会连接真实供应商。
-    addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
-    raw = json.dumps(provider_response).encode()
-    response = Mock(status=200, headers={"Content-Type": "application/json", "Content-Length": str(len(raw))})
-    response.read.return_value = raw
-    connection = Mock()
-    connection.getresponse.return_value = response
-    monkeypatch.setattr(managed_model.socket, "getaddrinfo", Mock(return_value=addresses))
-    monkeypatch.setattr(managed_model, "_validated_tls_context", lambda: object())
-    monkeypatch.setattr(managed_model.http.client, "HTTPSConnection", Mock(return_value=connection))
-    return connection
-
-
 @pytest.mark.parametrize("adapter,mode", [("openai_compatible", "json_object"),
                                           ("dashscope_native", "schema_in_prompt")])
-def test_template_diagnostics_observe_final_transformed_transport_without_request_content(adapter, mode, monkeypatch, caplog):
+def test_template_diagnostics_observe_final_transformed_transport_without_request_content(adapter, mode, caplog):
     content = '{"candidates":[]}'
     choice = {"finish_reason": "stop", "message": {"role": "assistant", "content": content}}
     provider = {"choices": [choice]}
@@ -56,7 +43,6 @@ def test_template_diagnostics_observe_final_transformed_transport_without_reques
         choice["message"]["content"] = [{"text": content}]
         provider = {"request_id": "synthetic-provider", "output": {"choices": [choice]},
                     "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
-    connection = stub_https(monkeypatch, provider)
     config = {"adapter_type": adapter, "api_key": "synthetic-key-at-least-sixteen", "model_name": "synthetic-vision",
               "model_version": "fixed-v1", "base_url": "https://models.example.test/v1"}
     if adapter == "dashscope_native":
@@ -69,9 +55,9 @@ def test_template_diagnostics_observe_final_transformed_transport_without_reques
     original = copy.deepcopy(messages)
     record = trace()
     record.bind_request(messages, _SCHEMA, prompt_variant="v7-evidence")
-    with record.active():
+    with record.active(), provider_stream(body=json.dumps(provider).encode()) as stream:
         assert model.request_structured("synthetic", messages, _SCHEMA, "template") == {"candidates": []}
-    actual = json.loads(connection.request.call_args.kwargs["body"])
+    actual = json.loads(request_body(stream))
     actual_messages = actual["messages"] if adapter == "openai_compatible" else actual["input"]["messages"]
     actual_system = actual_messages[0]["content"]
     if adapter == "dashscope_native":
@@ -88,8 +74,6 @@ def test_template_diagnostics_observe_final_transformed_transport_without_reques
     assert _PRIVATE not in json.dumps(record.metadata)
     assert config["api_key"] not in json.dumps(record.metadata)
     assert _PRIVATE not in caplog.text and config["api_key"] not in caplog.text
-    connection.request.assert_called_once()
-    connection.close.assert_called_once()
 
 
 def test_full_page_and_crop_transport_images_remain_separate_without_raw_content():
@@ -138,21 +122,19 @@ def test_malformed_diagnostic_input_sets_fixed_failure_without_private_value_or_
 
 def test_rejected_private_destination_is_not_misreported_as_transport_prepared(monkeypatch):
     record = trace()
-    monkeypatch.setattr(managed_model.socket, "getaddrinfo", Mock(return_value=[
+    monkeypatch.setattr(managed_model.anyio, "getaddrinfo", AsyncMock(return_value=[
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]))
     with record.active(), pytest.raises(AgentError):
         managed_model.public_json_transport("https://models.example.test/v1", {}, {}, 1)
     assert "provider_request" not in record.metadata
 
 
-def test_failed_send_keeps_prepared_stage_without_claiming_delivery(monkeypatch):
-    connection = stub_https(monkeypatch, {})
-    connection.request.side_effect = OSError(_PRIVATE)
+def test_failed_send_keeps_prepared_stage_without_claiming_delivery():
     record = trace()
-    with record.active(), pytest.raises(OSError):
+    with record.active(), provider_stream() as stream, pytest.raises(OSError):
+        stream.write.side_effect = OSError(_PRIVATE)
         managed_model.public_json_transport("https://models.example.test/v1", {
             "messages": [], "response_format": {"type": "json_object"}}, {}, 1)
     assert record.metadata["provider_request"]["stage"] == "transport_prepared"
     assert "delivered" not in json.dumps(record.metadata)
     assert _PRIVATE not in json.dumps(record.metadata)
-    connection.close.assert_called_once()

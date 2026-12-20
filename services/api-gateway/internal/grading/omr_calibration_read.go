@@ -20,6 +20,7 @@ ORDER BY created_at DESC`, tenantID, templateID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	out := []OMRCalibrationSession{}
 	for rows.Next() {
 		var item OMRCalibrationSession

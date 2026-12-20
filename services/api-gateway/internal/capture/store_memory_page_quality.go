@@ -18,6 +18,47 @@ func (s *MemoryStore) ListPages(_ context.Context, tenantID, batchID string) ([]
 	return out, nil
 }
 
+// ListPagesAfter 使用与 PostgreSQL 相同的筛选和游标顺序。
+func (s *MemoryStore) ListPagesAfter(_ context.Context, tenantID, batchID string, filter BatchPageFilter, limit int) ([]Page, error) {
+	if limit < 1 || limit > capturePageMaxLimit+1 {
+		return nil, ErrInvalidInput
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []Page{}
+	for _, page := range s.pages {
+		if page.TenantID != tenantID || page.CaptureBatchID != batchID || !filter.includes(page) {
+			continue
+		}
+		if filter.After.ID != "" {
+			if filter.UseSequence {
+				if page.SequenceNo < filter.AfterSequence || (page.SequenceNo == filter.AfterSequence && page.ID <= filter.After.ID) {
+					continue
+				}
+			} else if page.CreatedAt.Before(filter.After.CreatedAt) || (page.CreatedAt.Equal(filter.After.CreatedAt) && page.ID <= filter.After.ID) {
+				continue
+			}
+		}
+		out = append(out, page)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if filter.UseSequence {
+			if out[i].SequenceNo != out[j].SequenceNo {
+				return out[i].SequenceNo < out[j].SequenceNo
+			}
+			return out[i].ID < out[j].ID
+		}
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *MemoryStore) GetPageBySubmissionPageID(_ context.Context, tenantID, submissionPageID string) (Page, error) {
 	if submissionPageID == "" {
 		return Page{}, ErrInvalidInput

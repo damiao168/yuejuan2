@@ -108,6 +108,23 @@ test("type declarations preserve exact composition text and schema declaration o
   ].join("\n"));
 });
 
+test("CSV uploads keep the original text and optional command key while the receipt uses JSON", () => {
+  const client = generateClient({
+    paths: {
+      "/students/import": { post: {
+        operationId: "importRoster",
+        parameters: [{ in: "header", name: "Idempotency-Key", schema: { type: "string" } }],
+        requestBody: { required: true, content: { "text/csv": { schema: { type: "string" } } } },
+        responses: { 200: { content: { "application/json": { schema: { type: "integer" } } } } },
+      } },
+    },
+  });
+  assert.ok(client.includes('"importRoster": { args: { headers?: { "Idempotency-Key"?: string; }; body: string; signal?: AbortSignal; }; response: number; };'));
+  assert.ok(client.includes('body: args.body as BodyInit, headers: { "Content-Type": "text/csv; charset=utf-8"'));
+  assert.ok(client.includes("this.transport.request(requestPath,"));
+  assert.ok(!client.includes("JSON.stringify(args.body)"));
+});
+
 test("client generation retains schema-name boundaries and binary, JSON and header text", () => {
   const spec = {
     components: { schemas: { Payload: { type: "string" }, Payload2: { type: "object" }, Unused: { type: "boolean" } } },

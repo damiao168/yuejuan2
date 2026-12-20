@@ -1,28 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { CapturePage, ImageQualityRun } from "../../api/capture";
-import {
-  buildQualityDimensionRows,
-  filterQualityPages,
-  qualityPageCounts,
-} from "./imageQualityModel";
-
-const pages = [
-  { id: "p1", status: "normalized", page_identity: { quality_status: "passed" } },
-  { id: "p2", status: "quality_rejected", page_identity: { quality_status: "review" } },
-  { id: "p3", status: "quality_rejected", page_identity: { quality_status: "failed" } },
-  { id: "p4", status: "queued", page_identity: { quality_status: "unchecked" } },
-] as unknown as CapturePage[];
+import type { ImageQualityRun } from "../../api/capture";
+import { buildQualityDimensionRows } from "./imageQualityModel";
 
 describe("image quality workspace model", () => {
-  it("counts page-level quality states without mixing capture failures", () => {
-    expect(qualityPageCounts(pages)).toEqual({ all: 4, attention: 2, passed: 1, pending: 1 });
-  });
-
-  it("filters the in-page quality queue", () => {
-    expect(filterQualityPages(pages, "attention").map((page) => page.id)).toEqual(["p2", "p3"]);
-    expect(filterQualityPages(pages, "passed").map((page) => page.id)).toEqual(["p1"]);
-  });
-
   it("reads all seven explainable dimensions in the product order", () => {
     const run = {
       quality_report: {

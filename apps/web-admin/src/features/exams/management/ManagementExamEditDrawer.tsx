@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select } from "antd";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Alert, App, Button, Descriptions, Form, Input, Select } from "antd";
 import { Save } from "lucide-react";
 import { getUserErrorMessage } from "../../../api/client";
 import { updateManagementExam, type ManagementExam, type ManagementExamUpdate } from "../../../api/exams";
@@ -7,8 +7,10 @@ import type { SchoolClass } from "../../../api/org";
 import { examSubjectLabel } from "../../../constants/examStatus";
 import { canEditManagementDefaultClasses, managementDefaultClassesHelp, managementEditPayload, type ManagementEditValues } from "./managementPresentation";
 import { isManagementCommandUncertain } from "./managementCommand";
+import { usePageInteractive } from "../../../components/common/pageReadiness";
+import { ManagementExamRouteDrawer } from "./ManagementExamRouteDrawer";
 
-export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName, focusTarget, onClose, onSaved }: Readonly<{
+export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName, focusTarget, onClose, onSaved, returnFocus }: Readonly<{
   exam: ManagementExam | null;
   classes: SchoolClass[];
   schoolName?: string;
@@ -16,12 +18,15 @@ export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName,
   focusTarget?: "scope";
   onClose: () => void;
   onSaved: () => Promise<void>;
+  returnFocus: () => void;
 }>) {
   const { message } = App.useApp();
   const [form] = Form.useForm<ManagementEditValues>();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const [classSelectOpen, setClassSelectOpen] = useState(false);
+  const interactive = usePageInteractive();
   const command = useRef<{ id: string; payload: ManagementExamUpdate } | null>(null);
 
   useEffect(() => {
@@ -30,6 +35,11 @@ export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName,
     setUncertain(false);
     if (exam) form.setFieldsValue({ name: exam.name, class_ids: exam.default_class_ids ?? exam.class_ids });
   }, [exam, form]);
+
+  useLayoutEffect(() => {
+    // 班级下拉另挂在 body。暂存只关闭下拉，表单中的班级选择和名称继续保留。
+    if (!interactive || !exam) setClassSelectOpen(false);
+  }, [exam, interactive]);
 
   const save = async () => {
     if (!exam || !exam.can_edit || saving) return;
@@ -63,8 +73,8 @@ export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName,
   const independent = exam?.exams.filter((subject) => !affected.some((item) => item.id === subject.id)) ?? [];
   const classesEditable = exam ? canEditManagementDefaultClasses(exam) : false;
   const allowedClasses = classes.filter((item) => item.school_id === exam?.school_id && (!exam.grade_id || item.grade_id === exam.grade_id));
-  return <Drawer title="编辑考试" open={Boolean(exam)} onClose={() => { if (!saving) onClose(); }} width={680} destroyOnHidden
-    afterOpenChange={(opened) => { if (opened && focusTarget === "scope") form.scrollToField("class_ids", { focus: true }); }}
+  return <ManagementExamRouteDrawer title="编辑考试" open={Boolean(exam)} onClose={() => { if (!saving) onClose(); }} width={680} returnFocus={returnFocus}
+    onFirstOpen={() => { if (focusTarget === "scope") form.scrollToField("class_ids", { focus: true }); }}
     extra={<Button type="primary" icon={<Save size={16} />} loading={saving} disabled={!exam?.can_edit} onClick={() => void save()}>{uncertain ? "重试保存" : "保存"}</Button>}>
     {exam ? <>
       {focusTarget === "scope" ? <Alert type="info" showIcon message="已定位本场考试的参考班级" description="核对关联年级与参考班级后，返回准备检查重新匹配评分方案；年级基础资料有误时，请联系学校考试管理员处理。" /> : null}
@@ -73,7 +83,10 @@ export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName,
       <Form form={form} layout="vertical" disabled={!exam.can_edit || saving || uncertain} preserve={false}>
         <Form.Item label="考试名称" name="name" rules={[{ required: true, whitespace: true, message: "请输入考试名称" }, { max: 200, message: "考试名称最多 200 个字符" }]}><Input /></Form.Item>
         <Form.Item label="默认参考班级" name="class_ids" rules={affected.length && (exam.default_class_ids ?? exam.class_ids).length ? [{ required: true, type: "array", min: 1, message: "请选择至少一个班级" }] : []} extra={managementDefaultClassesHelp(affected.length > 0, classesEditable)}>
-          <Select mode="multiple" optionFilterProp="label" disabled={!classesEditable || saving || uncertain} options={allowedClasses.map((item) => ({ label: `${item.name} (${item.code})`, value: item.id }))} />
+          <Select mode="multiple" optionFilterProp="label" disabled={!classesEditable || saving || uncertain}
+            open={interactive && classSelectOpen} onOpenChange={setClassSelectOpen}
+            styles={interactive ? undefined : { popup: { root: { display: "none" } } }}
+            options={allowedClasses.map((item) => ({ label: `${item.name} (${item.code})`, value: item.id }))} />
         </Form.Item>
         <Alert type="info" showIcon message="默认班级变更范围" description={<>
           <p>将影响：{affected.map((subject) => examSubjectLabel(subject.subject)).join("、") || "暂无继承默认范围的学科"}。</p>
@@ -82,5 +95,5 @@ export function ManagementExamEditDrawer({ exam, classes, schoolName, gradeName,
         </>} />
       </Form>
     </> : null}
-  </Drawer>;
+  </ManagementExamRouteDrawer>;
 }

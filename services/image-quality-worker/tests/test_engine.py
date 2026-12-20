@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -70,19 +71,48 @@ def test_unreadable_image_is_rejected() -> None:
 
 
 def test_oversized_dimensions_are_rejected_before_decode(monkeypatch) -> None:
-    class OversizedImage:
-        width = 100_000
-        height = 100_000
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, _exc_type, _exc, _traceback):
-            return None
-
-    monkeypatch.setattr("image_quality.engine.Image.open", lambda _: OversizedImage())
+    source = Mock(size=(100_000, 100_000))
+    monkeypatch.setattr(Image, "open", lambda *_args, **_kwargs: source)
     with pytest.raises(ImageQualityError, match="image_dimensions_out_of_range"):
         analyze_and_normalize(b"header")
+    source.load.assert_not_called()
+    source.close.assert_called_once()
+
+
+def test_oversized_webp_is_rejected_before_pillow_opens_decoder(monkeypatch) -> None:
+    output = io.BytesIO()
+    with Image.new("RGBA", (12, 17), (255, 255, 255, 128)) as source:
+        source.save(output, format="WEBP")
+    webp = bytearray(output.getvalue())
+    assert webp[12:16] == b"VP8X"
+    # 仅替换画布元数据，避免构造大图或执行原生像素解码。
+    webp[24:27] = (10_001 - 1).to_bytes(3, "little")
+    webp[27:30] = (5_000 - 1).to_bytes(3, "little")
+
+    def fail_to_open(*_args, **_kwargs):
+        pytest.fail("oversized WebP reached Pillow")
+
+    monkeypatch.setattr(Image, "open", fail_to_open)
+    with pytest.raises(ImageQualityError, match="image_dimensions_out_of_range"):
+        analyze_and_normalize(bytes(webp))
+
+
+def test_malformed_webp_header_is_unreadable() -> None:
+    with pytest.raises(ImageQualityError, match="unreadable_image"):
+        analyze_and_normalize(b"RIFF\x04\x00\x00\x00WEBP")
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "TIFF", "WEBP"])
+def test_supported_input_formats_keep_source_metadata(image_format: str) -> None:
+    output = io.BytesIO()
+    with Image.new("RGB", (320, 520), "white") as source:
+        source.save(output, format=image_format)
+
+    result = analyze_and_normalize(output.getvalue())
+
+    assert result.quality_report["source_format"] == image_format
+    assert result.normalization_transform["source_pixel_width"] == 320
+    assert result.normalization_transform["source_pixel_height"] == 520
 
 
 def test_detects_and_corrects_safe_small_skew() -> None:

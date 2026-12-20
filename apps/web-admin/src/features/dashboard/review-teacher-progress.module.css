@@ -1,0 +1,33 @@
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.filters :global(.ant-select) { min-width: 132px; }
+.onlineNote { margin: -4px 0 10px; color: var(--text-muted); font-size: var(--eg-font-caption); }
+.tableWrap { max-height: 360px; overflow: auto; }
+.table { min-width: 660px; }
+.table thead { position: sticky; top: 0; z-index: 1; }
+.table th:first-child { width: 21%; }
+.table th:nth-child(2) { width: 19%; }
+.table th:nth-child(3) { width: 13%; }
+.table th:nth-child(4) { width: 25%; }
+.table th:nth-child(5), .table th:nth-child(6) { width: 11%; }
+.table td { height: 44px; padding-block: 6px; }
+.table td > strong { font-weight: 500; overflow-wrap: anywhere; }
+.username { display: block; color: var(--text-muted); font-size: var(--eg-font-caption); line-height: 17px; overflow-wrap: anywhere; }
+.online { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); white-space: nowrap; }
+.online::before { width: 6px; height: 6px; border-radius: 50%; background: #aeb4be; content: ""; }
+.online:global(.is-online) { color: #168157; }
+.online:global(.is-online)::before { background: #209c6c; }
+.completion { max-width: 190px; }
+.completion > span { display: flex; justify-content: space-between; gap: 8px; line-height: 20px; }
+.completion small { color: var(--text-muted); }
+.completion progress { display: block; width: 100%; height: 4px; border: 0; border-radius: 3px; overflow: hidden; background: #edf0f4; accent-color: #1677ff; }
+.completion progress::-webkit-progress-bar { background: #edf0f4; }
+.completion progress::-webkit-progress-value { background: #1677ff; }
+.countingNote { margin-top: 10px; color: var(--text-muted); font-size: var(--eg-font-caption); }
+.countingNote summary { cursor: pointer; }
+.countingNote p { margin: 5px 0 0; }
+.empty { margin: 0; padding: 18px 0; color: var(--text-muted); border-top: 1px solid var(--border); }
+@media (max-width: 720px) {
+  .progress :global(.school-dashboard-section-head) { flex-direction: column; align-items: stretch; gap: 10px; }
+  .filters { justify-content: space-between; }
+  .progress :global(.school-dashboard-section-title) p { display: block; }
+}

@@ -30,18 +30,18 @@ func (s *correctionCallbackStore) GetRegistrationCorrectionContext(_ context.Con
 	return RegistrationCorrectionContext{ExamID: "exam", RegistrationRunID: runID}, nil
 }
 
-func (s *correctionCallbackStore) SubmitRegistrationCorrectionResultCommand(_ context.Context, tenantID, id string, input CorrectionPreviewResultInput, _ workerruntime.Store) (RegistrationCorrection, error) {
+func (s *correctionCallbackStore) SubmitRegistrationCorrectionResultCommand(_ context.Context, tenantID, id string, input CorrectionPreviewResultInput, _ workerruntime.Store) (RegistrationCorrection, bool, error) {
 	if tenantID != "tenant" || id != s.correction.ID {
-		return RegistrationCorrection{}, ErrNotFound
+		return RegistrationCorrection{}, false, ErrNotFound
 	}
 	s.command = input
 	if s.commandErr != nil {
-		return RegistrationCorrection{}, s.commandErr
+		return RegistrationCorrection{}, false, s.commandErr
 	}
 	out := s.correction
 	out.Status = "preview_ready"
 	out.PreviewRegisteredFileAssetID = input.PreviewRegisteredFileAssetID
-	return out, nil
+	return out, true, nil
 }
 
 func TestRegistrationCorrectionHTTPRejectsAssetsFromAnotherCorrection(t *testing.T) {

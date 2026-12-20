@@ -87,7 +87,7 @@ describe("题库冲突比较的内容和列表身份", () => {
     const latest = version();
     const view = render(<QuestionBankConflictComparison original={latest} latest={latest} localContent={{}} scoringDraft={{ fields: { solution: "" } }} />);
     expect(view.container.querySelector('[aria-label="解析 · 有差异"]')).toBeNull();
-    const same = view.container.querySelector<HTMLDetailsElement>(".question-bank-conflict-comparison > details")!;
+    const same = [...view.container.querySelectorAll("details")].find((details) => details.querySelector("summary")?.textContent?.endsWith("项相同内容"))!;
     expect(same.open).toBe(false);
     same.open = true;
     expect(same.querySelector('[aria-label="解析 · 相同"]')).not.toBeNull();

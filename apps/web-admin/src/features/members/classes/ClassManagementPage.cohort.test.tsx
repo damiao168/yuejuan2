@@ -6,15 +6,14 @@ import type { Grade, School, SchoolClass, Student } from "../../../api/org";
 import type { SessionUser } from "../../../auth/session";
 import { ClassManagementPage } from "./ClassManagementPage";
 
-const mocks = vi.hoisted(() => ({ schools: [] as School[], grades: [] as Grade[], classes: [] as SchoolClass[], students: [] as Student[], years: vi.fn(), confirm: vi.fn(), success: vi.fn(), error: vi.fn(), updateGrade: vi.fn(), createGrade: vi.fn(), createClass: vi.fn(), updateClass: vi.fn(), deleteGrade: vi.fn(), deleteClass: vi.fn() }));
+const mocks = vi.hoisted(() => ({ schools: [] as School[], grades: [] as Grade[], classes: [] as SchoolClass[], students: [] as Student[], confirm: vi.fn(), success: vi.fn(), error: vi.fn(), updateGrade: vi.fn(), createGrade: vi.fn(), createClass: vi.fn(), updateClass: vi.fn(), deleteGrade: vi.fn(), deleteClass: vi.fn() }));
 vi.mock("../../../api/org", () => ({
   listSchools: async () => ({ schools: mocks.schools }), listGrades: async () => ({ grades: mocks.grades }),
   listClasses: async () => ({ classes: mocks.classes }), listStudents: async () => ({ students: mocks.students, has_more: false }),
-  listAcademicYears: mocks.years,
   createClass: mocks.createClass, updateClass: mocks.updateClass, createGrade: mocks.createGrade, updateGrade: mocks.updateGrade, deleteGrade: mocks.deleteGrade, deleteClass: mocks.deleteClass
 }));
 vi.mock("../../../api/client", () => ({ getUserErrorMessage: (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback }));
-vi.mock("../../../components/ResponsiveTable", () => ({ ResponsiveTable: ({ columns, dataSource }: { columns: { key?: string; dataIndex?: keyof SchoolClass; render?: (value: unknown, row: SchoolClass) => ReactNode }[]; dataSource: SchoolClass[] }) => <div>{dataSource.map(row => <article key={row.id} data-testid={row.id}>{columns.map((column, index) => <span key={column.key ?? index}>{column.render ? column.render(undefined, row) : String(row[column.dataIndex!] ?? "")}</span>)}</article>)}</div> }));
+vi.mock("../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: ({ columns, dataSource }: { columns: { key?: string; dataIndex?: keyof SchoolClass; render?: (value: unknown, row: SchoolClass) => ReactNode }[]; dataSource: SchoolClass[] }) => <div>{dataSource.map(row => <article key={row.id} data-testid={row.id}>{columns.map((column, index) => <span key={column.key ?? index}>{column.render ? column.render(undefined, row) : String(row[column.dataIndex!] ?? "")}</span>)}</article>)}</div> }));
 vi.mock("antd", async importOriginal => ({
   ...await importOriginal<typeof import("antd")>(),
   App: { useApp: () => ({ message: { success: mocks.success, error: mocks.error }, modal: { confirm: mocks.confirm } }) },
@@ -28,9 +27,8 @@ const newer: Grade = { ...older, id: "grade-newer", name: "高二", level_no: 11
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })));
-  mocks.schools = [{ id: "school-b", name: "其他学校", status: "active" }, { id: "school-a", name: "合成学校", status: "active" }] as School[];
+  mocks.schools = [{ id: "school-b", name: "其他学校", status: "active", current_academic_year_start: 2027 }, { id: "school-a", name: "合成学校", status: "active", current_academic_year_start: 2028 }] as School[];
   mocks.grades = [older, newer];
-  mocks.years.mockResolvedValue({ academic_years: [{ school_id: "school-a", is_current: true, start_year: 2028 }] });
   mocks.classes = [{ id: "class-old", tenant_id: "tenant", school_id: "school-a", grade_id: older.id, name: "高一（1）班", code: "2026-01", status: "active" }, { id: "class-new", tenant_id: "tenant", school_id: "school-a", grade_id: newer.id, name: "实验班", code: "2026-02", status: "active" }];
   mocks.students = [{ id: "student-a", class_id: "class-old", status: "inactive" }] as Student[];
   mocks.updateGrade.mockImplementation(async (id: string, payload: Partial<Grade>) => { const grade = { ...newer, ...payload, name: payload.level_no === 12 ? "高三" : newer.name }; mocks.grades = [older, grade]; return { grade: { ...grade, id } }; });
@@ -48,7 +46,7 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
     expect(container.querySelector("aside")).toBeNull();
     expect(screen.queryByText("学年")).toBeNull();
     expect(screen.getByLabelText("届别年级", { selector: "input" })).toBeDefined();
-    const toolbar = container.querySelector(".class-cohort-toolbar")!;
+    const toolbar = screen.getByLabelText("班级范围");
     expect(within(toolbar as HTMLElement).queryByText("合成学校")).toBeNull();
     expect(toolbar.firstElementChild?.querySelector('input[aria-label="届别年级"]')).not.toBeNull();
     expect(screen.getByTestId("class-old").textContent).toContain("高二（1）班");
@@ -79,7 +77,7 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
     const dialog = within(screen.getByLabelText("编辑班级", { selector: "section" }));
     expect(dialog.getByLabelText<HTMLInputElement>("所属届别年级").value).toBe("2026级 · 高二");
     expect(dialog.getByLabelText<HTMLInputElement>("班号或自定义班名").value).toBe("1班");
-    expect(dialog.getByLabelText<HTMLInputElement>("显示名称").value).toBe("2026级 · 高二 · 1班");
+    await waitFor(() => expect(dialog.getByLabelText<HTMLInputElement>("显示名称").value).toBe("2026级 · 高二 · 1班"));
     fireEvent.click(dialog.getByText("保存"));
     await waitFor(() => expect(mocks.updateClass).toHaveBeenCalledExactlyOnceWith("class-old", { name: "1班", code: "2026-01" }));
   });
@@ -135,14 +133,14 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
   });
 
   it("新建同届先提示重复，未来和已毕业届别不能提交，合法旧届自动算高二", async () => {
-    mocks.years.mockResolvedValue({ academic_years: [{ school_id: "school-a", is_current: true, start_year: 2026 }] });
+    mocks.schools[1].current_academic_year_start = 2026;
     mocks.grades = [older]; mocks.classes = []; mocks.students = [];
     mocks.createGrade.mockImplementation(async payload => ({ grade: { ...older, ...payload, id: "created", grade_cohort_id: "created-cohort" } }));
     render(<ClassManagementPage currentUser={user} />);
     fireEvent.click(await screen.findByText("新增年级"));
     const dialog = within(screen.getByLabelText("新增年级", { selector: "section" }));
     const submit = dialog.getByText("新增年级").closest("button")!;
-    expect(dialog.getByText(/2026级高中已存在/)).toBeTruthy();
+    expect(await dialog.findByText(/2026级高中已存在/)).toBeTruthy();
     expect(submit.disabled).toBe(true);
     const entry = dialog.getByLabelText("入学年份（届别）");
     fireEvent.change(entry, { target: { value: "2027" } });
@@ -159,10 +157,11 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
   });
 
   it("其他管理员抢先创建后刷新校验，保留输入并阻止继续重复提交", async () => {
-    mocks.years.mockResolvedValue({ academic_years: [{ school_id: "school-a", is_current: true, start_year: 2026 }] });
+    mocks.schools[1].current_academic_year_start = 2026;
     mocks.grades = [older]; mocks.classes = []; mocks.students = [];
     mocks.createGrade.mockImplementation(async () => {
-      mocks.grades.push({ ...older, id: "concurrent", entry_year: 2025, level_no: 11, grade_cohort_id: "cohort-2025" });
+      // 刷新会收到新的年级列表；保持首次读取的响应快照不变。
+      mocks.grades = [...mocks.grades, { ...older, id: "concurrent", entry_year: 2025, level_no: 11, grade_cohort_id: "cohort-2025" }];
       throw new Error("该入学届别已存在");
     });
     render(<ClassManagementPage currentUser={user} />);
@@ -171,6 +170,7 @@ describe("固定届别班级管理", { timeout: 15_000 }, () => {
     const entry = dialog.getByLabelText<HTMLInputElement>("入学年份（届别）");
     fireEvent.change(entry, { target: { value: "2025" } });
     const submit = dialog.getByText("新增年级").closest("button")!;
+    await dialog.findByTitle("高二");
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
     await dialog.findByText(/2025级高中已存在/);

@@ -1,36 +1,27 @@
 -- 验收 Worker、AI 建议与审计已落库，同时确认未生成最终成绩；仅查询隔离夹具的固定租户与 ID。
-CREATE TEMP TABLE story060_expected_migration_count (value INT NOT NULL);
-INSERT INTO story060_expected_migration_count (value) VALUES (:'expected_migration_count'::INT);
+CREATE TEMP TABLE story060_expected (migration_count INT NOT NULL);
+INSERT INTO story060_expected VALUES (:'expected_migration_count'::INT);
 
 DO $$
 DECLARE
   expected_migration_count INT;
   migration_count INT;
-  worker_scope_count INT;
   batch_count INT;
   worker_task_count INT;
+  worker_attempt_count INT;
   grade_count INT;
   audit_count INT;
   final_count INT;
 BEGIN
-  SELECT value INTO expected_migration_count FROM story060_expected_migration_count;
+  SELECT expected.migration_count INTO expected_migration_count FROM story060_expected expected;
   SELECT count(*) INTO migration_count FROM schema_migration;
   IF migration_count <> expected_migration_count THEN
     RAISE EXCEPTION 'expected % migrations, found %', expected_migration_count, migration_count;
   END IF;
 
-  SELECT count(*) INTO worker_scope_count
-  FROM app_user u
-  JOIN user_role ur ON ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND ur.deleted_at IS NULL
-  JOIN role r ON r.tenant_id = ur.tenant_id AND r.id = ur.role_id AND r.deleted_at IS NULL
-  WHERE u.tenant_id = '00000000-0000-0000-0000-000000000001'
-    AND u.username = 'story060_subjective_worker'
-    AND u.status = 'active'
-    AND u.deleted_at IS NULL
-    AND r.code = 'subjective_grading_worker'
-    AND ur.data_scope->>'scope' = 'service';
-  IF worker_scope_count <> 1 THEN
-    RAISE EXCEPTION 'expected one service-scoped subjective worker assignment, found %', worker_scope_count;
+  IF EXISTS (SELECT 1 FROM app_user WHERE tenant_id = '00000000-0000-0000-0000-000000000001'
+      AND username = 'story060_subjective_worker') THEN
+    RAISE EXCEPTION 'the native executor should not require a subjective worker account';
   END IF;
 
   SELECT count(*) INTO batch_count
@@ -55,6 +46,20 @@ BEGIN
     RAISE EXCEPTION 'expected one succeeded subjective worker task, found %', worker_task_count;
   END IF;
 
+  -- 用已提交的尝试记录核对实际消费者，防止旧 Worker 处理的任务被当作新队列验收。
+  SELECT count(*) INTO worker_attempt_count
+  FROM agent_worker_task task
+  JOIN agent_worker_task_attempt attempt ON attempt.tenant_id = task.tenant_id AND attempt.task_id = task.id
+  WHERE task.tenant_id = '00000000-0000-0000-0000-000000000001'
+    AND task.queue_name = 'subjective-grading'
+    AND task.status = 'succeeded'
+    AND attempt.status = 'succeeded'
+    AND attempt.worker_service = 'subjective-grading-worker'
+    AND attempt.worker_instance_id LIKE 'go-subjective-%';
+  IF worker_attempt_count <> 1 THEN
+    RAISE EXCEPTION 'expected one completed Go subjective attempt, found %', worker_attempt_count;
+  END IF;
+
   SELECT count(*) INTO grade_count
   FROM ai_grade
   WHERE tenant_id = '00000000-0000-0000-0000-000000000001'
@@ -65,12 +70,12 @@ BEGIN
     AND needs_human_review = true
     AND confidence = 0
     AND answer_version = '00000000-0000-0000-0000-000000000615'
-    AND model_version = 'Qwen/Qwen3-4B-GGUF:Q4_K_M'
+    AND model_version = 'e2e-api-model-v1'
     AND prompt_version = 'subjective-governed-cn-subject-routing-v6'
     AND rubric_version = 'rubric-v3'
     AND delivery_mode = 'teacher_suggestion'
     AND capability_profile = 'local-pilot-v1'
-    AND adapter_name = 'local_llama_cpp'
+    AND adapter_name = 'openai_compatible'
     AND adapter_attempts BETWEEN 1 AND 2
     AND adapter_latency_ms >= 0;
   IF grade_count <> 1 THEN

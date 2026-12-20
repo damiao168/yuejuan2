@@ -17,17 +17,18 @@ func TestPostgresCaptureExclusionRollsBackEntireGroupWhenLaterFileHasGrades(t *t
 			t.Fatal(err)
 		}
 	}
-	for _, table := range []string{"submission_page", "answer_segment", "ai_grade", "human_grade", "question_grade", "final_grade", "subjective_grading_run", "scoring_run_item", "page_template_match_run", "capture_operation"} {
+	for _, table := range []string{"submission_page", "answer_segment", "ai_grade", "human_grade", "question_grade", "final_grade", "subjective_grading_run", "scoring_run_item", "page_template_match_run", "capture_operation", "capture_collection"} {
 		exec(`CREATE TABLE ` + table + ` (LIKE public.` + table + ` INCLUDING ALL)`)
 	}
 	tenantID, examID, actorID, batchID, groupID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	submissionID, reviewTaskID, gradeID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	exec(`INSERT INTO capture_collection(tenant_id,exam_id) VALUES($1,$2)`, tenantID, examID)
 	exec(`INSERT INTO capture_batch(id,tenant_id,exam_id,name,source_type,operator_id,status,file_count,page_count,submission_count)
 VALUES($1,$2,$3,'synthetic upload group','web_upload',$4,'processing',2,2,1)`, batchID, tenantID, examID, actorID)
 	exec(`INSERT INTO submission(id,tenant_id,exam_id,source_type,status,expected_page_count,actual_page_count,collected_by)
 VALUES($1,$2,$3,'image_upload','pages_uploaded',2,2,$4)`, submissionID, tenantID, examID, actorID)
 
-	// 排除按文件 ID 顺序处理。先排到无评分文件，才能验证后续命中评分边界时会回滚已经发生的写入。
+	// 选择无评分文件也必须检查整个上传组的其它文件。
 	const firstFileID = "00000000-0000-4000-8000-000000000001"
 	const gradedFileID = "00000000-0000-4000-8000-000000000002"
 	for i, fileID := range []string{firstFileID, gradedFileID} {
@@ -98,6 +99,13 @@ VALUES($1,$2,$3,$4,$5,4,5,'single')`, gradeID, tenantID, reviewTaskID, segmentID
 	current, err = runtime.Get(ctx, tenantID, lease.ID)
 	if err != nil || current.Status != workerruntime.StatusCancelled || current.LeaseToken != "" || current.CompletedAt == nil {
 		t.Fatalf("successful exclusion left the old file lease usable: task=%+v err=%v", current, err)
+	}
+	var cancelledAttempts int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM agent_worker_task_attempt
+WHERE tenant_id=$1 AND task_id=$2 AND status='cancelled' AND completed_at IS NOT NULL AND error_code='capture_file_excluded'`,
+		tenantID, lease.ID).Scan(&cancelledAttempts)
+	if err != nil || cancelledAttempts != 1 {
+		t.Fatalf("successful exclusion left the leased attempt open: attempts=%d err=%v", cancelledAttempts, err)
 	}
 	var archivedScore float64
 	if err = db.QueryRowContext(ctx, `SELECT score FROM human_grade WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NOT NULL`, tenantID, gradeID).Scan(&archivedScore); err != nil || archivedScore != 4 {

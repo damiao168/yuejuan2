@@ -31,9 +31,6 @@
 .exam-workspace-canvas .exam-context-title { display: flex; min-width: 0; align-items: baseline; gap: 12px; }
 .exam-workspace-canvas .exam-context-title h1 { margin: 0; font-size: 21px; font-weight: 650; }
 .exam-workspace-canvas .exam-context-title > span { flex: 0 0 auto; font-size: 13px; }
-.exam-workspace-canvas .eg-workspace-stages { border-radius: 8px; box-shadow: none; }
-.exam-workspace-canvas .eg-workspace-stage { min-height: 52px; padding: 8px 14px; }
-.exam-workspace-canvas .eg-workspace-stage > span { width: 22px; height: 22px; }
 
 .exam-preparation-nav {
   display: flex;
@@ -117,9 +114,6 @@
   .exam-workspace-canvas.is-capture { width: calc(100% - 24px); }
   /* 手机页头改为纵向排列后，桌面 flex 基准宽度不能继续撑高标题。 */
   .exam-workspace-canvas .exam-context-title { display: grid; flex: 0 1 auto; gap: 2px; }
-  .exam-workspace-canvas .eg-workspace-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .exam-workspace-canvas .eg-workspace-stage:nth-child(2) { border-right: 0; }
-  .exam-workspace-canvas .eg-workspace-stage:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
   .exam-workspace-content .preparation-page { padding: 18px 16px; }
   .exam-workspace-content .preparation-heading { flex-direction: column; }
   .readiness-page .readiness-summary { grid-template-columns: 1fr auto; }

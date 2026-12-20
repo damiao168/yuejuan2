@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import socket
 import ssl
@@ -15,11 +16,35 @@ from pathlib import Path
 from unittest.mock import patch
 
 from grading_agent.config import Settings
-from grading_agent.server import GradingAgentHTTPServer, serve
+from grading_agent.grading_receipts import ReceiptConfig
+from grading_agent.server import (
+    DocumentHTTPServer,
+    GradingAgentHTTPServer,
+    GradingHTTPServer,
+    serve,
+)
+from helpers import FakeModel, valid_request
+from test_grading_receipts import ReceiptStorage
+
+DOCUMENT_POSTS = (
+    "/paper/parse", "/paper/rubric-draft", "/internal/ocr-vision", "/answer-sheet/analyze",
+    "/answer-sheet/match", "/answer-sheet/objective-grid", "/answer-sheet/page-order",
+)
+GRADING_POSTS = (
+    "/grading/grade", "/grading/grade-v2", "/grading/grade-image-v3",
+    "/grading/observe-image-v3", "/grading/probe-image-v3",
+)
+
+
+class _TLSReceiptStorage(ReceiptStorage):
+    def eval(self, script, count, key, token, *args):
+        if not args and key == "edugrade:grading:receipt:probe:" + token and count == 1:
+            return 1
+        return super().eval(script, count, key, token, *args)
 
 
 class _TLSReadinessModel:
-    # 只替换外部模型依赖；应用、TLS 上下文、监听 socket 和 HTTP 处理均使用真实实现。
+    # 替换外部模型探测。TLS 上下文、监听 socket 和 HTTP 处理均使用真实实现。
     def ready(self):
         return True
 
@@ -81,6 +106,7 @@ class ServerTLSHandshakeTests(unittest.TestCase):
         repository = Path(__file__).resolve().parents[2]
         cls.settings = Settings(
             environment="production",
+            receipt_config=ReceiptConfig("redis", str(cls.server_cert), "1" * 64, b"k" * 32),
             host="127.0.0.1",
             port=0,
             service_token="tls-handshake-synthetic-service-token-with-32-characters",
@@ -98,47 +124,50 @@ class ServerTLSHandshakeTests(unittest.TestCase):
         )
 
     @contextmanager
-    def _running_server(self):
+    def _running_server(self, server_type=GradingAgentHTTPServer, module=None, settings=None, model=None):
         servers = []
         failures = []
-        serving = threading.Event()
         finished = threading.Event()
 
-        class ObservedServer(GradingAgentHTTPServer):
-            # 仅记录真实实例和已进入循环的时刻，避免 shutdown 与启动尚未完成时竞争。
+        class ObservedServer(server_type):
+            # 只记录实例。等待 Uvicorn 完成 lifespan 和 TLS 监听初始化后才发请求。
             def __init__(self, address, application):
                 super().__init__(address, application)
                 servers.append(self)
 
-            def service_actions(self):
-                super().service_actions()
-                serving.set()
-
         def run():
             try:
-                serve(self.settings)
+                if module:
+                    runpy.run_module(module, run_name="__main__")
+                else:
+                    serve(self.settings)
             except Exception as exc:  # noqa: BLE001 - 在线程外重新抛出真实启动失败。
                 failures.append(exc)
             finally:
                 finished.set()
 
         with (
-            patch("grading_agent.app.build_provider_adapter", return_value=_TLSReadinessModel()),
-            patch("grading_agent.server.GradingAgentHTTPServer", ObservedServer),
+            patch.object(Settings, "from_env", return_value=settings or self.settings),
+            patch("redis.Redis", return_value=_TLSReceiptStorage()),
+            patch("grading_agent.app.build_provider_adapter", return_value=model or _TLSReadinessModel()),
+            patch("grading_agent.server.build_provider_adapter", return_value=model or _TLSReadinessModel()),
+            patch(f"grading_agent.server.{server_type.__name__}", ObservedServer),
         ):
             thread = threading.Thread(target=run, name="grading-agent-tls-test", daemon=True)
             thread.start()
             try:
                 deadline = time.monotonic() + 5
-                while not serving.wait(0.02) and not finished.is_set() and time.monotonic() < deadline:
-                    pass
+                while not finished.wait(0.02) and time.monotonic() < deadline:
+                    if servers and servers[0].server.started:
+                        break
                 if failures:
                     raise failures[0]
-                self.assertTrue(serving.is_set(), "real serve() did not enter its service loop")
+                self.assertTrue(servers and servers[0].server.started, "real serve() did not enter its service loop")
+                self.assertFalse(servers[0].app.state.readiness_task.done())
                 yield servers[0]
             finally:
-                if serving.is_set() and thread.is_alive():
-                    servers[0].shutdown()
+                if servers and thread.is_alive():
+                    servers[0].server.should_exit = True
                 thread.join(timeout=5)
                 self.assertFalse(thread.is_alive(), "serve() thread leaked after listener shutdown")
                 if servers:
@@ -152,8 +181,9 @@ class ServerTLSHandshakeTests(unittest.TestCase):
             self.fail("closed listener still accepted a connection")
 
     def _assert_closed(self, server):
-        self.assertTrue(server._readiness_stop.is_set())
-        self.assertFalse(server._readiness_thread.is_alive(), "readiness thread leaked after server_close()")
+        task = getattr(server.app.state, "readiness_task", None)
+        if task is not None:
+            self.assertTrue(task.done(), "readiness task leaked after server_close()")
         self.assertEqual(server.socket.fileno(), -1)
         with self.assertRaises(OSError):
             self._connect_after_close(server.server_address)
@@ -197,6 +227,99 @@ class ServerTLSHandshakeTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(snapshot["prompt"]["prompt_version"], self.settings.prompt_version)
 
+    def _post(self, server, path, payload, **extra_headers):
+        trace = "018f47ad-9d77-7c71-b1f6-7d5d171ac342"
+        headers = {"X-Request-ID": trace, "Content-Type": "application/json", **extra_headers}
+        connection = HTTPSConnection("127.0.0.1", server.server_port, context=self._trusted_context(), timeout=3)
+        try:
+            connection.request("POST", path, json.dumps(payload), headers)
+            with connection.getresponse() as response:
+                self.assertEqual(response.getheader("X-Request-ID"), trace)
+                return response.status, response.headers, response.read()
+        finally:
+            connection.close()
+
+    def test_default_entrypoint_authenticates_both_route_groups_and_rejects_unknown_paths(self):
+        with self._running_server() as server:
+            for path in (*DOCUMENT_POSTS, *GRADING_POSTS):
+                with self.subTest(path=path):
+                    self.assertEqual(self._post(server, path, {})[0], 401)
+            self.assertEqual(self._post(server, "/grading/unknown", {})[0], 404)
+
+    def test_rejected_post_returns_complete_json_before_late_body_and_next_request(self):
+        with self._running_server() as server:
+            for path, status in (("/grading/unknown", 404), ("/grading/grade", 401)):
+                connection = HTTPSConnection("127.0.0.1", server.server_port, context=self._trusted_context(), timeout=3)
+                try:
+                    connection.putrequest("POST", path)
+                    connection.putheader("Content-Type", "application/json")
+                    connection.putheader("Content-Length", "2")
+                    connection.endheaders()
+                    sock = connection.sock
+                    with connection.getresponse() as response:
+                        self.assertEqual(response.status, status)
+                        self.assertEqual(json.loads(response.read())["schema_version"], "grading-agent-v1")
+                    self.assertIs(connection.sock, sock)
+                    connection.send(b"{}")
+                    connection.request("GET", "/health")
+                    with connection.getresponse() as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(json.loads(response.read())["service"], "grading-agent")
+                finally:
+                    connection.close()
+
+    def test_grading_entrypoint_excludes_documents_and_preserves_replay(self):
+        payload = valid_request()
+        config = replace(self.settings, model_version=payload["model_policy"]["model_version"])
+        model = FakeModel()
+        with self._running_server(GradingHTTPServer, "grading_agent.grading_service", config, model) as server:
+            self.assertEqual(self._get(server, "/health")[1]["mode"], "governed")
+            self.assertEqual(self._get(server, "/ready")[0], 200)
+            for path in DOCUMENT_POSTS:
+                self.assertEqual(self._post(server, path, {})[0], 404)
+            status, _, body = self._post(server, "/grading/grade-v2", {})
+            self.assertEqual(status, 401)
+            self.assertEqual(json.loads(body)["schema_version"], "grading-agent-v2")
+            headers = {
+                "Authorization": f"Bearer {config.service_token}",
+                "Idempotency-Key": payload["request_id"],
+            }
+            for replay in ("false", "true"):
+                status, response_headers, _ = self._post(server, "/grading/grade", payload, **headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(response_headers["Idempotent-Replay"], replay)
+            self.assertEqual(sum(call[0] == "request" for call in model.calls), 1)
+
+    def test_document_entrypoint_streams_without_grading_assets_or_routes(self):
+        # 独立文档进程不应因缺少评分契约或提示词而启动失败。
+        missing = str(self.certificate_root / "missing")
+        config = replace(self.settings, contract_root=missing, prompt_root=missing, receipt_config=None)
+        with self._running_server(DocumentHTTPServer, "grading_agent.document_ai_service", config) as server:
+            self.assertEqual(self._get(server, "/health")[1], {"service": "document-ai-service", "status": "healthy"})
+            self.assertEqual(self._get(server, "/ready")[0], 200)
+            for path in ("/grading/capabilities", "/grading/prompts/current"):
+                self.assertEqual(self._get(server, path)[0], 404)
+            for path in GRADING_POSTS:
+                self.assertEqual(self._post(server, path, {})[0], 404)
+            self.assertEqual(self._post(server, "/paper/parse", {})[0], 401)
+            payload = {
+                "request_id": "document-stream-1",
+                "subject": "数学",
+                "documents": [{
+                    "source_id": "source-1", "file_asset_id": "file-1", "document_index": 0,
+                    "role_hint": "auto", "content": "分享会\n会议号：120732118\n发起人：示例\n最近入会\n回放",
+                    "blocks": [],
+                }],
+            }
+            status, headers, body = self._post(
+                server, "/paper/parse", payload,
+                Authorization=f"Bearer {config.service_token}", Accept="application/x-ndjson",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get_content_type(), "application/x-ndjson")
+            events = [json.loads(line)["type"] for line in body.splitlines()]
+            self.assertEqual((events[0], events[-1]), ("progress", "result"))
+
     def test_wrong_or_missing_ca_rejects_the_same_real_listener(self):
         with self._running_server() as server:
             for trust in (self.wrong_ca_cert, None):
@@ -209,6 +332,11 @@ class ServerTLSHandshakeTests(unittest.TestCase):
                     finally:
                         connection.close()
             self.assertEqual(self._get(server, "/health")[0], 200)
+
+    def test_idle_tls_handshake_does_not_block_other_connections(self):
+        # 第一条 TCP 连接不发送 TLS ClientHello，后续连接仍应能完成握手和就绪请求。
+        with self._running_server() as server, socket.create_connection(server.server_address, timeout=3):
+            self.assertEqual(self._get(server, "/ready")[0], 200)
 
     def test_san_mismatch_rejects_a_trusted_certificate(self):
         with self._running_server() as server:

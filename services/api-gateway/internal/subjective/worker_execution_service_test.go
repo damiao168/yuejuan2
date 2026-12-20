@@ -47,7 +47,7 @@ func newWorkerServiceFixture(t *testing.T, runInput CreateRunInput, sourceID str
 		t.Fatal(err)
 	}
 	claimed, err := runtime.Claim(ctx, workerServiceTenant, workerruntime.ClaimInput{
-		QueueName: "subjective-grading", WorkerService: "subjective-worker", WorkerInstanceID: "worker-1", Limit: 1, LeaseSeconds: 300,
+		QueueName: "subjective-grading", WorkerService: "subjective-grading-worker", WorkerInstanceID: "worker-1", Limit: 1, LeaseSeconds: 300,
 	})
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim: %#v %v", claimed, err)

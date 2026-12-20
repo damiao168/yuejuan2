@@ -4,10 +4,13 @@ import hashlib
 import io
 
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from page_processing.config import Config
 from page_processing.omr import OMRExtractionError
 from page_processing.runner import Runner
 from PIL import Image, ImageDraw
+
+LEASE = TaskLeaseContext("task-1", "lease-1", "page-processing", "worker-1")
 
 
 class FakeClient:
@@ -16,24 +19,24 @@ class FakeClient:
         self.reference = reference
         self.completed: tuple[str, dict] | None = None
 
-    def heartbeat(self, task: dict, worker_id: str, lease_seconds: int, timeout: float | None = None, progress: dict | None = None) -> None:
-        assert task["lease_token"] == "lease-1"
+    def heartbeat(self, lease: TaskLeaseContext, lease_seconds: int, timeout: float | None = None, progress: dict | None = None) -> None:
+        assert lease == LEASE
 
-    def download(self, path: str) -> bytes:
+    def download(self, path: str, *, lease: TaskLeaseContext) -> bytes:
         if path == "/api/v1/answer-segments/segment-1/image":
             return self.image
         if path == "/api/v1/files/reference-1/download" and self.reference is not None:
             return self.reference
         raise AssertionError(f"unexpected download path: {path}")
 
-    def upload_asset(self, task: dict, owner_type: str, owner_id: str, filename: str, data: bytes) -> dict:
+    def upload_asset(self, task: dict, owner_type: str, owner_id: str, filename: str, data: bytes, *, lease: TaskLeaseContext) -> dict:
         assert owner_type == "omr_evidence"
         assert owner_id == "run-1"
         assert filename == "omr-overlay.png"
         assert data.startswith(b"\x89PNG")
         return {"id": "overlay-1", "hash_sha256": "overlay-hash"}
 
-    def complete_omr(self, run_id: str, payload: dict) -> None:
+    def complete_omr(self, run_id: str, payload: dict, *, lease: TaskLeaseContext) -> None:
         self.completed = (run_id, payload)
 
 
@@ -67,7 +70,7 @@ def test_runner_executes_omr_and_returns_evidence() -> None:
             ],
         },
     }
-    runner._process_omr(task)
+    runner._process_omr(task, LEASE)
     assert client.completed is not None
     run_id, result = client.completed
     assert run_id == "run-1"
@@ -89,7 +92,7 @@ def test_runner_rejects_omr_task_without_server_profile_hash() -> None:
         },
     }
     with pytest.raises(OMRExtractionError, match="omr_profile_hash_missing"):
-        runner._process_omr(task)
+        runner._process_omr(task, LEASE)
 
 
 def test_runner_uses_verified_template_reference_for_difference_profile() -> None:
@@ -119,7 +122,7 @@ def test_runner_uses_verified_template_reference_for_difference_profile() -> Non
             ],
         },
     }
-    runner._process_omr(task)
+    runner._process_omr(task, LEASE)
     assert client.completed is not None
     _, result = client.completed
     assert result["selected"] == ["B"]
@@ -162,7 +165,7 @@ def test_runner_aligns_minor_reference_crop_rounding_difference() -> None:
         },
     }
 
-    runner._process_omr(task)
+    runner._process_omr(task, LEASE)
 
     assert client.completed is not None
     assert client.completed[1]["selected"] == ["B"]
@@ -183,4 +186,4 @@ def test_runner_rejects_template_reference_hash_mismatch() -> None:
         },
     }
     with pytest.raises(OMRExtractionError, match="omr_reference_hash_mismatch"):
-        runner._process_omr(task)
+        runner._process_omr(task, LEASE)

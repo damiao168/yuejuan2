@@ -92,7 +92,7 @@ func TestManagedUpdateRejectsProbeForEarlierCredentialRevision(t *testing.T) {
 				t.Fatal("initial fixture must be verified")
 			}
 			probe := &reviewManagedProbeBarrier{}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).WithManagedAPIProber(probe)
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).WithManagedAPIProber(probe)
 			a := ManagedAPIConfigUpdateInput{ClientExpectedUpdatedAt: config.UpdatedAt.Format(time.RFC3339Nano), DisplayName: config.DisplayName, AdapterType: config.AdapterType,
 				BaseURL: reviewManagedNewURL, ModelName: config.ModelName, ModelVersion: config.ModelVersion,
 				Region: config.Region, Status: "active", IsDefault: true}

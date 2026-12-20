@@ -80,6 +80,7 @@ func newE2EMemoryFixture(t *testing.T) *e2eMemoryFixture {
 		examStore:         examStore,
 		paperStore:        paperStore,
 		submissionStore:   submissionStore,
+		segmentStore:      segmentStore,
 		gradingStore:      gradingStore,
 		subjectiveStore:   subjectiveStore,
 		evidenceStore:     evidenceStore,
@@ -88,6 +89,34 @@ func newE2EMemoryFixture(t *testing.T) *e2eMemoryFixture {
 		scoreReleaseStore: scoreReleaseStore,
 		appealStore:       appealStore,
 	}
+}
+
+// 综合流程验证 OCR 文本提交后的阅卷和发布，配准及图像裁切由独立场景覆盖。
+// 使用同一页和同一道题写入合成题块，再从正式读取接口确认绑定。
+func e2eSeedOCRAnswerSegment(t *testing.T, router http.Handler, store segment.Store, adminToken, tenantID, submissionID, pageID, questionID string) string {
+	t.Helper()
+	input := segment.CreateSegmentInput{
+		TenantID: tenantID, SubmissionID: submissionID, SubmissionPageID: pageID,
+		QuestionID: questionID, QuestionNo: "Q1", BBox: []float64{0.1, 0.2, 0.6, 0.2},
+		Source: "configured_answer_area", Status: "generated",
+	}
+	seeded, err := store.CreateSegments(t.Context(), []segment.CreateSegmentInput{input})
+	if err != nil || len(seeded) != 1 {
+		t.Fatalf("seed OCR workflow answer segment: %#v, %v", seeded, err)
+	}
+	path := "/api/v1/submissions/" + submissionID + "/answer-segments"
+	response := e2eGetJSON(t, router, path, adminToken, http.StatusOK)
+	segments, ok := response["segments"].([]any)
+	if !ok || len(segments) != 1 {
+		t.Fatalf("expected one saved answer segment: %#v", response)
+	}
+	item, ok := segments[0].(map[string]any)
+	if !ok || item["id"] != seeded[0].ID || item["submission_id"] != input.SubmissionID ||
+		item["submission_page_id"] != input.SubmissionPageID || item["question_id"] != input.QuestionID ||
+		item["question_no"] != input.QuestionNo || item["source"] != input.Source || item["status"] != input.Status {
+		t.Fatalf("answer segment should retain its saved page, question, and status: %#v", item)
+	}
+	return e2eString(t, item, "id")
 }
 
 func (f *e2eMemoryFixture) assertUnfinishedReviewCannotPublish(t *testing.T, adminToken string) {
@@ -124,7 +153,7 @@ func e2eAuthStore(t *testing.T) *auth.MemoryStore {
 		"appeal:create", "appeal:read", "appeal:manage", "audit:read", "audit:export", "report:read", "report:export",
 	}
 	store := auth.NewMemoryStore()
-	store.AddUser(auth.UserWithPassword{User: auth.User{ID: "audit-worker", TenantID: e2eTenantID, TenantCode: e2eTenantCode, Username: auditFixtureWorkerUsername, Status: "active", Roles: []string{"page_processing_worker"}, Permissions: []string{"ocr:manage"}, DataScope: map[string]any{"scope": "service"}}, PasswordHash: hash})
+	store.AddUser(auth.UserWithPassword{User: auth.User{ID: "audit-ocr-worker", TenantID: e2eTenantID, TenantCode: e2eTenantCode, Username: auditFixtureOCRWorkerUsername, Status: "active", Roles: []string{auth.RoleOCRWorker}, Permissions: []string{auth.PermissionWorkerExecute}, DataScope: map[string]any{"scope": "service"}}, PasswordHash: hash})
 	for _, user := range []auth.User{
 		{
 			ID:          e2eAdminID,

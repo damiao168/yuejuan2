@@ -316,7 +316,7 @@ def test_authenticated_objective_grid_route_is_independent_of_models_and_grading
             urlrequest.urlopen(request, timeout=3)
         assert caught.value.code == 401
         request.add_header("Authorization", f"Bearer {app.settings.service_token}")
-        with patch("grading_agent.server.paper_model") as select_model, urlrequest.urlopen(request, timeout=3) as response:
+        with patch("grading_agent.document_ai_service.paper_model") as select_model, urlrequest.urlopen(request, timeout=3) as response:
             result = json.loads(response.read())
         assert result["status"] == "review_required" and len(result["groups"]) == 6
         select_model.assert_not_called()

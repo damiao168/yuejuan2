@@ -28,7 +28,7 @@ func registrationTxGroupCheck(conflicting bool) collectionSQLStep {
 	return captureTxQuery(1, [][]driver.Value{{conflicting}},
 		[]driver.Value{captureTxTenant, captureTxBatch, "second-file", "asset", registerTxGroup, int64(3), int64(2), int64(4)},
 		"tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL",
-		"idempotency_key=$3 AND (file_asset_id<>$4::uuid", "COALESCE(upload_group_id::text,'')<>$5",
+		"idempotency_key=$3 AND (file_asset_id<>$4::uuid", "upload_group_id IS DISTINCT FROM NULLIF($5,'')::uuid",
 		"upload_group_file_index=$7 AND idempotency_key<>$3", "pages_per_student<>$8")
 }
 

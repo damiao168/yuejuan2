@@ -132,7 +132,7 @@ test("同场次学科切换直接使用工作台投影，不拉取全校考试�
 
   await page.goto("/#/admin/exams/exam-1/settings", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "2026 春季期中考试" })).toBeVisible();
-  await page.locator(".exam-workspace-subject .ant-select-selector").click();
+  await page.getByRole("combobox", { name: "切换考试学科", exact: true }).press("ArrowDown");
   await page.getByTitle("物理 · 100 分").click();
   await expect(page).toHaveURL(/\/admin\/exams\/exam-physics\/settings$/);
   expect(examListRequests).toBe(0);

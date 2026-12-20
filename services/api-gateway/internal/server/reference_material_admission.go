@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
@@ -54,6 +55,10 @@ func referenceImagePreflight(cfg config.Config, models modelgovernance.Store) su
 			return err
 		}
 		policy, err := models.GetPolicy(ctx, tenant)
+		// 缺少可见策略时无法核对材料授权，沿用准入拒绝；其他数据库错误继续上报。
+		if errors.Is(err, modelgovernance.ErrNotFound) {
+			return denied
+		}
 		if err != nil {
 			return err
 		}

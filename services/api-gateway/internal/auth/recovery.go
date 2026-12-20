@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
 )
@@ -132,7 +133,7 @@ func (h *Handler) CompleteRecovery(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusInternalServerError, "credential_recovery_failed", "account recovery failed")
 		return
 	}
-	RecordAudit(r.Context(), h.store, AuditEvent{
+	RecordAudit(db.WithTenant(r.Context(), result.TenantID), h.store, AuditEvent{
 		TenantID: result.TenantID, ActorID: result.UserID, Action: "auth.credential_recovery_completed",
 		TargetType: "user", TargetID: result.UserID, Reason: "user completed credential recovery and revoked all sessions",
 		IPAddress: h.remoteIP(r), UserAgent: r.UserAgent(), RequestID: logger.RequestID(r.Context()),

@@ -138,6 +138,7 @@ func TestBatch35GradingV2ProjectsAndValidatesRubricPoints(t *testing.T) {
 			rubric.Points = append(rubric.Points, point)
 		}, false},
 		{"point total mismatch", func(rubric *paper.Rubric) { rubric.Points[0].Score /= 2 }, false},
+		{"sub-cent point within previous tolerance", func(rubric *paper.Rubric) { rubric.Points[0].Score -= 0.0000001 }, false},
 		{"nonfinite point score", func(rubric *paper.Rubric) { rubric.Points[0].Score = math.NaN() }, false},
 	}
 	for _, tc := range cases {

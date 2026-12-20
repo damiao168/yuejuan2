@@ -92,6 +92,45 @@ func ValidateReviewAssignee(ctx context.Context, tx AssigneeQuerier, tenantID, e
 	return validateSubjectAssignee(ctx, tx, tenantID, examID, userID, permission, requiredRole, actorPermissionPredicate)
 }
 
+// ReviewAssigneeEligibleExams 批量取回同校、具备岗位权限且任教学科匹配的考试。
+// 与正式分派共用事务，继续持有账号共享锁，直到分派提交或回滚。
+func ReviewAssigneeEligibleExams(ctx context.Context, tx *sql.Tx, tenantID string, examIDs []string, userID, permission string) (map[string]bool, error) {
+	out := make(map[string]bool, len(examIDs))
+	requiredRole := reviewRole(permission)
+	if len(examIDs) == 0 || requiredRole == "" || userID == "" {
+		return out, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+WITH assignee AS MATERIALIZED (
+  SELECT u.tenant_id,u.school_id,COALESCE(to_json(u.teaching_subjects)::text,'[]') AS subjects,
+    `+actorRolesJSON+` AS roles
+  FROM app_user u
+  WHERE u.tenant_id=$1::uuid AND u.id=$5::uuid AND u.status='active' AND u.deleted_at IS NULL
+    AND `+actorPermissionPredicate+`
+  FOR SHARE OF u
+)
+SELECT e.id::text,e.subject,a.subjects,a.roles
+FROM assignee a JOIN exam e ON e.tenant_id=a.tenant_id AND e.school_id=a.school_id
+WHERE e.id=ANY($2::uuid[]) AND e.deleted_at IS NULL
+`, tenantID, examIDs, permission, requiredRole, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, subject, subjectsJSON, rolesJSON string
+		if err := rows.Scan(&id, &subject, &subjectsJSON, &rolesJSON); err != nil {
+			return nil, err
+		}
+		eligible, err := matchesSubject(subject, subjectsJSON, rolesJSON)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = eligible
+	}
+	return out, rows.Err()
+}
+
 // ValidateCalibrationAssignee 保留教师和管理员原有的试评入口；它只派发校准样本，不能代替实际阅卷分派的 grader 岗位。
 // 普通教师仍需匹配任教学科，管理员只豁免学科，双方都须启用、同校且实际持有 review:work 权限。
 func ValidateCalibrationAssignee(ctx context.Context, tx AssigneeQuerier, tenantID, examID, userID string) error {

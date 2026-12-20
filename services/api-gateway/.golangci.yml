@@ -1,0 +1,18 @@
+version: "2"
+run:
+  tests: false
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+  settings:
+    rowserrcheck:
+      # 应用使用 database/sql，迁移和索引工具也直接使用 pgx 游标。
+      packages:
+        - github.com/jackc/pgx/v5
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

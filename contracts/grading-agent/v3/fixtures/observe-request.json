@@ -1,0 +1,33 @@
+{
+  "schema_version": "grading-image-v3",
+  "request_id": "observe-contract-fixture-v3",
+  "input_version_id": "input-frozen",
+  "input_mode": "image",
+  "student_image": {
+    "role": "student_answer",
+    "media_type": "image/png",
+    "sha256": "d126d616641d42ac8b0a07ec302c9fa1ec049f86200931a0a60c8f3080284b77",
+    "byte_size": 68,
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII="
+  },
+  "answer_text": "",
+  "members": [
+    {"question_id": "question-1", "question_no": "1", "question_text": "冻结题干一", "question_type": "calculation"},
+    {"question_id": "question-2", "question_no": "2", "question_text": "冻结题干二", "question_type": "short_answer"}
+  ],
+  "model_policy": {
+    "model_version": "vision-v1",
+    "prompt_version": "frozen-rubric-comparison-v3-20261021",
+    "min_confidence": 0.8
+  },
+  "managed_model": {
+    "adapter_type": "openai_compatible",
+    "provider_key": "fixture",
+    "base_url": "https://fixture.invalid/v1/",
+    "api_key": "synthetic-private-key",
+    "model_name": "vision-模型<评审>&v1\u2028rc\u2029a",
+    "model_version": "vision-v1",
+    "config_revision": "config-v1",
+    "capability_revision": "connection-v1"
+  }
+}

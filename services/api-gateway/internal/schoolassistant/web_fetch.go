@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 )
@@ -54,6 +55,7 @@ type publicWebPageReader struct {
 
 type PublicWebPageReaderOptions struct {
 	DisableCoalescing bool
+	ReportPanic       safego.Reporter
 }
 
 // NewPublicWebPageReader 不带浏览器会话、模型密钥或环境代理；每次拨号先验证 DNS 全部结果再固定 IP。
@@ -69,7 +71,9 @@ func NewPublicWebPageReaderWithOptions(options PublicWebPageReaderOptions) WebPa
 		ResponseHeaderTimeout: webPageReadTimeout, IdleConnTimeout: 20 * time.Second,
 		MaxIdleConns: 8, MaxIdleConnsPerHost: 2, MaxResponseHeaderBytes: 32 << 10,
 	}
-	return &publicWebPageReader{cache: newPublicWebPageCache(), disableCoalescing: options.DisableCoalescing, client: &http.Client{
+	cache := newPublicWebPageCache()
+	cache.reportPanic = options.ReportPanic
+	return &publicWebPageReader{cache: cache, disableCoalescing: options.DisableCoalescing, client: &http.Client{
 		Transport: transport, Timeout: webPageReadTimeout,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) > 2 || !validWebPageURL(request.URL.String()) {
@@ -81,18 +85,22 @@ func NewPublicWebPageReaderWithOptions(options PublicWebPageReaderOptions) WebPa
 }
 
 func validWebPageURL(address string) bool {
+	return validatedWebPageURL(address) != nil
+}
+
+func validatedWebPageURL(address string) *url.URL {
 	_, _, ok := publicSearchURL(address)
 	if !ok {
-		return false
+		return nil
 	}
 	u, err := url.Parse(address)
 	if err != nil || (u.Port() != "" && u.Port() != "80" && u.Port() != "443") {
-		return false
+		return nil
 	}
-	if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
-		return publicWebPageIP(ip)
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !publicWebPageIP(ip) {
+		return nil
 	}
-	return true
+	return u
 }
 
 var webPageSpecialNetworks = []netip.Prefix{
@@ -175,10 +183,11 @@ func (reader *publicWebPageReader) Read(ctx context.Context, address string) (co
 	if err := ctx.Err(); err != nil {
 		return WebPageContent{}, err
 	}
-	if !validWebPageURL(address) {
+	parsed := validatedWebPageURL(address)
+	if parsed == nil {
 		return WebPageContent{}, webPageFailure("url")
 	}
-	key := publicWebPageCacheKey(address)
+	key := publicWebPageCacheKey(*parsed)
 	if reader.cache != nil {
 		if !reader.disableCoalescing {
 			content, cacheHit, coalesced, err = reader.cache.load(ctx, key, func(callCtx context.Context) (WebPageContent, time.Duration, error) {
@@ -240,7 +249,11 @@ func (reader *publicWebPageReader) readUncached(ctx context.Context, address str
 		}
 		return WebPageContent{}, 0, webPageFailure("transport")
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			slog.DebugContext(ctx, "school assistant page response close failed")
+		}
+	}()
 	content, err := parsePublicWebPageResponse(response, address)
 	if ctx.Err() != nil {
 		return WebPageContent{}, 0, ctx.Err()

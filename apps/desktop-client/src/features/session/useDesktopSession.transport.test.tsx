@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDesktopSession } from "./useDesktopSession";
 
 const runtime = vi.hoisted(() => ({
-  isTauriRuntime: vi.fn(), loadStoredCredentials: vi.fn(), saveStoredCredentials: vi.fn(), deleteStoredCredentials: vi.fn()
+  isTauriRuntime: vi.fn(), listRememberedDesktopAccounts: vi.fn(), loadStoredCredentials: vi.fn(), saveStoredCredentials: vi.fn(), deleteStoredCredentials: vi.fn()
 }));
 const durable = vi.hoisted(() => ({
-  clearDurableSession: vi.fn(), readOfflineAccess: vi.fn()
+  clearDurableSession: vi.fn()
 }));
 vi.mock("../../lib/localRuntime", () => runtime);
 vi.mock("../../lib/durableStore", () => durable);
@@ -26,8 +26,8 @@ describe("desktop login transport validation", () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     vi.stubGlobal("fetch", fetchMock);
     runtime.isTauriRuntime.mockReturnValue(false);
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([]);
     runtime.loadStoredCredentials.mockResolvedValue(null);
-    durable.readOfflineAccess.mockResolvedValue(null);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -64,6 +64,10 @@ describe("desktop login transport validation", () => {
 
   it.each(["http://127.review.example", "http://127.0.0.1.review.example"])("blocks stored automatic login to %s before sending credentials", async (server) => {
     runtime.isTauriRuntime.mockReturnValue(true);
+    runtime.listRememberedDesktopAccounts.mockResolvedValue([{
+      id: "legacy", serverUrl: server, tenantCode: "school", username: "teacher",
+      scope: null, savedLogin: true, offlineAccess: null
+    }]);
     runtime.loadStoredCredentials.mockResolvedValue({
       server_url: server, tenant_code: "school", username: "teacher", password: "synthetic-test-password"
     });

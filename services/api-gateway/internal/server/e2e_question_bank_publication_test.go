@@ -20,8 +20,7 @@ func TestE2EPostgresQuestionBankPublication(t *testing.T) {
 	if dsn == "" {
 		t.Skip("requires isolated PostgreSQL")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "teacher"})
 	router := e2ePostgresRouter(db)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")

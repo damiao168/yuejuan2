@@ -15,7 +15,7 @@ describe("合并答卷提交与批次刷新结果", () => {
     let actions!: ReturnType<typeof useCaptureMatchActions>;
     const setActioning = vi.fn();
     function Harness({ batch }: { batch: string }) {
-      actions = useCaptureMatchActions({ selectedId: batch, loadMatching: vi.fn(), loadDetail: vi.fn(), setMatching: vi.fn(), setActioning });
+      actions = useCaptureMatchActions({ selectedId: batch, loadMatching: vi.fn(), loadDetail: vi.fn(), applyMatchingOrganization: vi.fn(), setActioning });
       return null;
     }
     const root = createRoot(document.createElement("div"));
@@ -29,21 +29,21 @@ describe("合并答卷提交与批次刷新结果", () => {
   });
   it("远端合并失败传回面板；合并成功但刷新失败保留成功事实", async () => {
     vi.resetAllMocks(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    const refresh = vi.fn(); const setMatching = vi.fn(); const setActioning = vi.fn();
+    const refresh = vi.fn(); const applyMatchingOrganization = vi.fn(); const setActioning = vi.fn();
     let actions!: ReturnType<typeof useCaptureMatchActions>;
     function Harness() {
-      actions = useCaptureMatchActions({ selectedId: "batch", loadMatching: vi.fn(), loadDetail: refresh, setMatching, setActioning });
+      actions = useCaptureMatchActions({ selectedId: "batch", loadMatching: vi.fn(), loadDetail: refresh, applyMatchingOrganization, setActioning });
       return null;
     }
     const root = createRoot(document.createElement("div"));
     await act(async () => root.render(<Harness />));
     mocks.merge.mockRejectedValueOnce(new Error("合并冲突"));
     await expect(actions.mergeSubmissions("target", "source")).rejects.toThrow("合并冲突");
-    expect(setMatching).not.toHaveBeenCalled(); expect(setActioning).toHaveBeenLastCalledWith(false);
+    expect(applyMatchingOrganization).not.toHaveBeenCalled(); expect(setActioning).toHaveBeenLastCalledWith(false);
     const saved = { submissions: [{ id: "target" }] }; mocks.merge.mockResolvedValueOnce(saved);
     refresh.mockRejectedValueOnce(new Error("网络中断"));
     await expect(actions.mergeSubmissions("target", "source")).resolves.toBeUndefined();
-    expect(setMatching).toHaveBeenCalledWith(saved);
+    expect(applyMatchingOrganization).toHaveBeenCalledWith("batch", saved);
     expect(mocks.message.warning).toHaveBeenCalledWith("答卷已合并；批次刷新失败，请刷新查看最新页面。网络中断");
     await act(async () => root.unmount());
   });

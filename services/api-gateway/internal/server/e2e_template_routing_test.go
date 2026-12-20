@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/capture"
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func TestExamTemplateBindingE2EWithPostgresTestDatabase(t *testing.T) {
@@ -20,7 +21,10 @@ func TestExamTemplateBindingE2EWithPostgresTestDatabase(t *testing.T) {
 	db := e2eOpenPostgresTestDB(t, dsn)
 	e2eApplyPostgresMigrations(t, db)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
-	router := e2ePostgresRouter(db)
+	// 夹具写入使用 owner 连接，正式请求和配准恢复使用受限池，避免超级用户掩盖绑定表的 RLS 拒绝。
+	runtimeDB := panelRoleRLSPostgresDB(t, db, dsn)
+	maintenanceDB := maintenanceRLSFixturePool(t, db, dsn)
+	router := e2ePostgresRouter(runtimeDB)
 	adminToken := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
 	fixture := e2eCreateStory056MutableTemplateFixture(
 		t,
@@ -94,10 +98,12 @@ FROM created_capture_page
 `, fixture.TenantID, fixture.ExamID, fixture.AdminID, fixture.PaperFileAssetID, fixture.TemplateID).Scan(&submissionID, &capturePageID); err != nil {
 		t.Fatalf("seed a template-review page: %v", err)
 	}
-	captureStore := capture.NewPostgresStore(db)
-	if _, err := captureStore.QueueSubmissionPages(context.Background(), fixture.TenantID, submissionID, fixture.AdminID); !errors.Is(err, capture.ErrInvalidTransition) {
+	captureStore := capture.NewPostgresStore(runtimeDB)
+	tenantCtx := database.WithTenant(context.Background(), fixture.TenantID)
+	if _, err := captureStore.QueueSubmissionPages(tenantCtx, fixture.TenantID, submissionID, fixture.AdminID); !errors.Is(err, capture.ErrInvalidTransition) {
 		t.Fatalf("unbound exam must not bypass a pending template decision, got %v", err)
 	}
+	e2eAssertTemplateBindingRLSRejectedInserts(t, runtimeDB, fixture)
 
 	bound := e2ePostJSON(t, router, http.MethodPut, "/api/v1/exams/"+fixture.ExamID+"/answer-sheet-template-binding", adminToken, story056JSON(t, map[string]any{
 		"template_id": fixture.TemplateID, "mode": "locked_with_guard", "expected_revision": 0,
@@ -110,7 +116,8 @@ FROM created_capture_page
 	if e2eString(t, loaded, "mode") != "locked_with_guard" || e2eString(t, loaded, "source") != "manual" {
 		t.Fatalf("stored binding lost routing evidence: %#v", loaded)
 	}
-	runs, err := captureStore.QueueSubmissionPages(context.Background(), fixture.TenantID, submissionID, fixture.AdminID)
+	e2eAssertTemplateBindingTenantRLS(t, runtimeDB, maintenanceDB, fixture)
+	runs, err := captureStore.QueueSubmissionPages(tenantCtx, fixture.TenantID, submissionID, fixture.AdminID)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("manual exam binding must resume the exact pending page: runs=%#v err=%v", runs, err)
 	}
@@ -123,5 +130,14 @@ FROM created_capture_page
 	unbound := e2eGetJSON(t, router, "/api/v1/exams/"+fixture.ExamID+"/answer-sheet-template-binding", adminToken, http.StatusOK)
 	if unbound["binding"] != nil {
 		t.Fatalf("binding should be absent after an audited release: %#v", unbound)
+	}
+	if unbound["revision"] != float64(2) {
+		t.Fatalf("unbind must retain the separate revision cursor: %#v", unbound)
+	}
+	rebound := e2ePostJSON(t, router, http.MethodPut, "/api/v1/exams/"+fixture.ExamID+"/answer-sheet-template-binding", adminToken, story056JSON(t, map[string]any{
+		"template_id": fixture.TemplateID, "mode": "locked_with_guard", "expected_revision": 2,
+	}), http.StatusOK)
+	if rebound["revision"] != float64(3) {
+		t.Fatalf("rebind must advance the retained revision cursor: %#v", rebound)
 	}
 }

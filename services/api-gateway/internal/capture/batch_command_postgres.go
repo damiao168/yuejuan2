@@ -64,18 +64,16 @@ func loadBatchCommandIDsTx(ctx context.Context, tx *sql.Tx, tenantID, actorID, i
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	err = rows.Err()
-	rows.Close()
-	return ids, err
+	return ids, rows.Err()
 }
 
 func recoverBatchCommandTx(ctx context.Context, tx *sql.Tx, tenantID, batchID, requestHash string) (Batch, error) {

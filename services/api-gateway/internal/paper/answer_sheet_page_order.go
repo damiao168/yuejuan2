@@ -175,7 +175,7 @@ func (s *DocumentImportService) analyzeAnswerSheetPageOrder(ctx context.Context,
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 240*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/page-order", bytes.NewReader(body))
+	request, err := httpx.NewInternalRequest(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/page-order", bytes.NewReader(body))
 	if err != nil {
 		return AnswerSheetPageOrderResponse{}, err
 	}

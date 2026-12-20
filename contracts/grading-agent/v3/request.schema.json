@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edugrade.local/contracts/grading-agent/v3/request.schema.json",
+  "title": "Gateway v3 image grading request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request_id",
+    "input_version_id",
+    "input_mode",
+    "student_image",
+    "answer_text",
+    "members",
+    "model_policy",
+    "managed_model",
+    "rubric"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "grading-image-v3"
+    },
+    "request_id": {
+      "$ref": "observe.request.schema.json#/properties/request_id"
+    },
+    "input_version_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "input_mode": {
+      "enum": [
+        "image",
+        "image_text"
+      ]
+    },
+    "student_image": {
+      "$ref": "observe.request.schema.json#/properties/student_image"
+    },
+    "answer_text": {
+      "type": "string"
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "$ref": "observe.request.schema.json#/properties/members/items"
+      },
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "model_policy": {
+      "allOf": [
+        {
+          "$ref": "observe.request.schema.json#/properties/model_policy"
+        },
+        {
+          "properties": {
+            "prompt_version": {
+              "enum": [
+                "frozen-rubric-comparison-v3-20261021",
+                "frozen-rubric-comparison-v3-20261106-prefix-v1"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "managed_model": {
+      "$ref": "observe.request.schema.json#/properties/managed_model"
+    },
+    "agent_role": {
+      "enum": [
+        "single",
+        "primary_a",
+        "primary_b",
+        "arbiter"
+      ]
+    },
+    "rubric": {
+      "$ref": "#/$defs/rubric"
+    },
+    "frozen_reference": {
+      "$ref": "#/$defs/frozenReference"
+    },
+    "observation": {
+      "$ref": "response.schema.json#/$defs/observation"
+    },
+    "observation_source_binding": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "dependentRequired": {
+    "observation_source_binding": [
+      "observation"
+    ],
+    "observation": [
+      "observation_source_binding"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "input_mode": {
+            "const": "image"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "answer_text": {
+            "pattern": "^\\s*$"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "answer_text": {
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "rubric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "question_id",
+        "version",
+        "status",
+        "max_score",
+        "points",
+        "deductions",
+        "examples"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "question_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string"
+        },
+        "max_score": {
+          "type": "number"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rubricPoint"
+          },
+          "minItems": 1
+        },
+        "deductions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 0
+        },
+        "examples": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "paper_import_id": {
+          "type": "string"
+        },
+        "paper_import_candidate_id": {
+          "type": "string"
+        },
+        "paper_import_source_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sourceRef"
+          }
+        }
+      }
+    },
+    "rubricPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description",
+        "score",
+        "required"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "evidence_requirements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRequirement"
+          }
+        }
+      }
+    },
+    "evidenceRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "minimum": {
+          "type": "integer"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRequirement"
+          }
+        }
+      }
+    },
+    "sourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "file_asset_id",
+        "document_index"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "file_asset_id": {
+          "type": "string"
+        },
+        "document_index": {
+          "type": "integer"
+        },
+        "page_no": {
+          "type": "integer"
+        },
+        "block_id": {
+          "type": "string"
+        },
+        "bbox": {},
+        "text_start": {
+          "type": "integer"
+        },
+        "text_end": {
+          "type": "integer"
+        },
+        "ocr_confidence": {
+          "type": "number"
+        }
+      }
+    },
+    "frozenReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "snapshot_hash",
+        "standard_answer",
+        "equivalent_answers",
+        "solution_text",
+        "solution_steps"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "snapshot_hash": {
+          "type": "string"
+        },
+        "standard_answer": {},
+        "equivalent_answers": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "solution_text": {
+          "type": "string"
+        },
+        "solution_steps": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "step_no",
+              "content"
+            ],
+            "properties": {
+              "step_no": {
+                "type": "integer"
+              },
+              "content": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "answer_parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "part_no",
+              "answer_text"
+            ],
+            "properties": {
+              "part_no": {
+                "type": "integer"
+              },
+              "answer_text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

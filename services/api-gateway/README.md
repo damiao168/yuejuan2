@@ -54,7 +54,9 @@ go test ./...
 go run ./cmd/api-gateway
 ```
 
-默认监听：`127.0.0.1:8080`。
+在同一目录的第二个终端执行 `go run ./cmd/edugrade-worker`。两个进程共用配置和已迁移的数据库，网关默认监听 `127.0.0.1:8080`。若为两个原生进程启用指标，请分配不同的 `EDUGRADE_METRICS_PORT`。
+
+原生进程临时回退时，先结束 `edugrade-worker`，再以 `EDUGRADE_ENABLE_EMBEDDED_WORKERS=true` 重启网关。恢复独立运行时，先结束启用内嵌循环的网关，再恢复默认配置并启动两个进程。
 
 ## 接口
 

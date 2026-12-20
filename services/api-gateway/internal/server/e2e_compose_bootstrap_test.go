@@ -75,17 +75,22 @@ func TestComposeApplicationBootstrapAndLoginWithPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeDB()
+	maintenanceDB, closeMaintenance, err := database.OpenMaintenancePostgres(cfg.Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeMaintenance()
 	var runtimeRole, loginRole string
 	if err := appDB.QueryRow(`SELECT current_user, session_user`).Scan(&runtimeRole, &loginRole); err != nil || runtimeRole != "edugrade_tenant_runtime" || loginRole != roleName {
 		t.Fatalf("application role switch: current=%q session=%q err=%v", runtimeRole, loginRole, err)
 	}
 	input := auth.BootstrapAdminInput{Username: "fresh_compose_admin", Password: "Compose bootstrap regression 2026!"}
 	ctx := database.WithTenantMaintenance(context.Background())
-	created, err := auth.BootstrapInitialAdmin(ctx, auth.NewPostgresStore(appDB), input)
+	created, err := auth.BootstrapInitialAdmin(ctx, auth.NewPostgresStore(maintenanceDB), input)
 	if err != nil || created.TenantCode != "platform" || created.RoleCode != "platform_admin" {
 		t.Fatalf("bootstrap using application login: result=%#v err=%v", created, err)
 	}
-	if _, err := auth.BootstrapInitialAdmin(ctx, auth.NewPostgresStore(appDB), input); !errors.Is(err, auth.ErrBootstrapAlreadyCompleted) {
+	if _, err := auth.BootstrapInitialAdmin(ctx, auth.NewPostgresStore(maintenanceDB), input); !errors.Is(err, auth.ErrBootstrapAlreadyCompleted) {
 		t.Fatalf("repeated bootstrap must not replace the administrator: %v", err)
 	}
 	router := e2ePostgresRouter(appDB)

@@ -12,6 +12,13 @@ const scoringRunColumns = `id::text,tenant_id::text,exam_id::text,idempotency_ke
 
 const scoringRunSelect = `SELECT ` + scoringRunColumns + ` FROM scoring_run`
 
+// 每个题块在列表中只出现一次。旧条目显示最新快照，持久计划再用自身冻结的快照覆盖。
+const latestScoringItemSnapshot = `JOIN LATERAL (
+  SELECT id FROM exam_question_snapshot
+  WHERE tenant_id=q.tenant_id AND exam_id=q.exam_id AND question_id=q.id
+  ORDER BY snapshot_version DESC LIMIT 1
+) eqs ON true`
+
 func scanScoringRun(row ruleScanner) (ScoringRun, error) {
 	var out ScoringRun
 	var started, completed sql.NullTime
@@ -72,7 +79,8 @@ WHERE q.tenant_id=$1::uuid AND q.exam_id=$2::uuid AND q.deleted_at IS NULL GROUP
 	return summary, rows.Err()
 }
 
-// GetScoringRunDetail 展示每题最新有效来源；同一计划内重建 OMR 后，历史仍留在原运行中供审计。
+// GetScoringRunDetail 展示每题最新有效来源。同一计划内重建 OMR 后，历史仍留在原运行中供审计。
+// 图像建议分使用当前计划条目选定的评分，与详情中展示的冻结依据一致。
 func (s *PostgresStore) GetScoringRunDetail(ctx context.Context, tenantID, runID string) (ScoringRunDetail, error) {
 	run, err := scanScoringRun(s.db.QueryRowContext(ctx, scoringRunSelect+` WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, runID))
 	if err != nil {
@@ -97,7 +105,7 @@ JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id 
 JOIN submission_page sp ON sp.tenant_id=seg.tenant_id AND sp.id=seg.submission_page_id AND sp.deleted_at IS NULL
 LEFT JOIN page_registration_run pr ON pr.tenant_id=seg.tenant_id AND pr.id=seg.registration_run_id AND pr.deleted_at IS NULL
 JOIN question q ON q.tenant_id=seg.tenant_id AND q.id=seg.question_id AND q.deleted_at IS NULL
-JOIN exam_question_snapshot eqs ON eqs.tenant_id=q.tenant_id AND eqs.exam_id=q.exam_id AND eqs.question_id=q.id
+`+latestScoringItemSnapshot+`
 LEFT JOIN LATERAL (
   SELECT id,status,runtime_task_id,error_code FROM omr_run
   WHERE tenant_id=seg.tenant_id AND scoring_run_id=$3::uuid AND answer_segment_id=seg.id AND status<>'invalidated' AND deleted_at IS NULL
@@ -139,9 +147,14 @@ LEFT JOIN LATERAL (
 ) g ON true
 LEFT JOIN LATERAL (
   SELECT ag.id,CASE WHEN ag.raw_output ? 'panel_execution' AND COALESCE(jsonb_typeof(ag.raw_output->'panel_execution'->'final_score'),'null')<>'number' THEN NULL ELSE ag.suggested_score END AS suggested_score,ag.max_score FROM ai_grade ag
-  JOIN scoring_run_item plan ON plan.tenant_id=ag.tenant_id AND plan.subjective_run_id=ag.subjective_grading_run_id
-  WHERE ag.tenant_id=seg.tenant_id AND ag.answer_segment_id=seg.id AND plan.scoring_run_id=$3::uuid AND ag.status='succeeded' AND ag.deleted_at IS NULL
-  ORDER BY ag.created_at DESC LIMIT 1
+  JOIN subjective_grading_run bound ON bound.tenant_id=ag.tenant_id AND bound.id=ag.subjective_grading_run_id
+    AND bound.grade_id=ag.id AND bound.deleted_at IS NULL
+  WHERE ag.tenant_id=seg.tenant_id AND ag.answer_segment_id=seg.id AND ag.status='succeeded' AND ag.deleted_at IS NULL
+    AND bound.id=(
+      SELECT plan.subjective_run_id FROM scoring_run_item plan
+      WHERE plan.tenant_id=seg.tenant_id AND plan.answer_segment_id=seg.id AND plan.scoring_run_id=$3::uuid
+      ORDER BY plan.plan_generation DESC LIMIT 1
+    )
 ) ag ON true
 WHERE seg.tenant_id=$1::uuid AND sub.exam_id=$2::uuid AND seg.deleted_at IS NULL
   AND (
@@ -195,7 +208,7 @@ JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id 
 JOIN submission_page sp ON sp.tenant_id=seg.tenant_id AND sp.id=seg.submission_page_id AND sp.deleted_at IS NULL
 LEFT JOIN page_registration_run pr ON pr.tenant_id=seg.tenant_id AND pr.id=seg.registration_run_id AND pr.deleted_at IS NULL
 JOIN question q ON q.tenant_id=seg.tenant_id AND q.id=seg.question_id AND q.deleted_at IS NULL
-JOIN exam_question_snapshot eqs ON eqs.tenant_id=q.tenant_id AND eqs.exam_id=q.exam_id AND eqs.question_id=q.id
+`+latestScoringItemSnapshot+`
 LEFT JOIN LATERAL (
   SELECT id,source,display_text,decision,confidence,evidence FROM answer_candidate
   WHERE tenant_id=seg.tenant_id AND answer_segment_id=seg.id AND is_current AND deleted_at IS NULL

@@ -6,7 +6,7 @@ import (
 )
 
 // 探测仅接受普通公网服务地址；IANA 特殊用途网段即使可全球路由，也不作为模型提供商端点。
-// 网段依据见 reports/codeql-remediation-2026-10-11/go-remediation.md；注册表变化时需同步核对。
+// 网段依据见 docs/audit-history-index.md 所列的 CodeQL Go 整改记录。注册表变化时需同步核对。
 var managedProviderSpecialPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),

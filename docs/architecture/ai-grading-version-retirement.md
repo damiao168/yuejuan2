@@ -1,4 +1,4 @@
-# AI grading V1/V2 usage and retirement
+# AI grading protocol usage and V1 retirement
 
 Status: inventory and measurement in place; V1 retirement is not approved.
 
@@ -6,14 +6,20 @@ Status: inventory and measurement in place; V1 retirement is not approved.
 
 | Entry | Current contract path | Where selected |
 | --- | --- | --- |
-| `POST /api/v1/answer-segments/{id}/subjective-ai-grade` | V1 `/grading/grade` by default; V2 `/grading/grade-v2` for eligible mathematics when enabled | `subjective/handlers_grade.go` → `buildAdapterInput` |
+| `POST /api/v1/answer-segments/{id}/subjective-ai-grade` | V3 `/grading/grade-image-v3` for a bound image input version. Other inputs use V2 `/grading/grade-v2` when eligible, or V1 `/grading/grade`. | `subjective/handlers_grade.go` → `buildAdapterInput` |
 | Subjective grading batch worker | Same selection as synchronous grading | `subjective/handlers_worker.go` `ExecuteWorker` → `buildAdapterInput`; exposed at `POST /api/v1/internal/subjective-grading/runs/{runId}/execute` |
-| A/B/C panel grading library | Calls a bound adapter; mathematics requires a V2-capable binding, verified math evidence and an active crop | `subjective/panel_orchestrator.go` and `subjective/math_grading.go`; no production route constructing this orchestrator was found |
-| Grading agent HTTP server | Both `/grading/grade` and `/grading/grade-v2` are live | `ai-services/grading_agent/server.py` dispatches to `GradingAgentApplication.grade` or `grade_v2` |
+| Scoring coordinator and image comparison | V3 `/grading/observe-image-v3` freezes student observations. V3 comparison uses the model roles selected by the frozen grading plan. | `server/module_grading.go`, `subjective/image_coordinator.go`, `subjective/image_panel_execution.go` |
+| Examination grading-plan probe | V3 `/grading/probe-image-v3` | `POST /api/v1/exams/{examId}/grading-ai-plan/probe` → `ProbeExamImageModel` |
+| Separate experimental panel library | Calls its bound adapter. Mathematics requires a V2-capable binding, verified evidence and an active crop. | `subjective/panel_orchestrator.go` and `subjective/math_grading.go`. Production V3 model roles use the image comparison path above. |
+| Grading agent HTTP server | Serves V1, V2, and V3 observation, grading and probe endpoints behind service authentication. | `ai-services/grading_agent/server.py` |
 
-The gateway builds a V1 HTTP adapter whenever real AI service is configured. It builds a V2 adapter when `EDUGRADE_MATH_GRADING_V2_ENABLED=true`. V2 still requires mathematics, a verified effective math artifact and a matching active crop. Other subjects continue on V1. Both checked-in `.env.example` and the main Compose configuration default the V2 flag to `false`. `app.py` also remains the entry point for V2 through `ProductionMathV2Application` in `app_v2.py`; removing `app.py` would remove both routes.
+The gateway builds a V1 HTTP adapter whenever real AI service is configured. It builds a V2 adapter when `EDUGRADE_MATH_GRADING_V2_ENABLED=true`. V2 requires mathematics, a verified effective math artifact and a matching active crop. Other subjects may use V1 or image V3 according to the frozen input. Both checked-in `.env.example` and the main Compose configuration default the V2 flag to `false`. `app.py` dispatches V2 through `ProductionMathV2Application` in `app_v2.py` and owns the applications used by the live grading endpoints. See the [V2 production contract](../../contracts/grading-agent/v2/contract.json) and [V3 observation contract](../../contracts/grading-agent/v3/README.md).
 
-The standalone subjective grading worker calls the gateway's internal execute endpoint. It does not call the Python agent directly. Completion and failure callbacks carry run results; the gateway remains responsible for selecting and validating the contract. Existing result envelopes use `subjective-grade-v1` and `math-grade-v2`; historical result parsing must be checked separately from live inference before deletion.
+The standalone subjective grading worker calls the gateway's internal execute endpoint. Its completion and failure callbacks carry run results. The gateway selects and validates the contract, including image-plan execution for bound image inputs. Historical V1 and V2 result parsing requires a separate check before retiring V1 inference.
+
+The V3 contract includes schemas and shared Go and Python fixtures for observation and grading. The grading response carries criterion decisions and student evidence. The gateway applies the frozen rubric to produce a suggestion for teacher review. V3 observation and grading prompts are versioned in the deployment prompt directory and verified on startup. Custom prompt directories require the V3 assets and the corresponding manifest entries. [V3 protocol](../../contracts/grading-agent/v3/README.md)
+
+Go, Python and Lab use definitions generated from [grading taxonomy](../../contracts/grading-agent/taxonomy.json). The gateway translates legacy subject aliases before sending requests. Lab keeps its offline subject aliases, computer science datasets and mock-only flag. V1 and V2 each keep their own response flag set. After editing the taxonomy, regenerate with `node scripts/sync-grading-contracts.mjs` and reconcile the published JSON Schema enums. CI checks the schemas and generated files.
 
 ## Test coverage and known gaps
 
@@ -24,7 +30,7 @@ The standalone subjective grading worker calls the gateway's internal execute en
 
 ## Measurement
 
-The gateway's existing `/metrics` exporter now includes `edugrade_ai_grading_requests_total{ai_contract_version="v1|v2",outcome="success|error"}`. Both versions and outcomes start at zero so absence of a series is not mistaken for zero usage. Each series counts one **logical V1/V2 HTTP adapter call** that reached an HTTP attempt, after retries and response validation. Local admission or request-building rejection does not increment it. Other adapter implementations and direct calls to the Python service that bypass the gateway are outside this metric; verify bindings, ingress and service access logs before claiming zero V1 traffic.
+The gateway exports `edugrade_ai_grading_requests_total{ai_contract_version="v1|v2|v3",outcome="success|error"}` with both outcomes initialized to zero for each version. Each series counts one **logical grading HTTP call** after any retries and final response validation. For V3, this counts image grading attempts only. Probes, standalone image observation, and failures before the grading request is sent are outside the metric. Verify adapter bindings, ingress and service access logs before concluding that V1 traffic has stopped.
 
 Example release-window queries (choose the actual release duration):
 
@@ -37,10 +43,10 @@ The only dynamic observation is the count. Version and outcome labels are fixed,
 
 ## Retirement gates
 
-1. Move every production scoring entry, including non-math and panel bindings, to a validated V2 successor. Keep server-owned score settlement and teacher review behavior.
-2. Run both synchronous and standalone-worker E2E on V2 with real agent transport. Verify retry, failure, completion, and historical result reads.
+1. Give every production scoring entry a validated successor with the relevant subject, material and policy coverage. Keep server-owned score settlement and teacher review behavior.
+2. Run synchronous and standalone-worker E2E against each successor with real agent transport. Verify retry, failure, completion and historical result reads.
 3. Confirm the gateway V1 success and error counters stay at zero **increase** across consecutive releases with reliable scraping and no monitoring gaps. Check direct agent ingress separately.
 4. Confirm persisted V1 grades, runs, and worker result envelopes remain readable without the V1 inference runtime. Keep historical schema/record readers if needed.
 5. Only then remove live V1 route, V1 adapter and inference code in a separate change, with a rollback plan and a release observation window.
 
-At present, the V2 flag defaults off and non-math subjects have no V2 route. The gates above are therefore unmet.
+The V2 flag defaults off, V2 covers eligible mathematics, and V3 requires a frozen image input. Keep V1 active until the retirement tests and traffic checks above pass.

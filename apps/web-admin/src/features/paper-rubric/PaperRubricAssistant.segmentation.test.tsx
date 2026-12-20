@@ -8,7 +8,7 @@ import type { RubricAssistantDraft } from "./rubricAssistantDraft";
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../api/papers", async (original) => ({ ...await original<typeof import("../../api/papers")>(), generateQuestionRubricDraft: mocks.generate }));
 vi.mock("antd", async (original) => ({ ...await original<typeof import("antd")>(), App: { useApp: () => ({ modal: { confirm: mocks.confirm } }) } }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
 const question = { id: "q1", tenant_id: "t", exam_id: "exam", question_no: "16", question_type: "calculation", score: 6,
   options: [], knowledge_points: [], sort_order: 1, status: "draft", solution: { id: "s", question_id: "q1", solution_version: "v1", raw_text: "",
     steps: [{ step_no: 1, content: "先列方程然后求解答案" }], source_refs: [], verification_status: "human_confirmed" } } as Question;

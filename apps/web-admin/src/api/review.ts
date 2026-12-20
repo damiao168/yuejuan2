@@ -1,179 +1,56 @@
 import { executeBusinessCommand } from "./businessCommand";
 import { EduGradeApi } from "@edugrade/sdk";
 import type {
-  ReviewTask as GeneratedReviewTask,
-  ReviewTaskContext as GeneratedReviewTaskContext,
-  SubjectiveAIGrade
+  ObjectiveGradeEvidence,
+  ObjectiveGradePoint,
+  RecordSegmentAnswerInput,
+  ReviewCommandFinalGrade,
+  ReviewCommandRubricSelection,
+  ReviewCommandSubmitGradeInput,
+  ReviewCommandSubmitResult,
+  ReviewTask,
+  SaveReviewDraftRequest,
+  ScoringRunItem as GeneratedScoringRunItem,
+  SubjectiveAIGrade,
+  operations
 } from "@edugrade/sdk";
 import { apiClient } from "./client";
-import type { Question } from "./papers";
 
-export type ReviewTask = GeneratedReviewTask;
-// 阅卷人尚未保存草稿时，API 会返回 null。
-// 即使旧版生成契约将该字段标为必填，
-// 这里仍明确保留实际运行时的空值情况。
-export type ReviewTaskContext = Omit<GeneratedReviewTaskContext, "draft"> & {
-  draft: GeneratedReviewTaskContext["draft"] | null;
-};
+export type {
+  EvidenceIssue,
+  EvidenceJob,
+  EvidenceResult,
+  ReviewAutomationResult as AutomationResult,
+  ReviewDraft,
+  ReviewTask,
+  ReviewTaskContext,
+  ReviewWorkspace,
+  SegmentAnswer
+} from "@edugrade/sdk";
 
 const generatedApi = new EduGradeApi(apiClient);
 
-export interface RubricSelection {
-  point_id: string;
-  score: number;
-}
+export type RubricSelection = ReviewCommandRubricSelection;
 
-export interface SubmitHumanGradePayload {
-  auto_submit?: boolean;
-  score_only?: boolean;
-  ai_adoption?: { ai_grade_id: string; accepted: boolean };
-  expected_revision: number;
-  score: number;
-  rubric_selections: RubricSelection[];
-  comments: string;
-  private_note: string;
-  student_feedback: string;
-  reason: string;
-}
+// 工作台始终显式发送采分点列表，空列表也要保留。
+export type SubmitHumanGradePayload = ReviewCommandSubmitGradeInput & { rubric_selections: RubricSelection[] };
+export type { ReviewCommandHumanGrade as HumanGrade } from "@edugrade/sdk";
 
-export interface HumanGrade {
-  id: string;
-  tenant_id: string;
-  review_task_id: string;
-  answer_segment_id: string;
-  reviewer_id: string;
-  score: number;
-  max_score: number;
-  rubric_selections: RubricSelection[];
-  comments?: string;
-  private_note?: string;
-  student_feedback?: string;
-  reason?: string;
-  grade_round: string;
-  created_at: string;
-}
+// 工作台按完整快照保存，避免遗漏字段清空旧内容。尚未评分的草稿保留 null，不能转成零分。
+export type SaveReviewDraftPayload = {
+  [Field in keyof SaveReviewDraftRequest]-?: Field extends "score"
+    ? Required<SaveReviewDraftRequest>[Field]
+    : NonNullable<SaveReviewDraftRequest[Field]>;
+};
 
-export interface ReviewDraft {
-  id: string;
-  review_task_id: string;
-  reviewer_id: string;
-  score?: number;
-  rubric_selections: RubricSelection[];
-  comments: string;
-  private_note: string;
-  student_feedback: string;
-  viewer_state: Record<string, unknown>;
-  revision: number;
-  client_updated_at?: string;
-  updated_at: string;
-}
+export type FinalGrade = Pick<ReviewCommandFinalGrade, "id" | "score" | "max_score" | "source" | "locked">
+  & Partial<ReviewCommandFinalGrade>;
+export type SubmitHumanGradeResult = ReviewCommandSubmitResult;
 
-export interface SaveReviewDraftPayload {
-  score: number | null;
-  rubric_selections: RubricSelection[];
-  comments: string;
-  private_note: string;
-  student_feedback: string;
-  viewer_state: Record<string, unknown>;
-  expected_revision: number;
-  client_updated_at: string;
-}
-
-export interface ReviewWorkspace {
-  task: ReviewTask;
-  context: {
-    exam_id: string;
-    submission_id: string;
-    answer_segment_id: string;
-    anonymous_code: string;
-    question: Question;
-    rubric?: Exclude<Question["rubric"], undefined>;
-    raw_answer: string;
-    ocr_text: string;
-    ai_suggestion: AiGrade | null;
-    automation_result?: AutomationResult;
-  };
-  segment_image_url: string;
-  original_image_url?: string;
-  segment_status: string;
-  segment_confidence?: number;
-}
-
-export interface AutomationResult {
-  source?: string;
-  recognized_answer?: string;
-  confidence?: number;
-  decision?: string;
-  standard_answer?: unknown;
-  rule_type?: string;
-  score?: number;
-  max_score?: number;
-  grade_source?: string;
-}
-
-export interface FinalGrade {
-  id: string;
-  tenant_id?: string;
-  exam_id?: string;
-  question_id?: string;
-  question_no?: string;
-  answer_segment_id?: string;
-  submission_id?: string;
-  anonymous_code?: string;
-  score: number;
-  max_score: number;
-  source: string;
-  double_mark_session_id?: string;
-  arbitration_task_id?: string;
-  resolution_strategy?: string;
-  locked: boolean;
-  created_by?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface SubmitHumanGradeResult {
-  task: ReviewTask;
-  // 任务级交分也可能只返回任务回执；不能假设每次提交都会生成学生成绩。
-  human_grade?: HumanGrade;
-  final_grade?: FinalGrade;
-  double_mark_session?: unknown;
-  arbitration_task?: unknown;
-}
-
-export interface SegmentAnswerPayload {
-  answer_text: string;
-  answer_payload: Record<string, unknown>;
-  source: "manual_entry" | "ocr_text" | "imported_answer";
-  confidence?: number;
-}
-
-export interface SegmentAnswer {
-  id: string;
-  tenant_id: string;
-  answer_segment_id: string;
-  answer_text: string;
-  answer_payload: Record<string, unknown>;
-  source: string;
-  confidence?: number;
-  recorded_by: string;
-  created_at: string;
-}
-
-export interface PointResult {
-  code: string;
-  label: string;
-  score: number;
-}
-
-export interface GradeEvidence {
-  type: string;
-  answer_segment_id?: string;
-  answer_text?: string;
-  standard_answer?: string;
-  rule?: string;
-  bbox?: number[];
-}
+export type SegmentAnswerPayload = RecordSegmentAnswerInput
+  & Required<Pick<RecordSegmentAnswerInput, "answer_text" | "answer_payload" | "source">>;
+export type PointResult = Pick<ObjectiveGradePoint, "code" | "label" | "score">;
+export type GradeEvidence = Pick<ObjectiveGradeEvidence, "type" | "answer_segment_id" | "answer_text" | "standard_answer" | "rule" | "bbox">;
 
 export interface AiGrade extends Pick<SubjectiveAIGrade, "math_artifact_id" | "math_artifact_version" | "math_correction_revision" | "math_scoring_version"> {
   id: string;
@@ -208,43 +85,7 @@ export interface AiGrade extends Pick<SubjectiveAIGrade, "math_artifact_id" | "m
   created_at: string;
 }
 
-export interface EvidenceIssue {
-  code: string;
-  message: string;
-}
-
-export interface EvidenceResult {
-  passed: boolean;
-  failed: EvidenceIssue[];
-  warnings: EvidenceIssue[];
-  corrected_flags: string[];
-  needs_human_review: boolean;
-}
-
-export interface EvidenceJob {
-  id: string;
-  tenant_id: string;
-  job_type: string;
-  target_type: string;
-  target_id: string;
-  status: string;
-  result: EvidenceResult;
-  needs_human_review: boolean;
-  created_by: string;
-  created_at: string;
-}
-
-export interface ReviewTaskFilter {
-  status?: string;
-  assigned_to?: string;
-  exam_id?: string;
-  question_id?: string;
-  subject?: string;
-  q?: string;
-  unassigned?: boolean;
-  limit?: number;
-  cursor?: string;
-}
+export type ReviewTaskFilter = Omit<NonNullable<operations["listReviewTasks"]["args"]["query"]>, "statistics">;
 
 export type ScoringRun = import("@edugrade/sdk").ScoringRun;
 
@@ -253,133 +94,53 @@ export type ScoringSummary = import("@edugrade/sdk").ScoringSummary;
 export type ScoringReadinessCheck = import("@edugrade/sdk").ScoringReadinessCheck;
 export type ScoringReadiness = import("@edugrade/sdk").ScoringReadiness;
 
-export interface ScoringRunItem {
-  answer_segment_id: string;
-  submission_id: string;
-  submission_page_id: string;
-  page_no: number;
-  page_file_asset_id: string;
-  question_id: string;
-  question_no: string;
-  question_type: string;
-  /** 服务端将本次评分运行冻结的题目快照标识带回，试改只能绑定该快照。 */
-  assessment_snapshot_id?: string;
-  anonymous_code: string;
-  normalized_bbox: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-  state: string;
-  recognition_source?: string;
-  recognized_answer?: string;
-  recognition_decision?: string;
-  recognition_confidence?: number;
-  standard_answer?: unknown;
-  rule_type?: string;
-  score?: number;
-  max_score?: number;
-  grade_source?: string;
-  omr_run_id?: string;
-  runtime_task_id?: string;
-  runtime_status?: string;
-  review_task_id?: string;
-  review_status?: string;
-  reason_code?: string;
-  error_code?: string;
-  input_version_id?: string;
-  route?: string;
-  stage?: string;
-  processing_status?: string;
-  decision_status?: string;
-  next_action?: string;
-  revision?: number;
-  model_invoked?: boolean;
-  recognition_completed?: boolean;
-  retryable?: boolean;
-  artifact_ids?: string[];
-}
+// 历史条目可能没有题目快照标识，试改仍须绑定评分运行返回的冻结快照。
+export type ScoringRunItem = Omit<GeneratedScoringRunItem, "assessment_snapshot_id">
+  & Partial<Pick<GeneratedScoringRunItem, "assessment_snapshot_id">>;
 
-export interface ScoringRunDetail {
-  scoring_run: ScoringRun;
-  items: ScoringRunItem[];
-}
-
-export interface ExamAutomationResults {
-  items: ScoringRunItem[];
-}
+export type ExamAutomationResults = { items: ScoringRunItem[] };
+export type ScoringRunDetail = ExamAutomationResults & Pick<import("@edugrade/sdk").ScoringRunDetailResponse, "scoring_run">;
 
 export type ArbitrationContext = import("@edugrade/sdk").ReviewCommandReviewContext;
 export type ArbitrationTask = import("@edugrade/sdk").ReviewCommandArbitrationTask;
 export type CreateArbitrationTaskPayload = import("@edugrade/sdk").ReviewCommandCreateArbitrationTaskInput;
 
-export interface ArbitrationTaskFilter {
-  status?: string;
-  assigned_to?: string;
-  exam_id?: string;
-  limit?: number;
-  cursor?: string;
-}
+export type ArbitrationTaskFilter = NonNullable<operations["listArbitrationTasks"]["args"]["query"]>;
 
 export type AssignArbitrationPayload = import("@edugrade/sdk").ReviewCommandAssignArbitrationInput;
 
 export type SubmitArbitrationPayload = import("@edugrade/sdk").ReviewCommandSubmitArbitrationInput;
 export type SubmitArbitrationResult = import("@edugrade/sdk").ReviewCommandArbitrationSubmitResult;
 
-function queryString(filter: ReviewTaskFilter) {
-  const params = new URLSearchParams();
-  if (filter.status) {
-    params.set("status", filter.status);
-  }
-  if (filter.assigned_to) {
-    params.set("assigned_to", filter.assigned_to);
-  }
-  if (filter.exam_id) {
-    params.set("exam_id", filter.exam_id);
-  }
-  if (filter.limit) {
-    params.set("limit", String(filter.limit));
-  }
-  if (filter.cursor) {
-    params.set("cursor", filter.cursor);
-  }
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
 export async function listReviewTasks(filter: ReviewTaskFilter = {}) {
   return generatedApi.listReviewTasks({ query: filter });
 }
 
 export async function getReviewTask(id: string) {
-  return apiClient.request<{ task: ReviewTask }>(`/api/v1/review-tasks/${encodeURIComponent(id)}`);
+  return generatedApi.getReviewTask({ path: { id } });
 }
 
 export async function getReviewTaskContext(id: string, signal?: AbortSignal) {
   const result = await generatedApi.getReviewTaskContext({ path: { taskId: id }, signal });
-  return { context: result.context as ReviewTaskContext };
+  return { context: result.context };
 }
 
 export async function getReviewWorkspace(id: string) {
-  return apiClient.request<{ workspace: ReviewWorkspace }>(`/api/v1/review-tasks/${encodeURIComponent(id)}/workspace`);
+  return generatedApi.getReviewWorkspace({ path: { id } });
 }
 
 export async function assignReviewTask(id: string, assignedTo: string, expectedRevision: number) {
-  return apiClient.request<{ task: ReviewTask }>(`/api/v1/review-tasks/${encodeURIComponent(id)}/assign`, {
-    method: "POST",
-    body: JSON.stringify({ assigned_to: assignedTo, expected_revision: expectedRevision })
-  });
+  return generatedApi.assignReviewTask({ path: { id }, body: { assigned_to: assignedTo, expected_revision: expectedRevision } });
 }
 
 export async function batchAssignReviewTasks(tasks: Array<Pick<ReviewTask, "id" | "revision">>, assignedTo: string) {
-  return apiClient.request<{ tasks: ReviewTask[] }>("/api/v1/review-tasks/batch-assign", {
-    method: "POST",
-    body: JSON.stringify({
+  // 保留选择顺序和逐条修订，服务端以同一事务核对整批分派。
+  return generatedApi.batchAssignReviewTasks({
+    body: {
       task_ids: tasks.map((task) => task.id),
       assigned_to: assignedTo,
       expected_revisions: Object.fromEntries(tasks.map((task) => [task.id, task.revision]))
-    })
+    }
   });
 }
 
@@ -388,56 +149,64 @@ export async function downloadReviewWorkspaceImage(path: string) {
 }
 
 export async function claimNextReviewTask(examId = "", questionId = "") {
-  return apiClient.request<{ task: ReviewTask }>("/api/v1/review-tasks/next", {
-    method: "POST",
-    body: JSON.stringify({ exam_id: examId, question_id: questionId })
+  // 网关在生产环境要求领取命令键，继续为每次显式领取生成一个键。
+  return generatedApi.claimNextReviewTask({
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: { exam_id: examId, question_id: questionId }
   });
 }
 
 export async function renewReviewTask(taskId: string) {
-  return apiClient.request<{ renewed: boolean }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/renew`, { method: "POST" });
+  return generatedApi.renewReviewTask({ path: { id: taskId } });
 }
 
 export async function releaseReviewTask(taskId: string) {
-  return apiClient.request<{ task: ReviewTask }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/release`, { method: "POST" });
+  return generatedApi.releaseReviewTask({ path: { id: taskId } });
 }
 
-export async function submitHumanGrade(taskId: string, payload: SubmitHumanGradePayload) {
-  return executeBusinessCommand("review.submit", taskId, payload, (commandId, original) => apiClient.request<SubmitHumanGradeResult>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/submit`, {
-    method: "POST",
-    headers: { "Idempotency-Key": commandId },
-    body: JSON.stringify(original)
-  }), result => result as SubmitHumanGradeResult);
+export async function submitHumanGrade(taskId: string, payload: SubmitHumanGradePayload, expectedTenantId: string) {
+  // 首次提交和断线恢复都要核对任务。结果不匹配时保留原命令，防止下一次点击生成新的交分命令。
+  function readReceipt(value: unknown): SubmitHumanGradeResult {
+    const receipt = value as SubmitHumanGradeResult | undefined;
+    const task = receipt?.task;
+    if (!receipt || task?.id !== taskId || typeof task.status !== "string" || !task.status || !Number.isSafeInteger(task.revision)
+      || ("tenant_id" in task && task.tenant_id !== expectedTenantId)
+      || (receipt.human_grade && (receipt.human_grade.review_task_id !== taskId || receipt.human_grade.tenant_id !== expectedTenantId))) {
+      throw new Error("交分回执与当前任务不匹配，请刷新后核对。");
+    }
+    return receipt;
+  }
+  return executeBusinessCommand<SubmitHumanGradeResult>("review.submit", taskId, payload, async (commandId, original) =>
+    readReceipt(await generatedApi.submitHumanGrade({
+      path: { id: taskId }, headers: { "Idempotency-Key": commandId }, body: original as ReviewCommandSubmitGradeInput
+    })), readReceipt);
 }
 
 export async function returnReviewTask(taskId: string, reason: string, expectedRevision: number) {
-  return apiClient.request<{ task: ReviewTask }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/return`, {
-    method: "POST",
-    body: JSON.stringify({ reason, expected_revision: expectedRevision })
-  });
+  return generatedApi.returnReviewTask({ path: { id: taskId }, body: { reason, expected_revision: expectedRevision } });
 }
 
 export async function getReviewDraft(taskId: string) {
-  return apiClient.request<{ draft: ReviewDraft | null }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/draft`);
+  return generatedApi.getReviewDraft({ path: { id: taskId } });
 }
 
 export async function saveReviewDraft(taskId: string, payload: SaveReviewDraftPayload) {
-  return apiClient.request<{ draft: ReviewDraft }>(`/api/v1/review-tasks/${encodeURIComponent(taskId)}/draft`, {
-    method: "PUT",
-    body: JSON.stringify(payload)
-  });
+  // expected_revision 属于当前阅卷人的草稿，与任务修订号、客户端编辑时间相互独立。
+  return generatedApi.saveReviewDraft({ path: { id: taskId }, body: payload });
 }
 
-export async function listArbitrationTasks(filter: ArbitrationTaskFilter = {}) {
-  return apiClient.request<{ arbitration_tasks: ArbitrationTask[]; next_cursor: string; has_more: boolean }>(`/api/v1/arbitration-tasks${queryString(filter)}`);
+export async function listArbitrationTasks(filter: ArbitrationTaskFilter = {}, signal?: AbortSignal) {
+  // 沿用旧查询的字段顺序和默认分页。显式传 0 会被网关拒绝。
+  const { status, assigned_to, exam_id, limit, cursor } = filter;
+  return generatedApi.listArbitrationTasks({ query: { status, assigned_to, exam_id, limit: limit || undefined, cursor }, signal });
 }
 
 export async function createArbitrationTask(payload: CreateArbitrationTaskPayload) {
   return generatedApi.createArbitrationTask({ body: payload });
 }
 
-export async function getArbitrationTask(id: string) {
-  return generatedApi.getArbitrationTask({ path: { id } });
+export async function getArbitrationTask(id: string, signal?: AbortSignal) {
+  return generatedApi.getArbitrationTask({ path: { id }, ...(signal ? { signal } : {}) });
 }
 
 export async function assignArbitrationTask(id: string, payload: AssignArbitrationPayload) {
@@ -470,26 +239,23 @@ export async function createSubjectiveAiGrade(segmentId: string): Promise<{ grad
   return { grade: { ...result.grade, delivery_mode: mode } };
 }
 
-export async function listAiGrades(segmentId: string) {
-  return generatedApi.listSegmentAIGrades({ path: { id: segmentId } });
+export async function listAiGrades(segmentId: string, query?: { limit?: number; cursor?: string; scoring_run_item_id?: string }, signal?: AbortSignal) {
+  return generatedApi.listSegmentAIGrades({ path: { id: segmentId }, query, signal });
 }
 
 export async function verifyEvidence(gradeId: string) {
-  return apiClient.request<{ job: EvidenceJob }>(`/api/v1/ai-grades/${encodeURIComponent(gradeId)}/verify-evidence`, {
-    method: "POST",
-    body: JSON.stringify({})
-  });
+  return generatedApi.verifyEvidence({ path: { id: gradeId }, body: {} });
 }
 
 export async function recoverScoringCommand(examId: string, commandId: string) {
-  return apiClient.request<import("@edugrade/sdk").ScoringCommandRecovery>(`/api/v1/exams/${encodeURIComponent(examId)}/scoring-runs/commands/${encodeURIComponent(commandId)}`);
+  return generatedApi.recoverScoringCommand({ path: { examId, commandId } });
 }
 
 export async function startScoringRun(examId: string, idempotencyKey: string) {
-  return apiClient.request<{ scoring_run: ScoringRun }>(`/api/v1/exams/${encodeURIComponent(examId)}/scoring-runs`, {
-    method: "POST",
+  return generatedApi.startScoringRun({
+    path: { examId },
     headers: { "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ idempotency_key: idempotencyKey })
+    body: { idempotency_key: idempotencyKey }
   });
 }
 
@@ -502,7 +268,7 @@ export async function getScoringSummary(examId: string) {
 }
 
 export async function getExamAutomationResults(examId: string) {
-  return apiClient.request<ExamAutomationResults>(`/api/v1/exams/${encodeURIComponent(examId)}/automation-results`);
+  return generatedApi.getExamAutomationResults({ path: { examId } });
 }
 
 export async function getScoringRun(runId: string) {
@@ -526,8 +292,6 @@ export async function resumeScoringRun(runId: string) {
 }
 
 export async function reprocessSegmentScore(segmentId: string, idempotencyKey: string) {
-  return apiClient.request<{ scoring_run: ScoringRun }>(`/api/v1/answer-segments/${encodeURIComponent(segmentId)}/reprocess-score`, {
-    method: "POST",
-    body: JSON.stringify({ idempotency_key: idempotencyKey })
-  });
+  // 重评按答题段和正文业务键恢复。共享传输层仍单独为每次请求生成 HTTP 幂等键。
+  return generatedApi.reprocessSegmentScore({ path: { id: segmentId }, body: { idempotency_key: idempotencyKey } });
 }

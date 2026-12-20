@@ -23,9 +23,21 @@ func main() {
 	}
 }
 
+var (
+	sharedDatabaseName = regexp.MustCompile(`^edugrade_ci_shared_[a-f0-9]{32}_test$`)
+	frozenTemplateName = regexp.MustCompile(`^edugrade_ci_template_[a-f0-9]{32}_test$`)
+)
+
 func run() error {
 	if os.Getenv("EDUGRADE_REQUIRE_PG_TESTS") != "1" {
 		return fmt.Errorf("EDUGRADE_REQUIRE_PG_TESTS=1 is required")
+	}
+	command := ""
+	if len(os.Args) == 2 {
+		command = os.Args[1]
+	}
+	if len(os.Args) > 2 || (command != "" && command != "cleanup" && command != "freeze-template") {
+		return fmt.Errorf("usage: prepare-postgres-tests [cleanup|freeze-template]")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -40,12 +52,15 @@ func run() error {
 		return err
 	}
 	defer admin.Close(context.Background())
-	if len(os.Args) > 1 && os.Args[1] == "cleanup" {
-		if !regexp.MustCompile(`^edugrade_ci_shared_[a-f0-9]{32}_test$`).MatchString(target) {
+	if command == "cleanup" {
+		if !sharedDatabaseName.MatchString(target) && !frozenTemplateName.MatchString(target) {
 			return fmt.Errorf("refusing to remove a database not created by this tool")
 		}
 		_, err = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{target}.Sanitize()+" WITH (FORCE)")
 		return err
+	}
+	if command == "freeze-template" {
+		return createFrozenTemplate(ctx, admin, target)
 	}
 	// 组织相关用例只连接以 _test 结尾的数据库，保留该保护并继续使用随机名称隔离运行。
 	name := "edugrade_ci_shared_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "_test"
@@ -92,12 +107,41 @@ func run() error {
 		}
 	}
 	// pgx 的 ConnString 保留原解析输入，因此显式重写 URL，不能依赖修改 cfg.Database 后的 ConnString。
-	result := struct {
-		Database string `json:"database"`
-	}{name}
-	if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+	if err = writeDatabaseName(name); err != nil {
 		return err
 	}
 	succeeded = true
 	return nil
+}
+
+func createFrozenTemplate(ctx context.Context, admin *pgx.Conn, source string) error {
+	if !sharedDatabaseName.MatchString(source) {
+		return fmt.Errorf("template source must be the generated shared test database")
+	}
+	var owned bool
+	if err := admin.QueryRow(ctx, `SELECT pg_get_userbyid(datdba)=current_user FROM pg_database WHERE datname=$1`, source).Scan(&owned); err != nil || !owned {
+		return fmt.Errorf("verify ownership of the shared test database")
+	}
+	// 先迁移一次，再冻结专用副本。后续共享测试继续写原库，模板不允许客户端连接。
+	template := "edugrade_ci_template_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "_test"
+	quoted := pgx.Identifier{template}.Sanitize()
+	_, err := admin.Exec(ctx, "CREATE DATABASE "+quoted+" TEMPLATE "+pgx.Identifier{source}.Sanitize()+" STRATEGY WAL_LOG ALLOW_CONNECTIONS false")
+	if err != nil {
+		return fmt.Errorf("create frozen PostgreSQL test template: %w", err)
+	}
+	if err := writeDatabaseName(template); err != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, cleanupErr := admin.Exec(cleanup, "DROP DATABASE "+quoted); cleanupErr != nil {
+			fmt.Fprintf(os.Stderr, "cleanup PostgreSQL test template %s failed: %v\n", template, cleanupErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func writeDatabaseName(name string) error {
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Database string `json:"database"`
+	}{name})
 }

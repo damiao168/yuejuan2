@@ -1,7 +1,7 @@
 import { Alert, Button, Form, Input, InputNumber, Select, type FormListFieldData, type FormListOperation } from "antd";
 import { Plus, Trash2 } from "lucide-react";
-import { MathMarkdown } from "../../components/MathMarkdown";
-import { StructuredAnswerEditor } from "../../components/StructuredTeacherFields";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
+import { StructuredAnswerEditor } from "../shared/StructuredTeacherFields";
 import { questionTypeOptions } from "../../constants/examCatalog";
 import { hasStandardAnswer } from "./paperQuestionPresentation";
 import type { PaperRubricViewContext } from "./paperRubricViewTypes";

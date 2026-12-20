@@ -5,7 +5,12 @@ import os
 import socket
 from dataclasses import dataclass
 
-from edugrade_worker_runtime import validate_lease_timing, validate_service_url
+from edugrade_worker_runtime import (
+    replica_worker_id,
+    validate_lease_timing,
+    validate_service_url,
+)
+from edugrade_worker_runtime.secrets import secret_from_env
 
 # 仅本地开发支持 HTTP 部署；当 EDUGRADE_ENV 选择
 # 类生产环境时，validate_service_url 会拒绝这个默认地址。
@@ -20,13 +25,14 @@ class EngineConfig:
     poll_interval: float = 5.0
     heartbeat_interval: float = 10.0
     heartbeat_timeout: float = 3.0
+    concurrency: int = 1
 
     def __post_init__(self) -> None:
-        # 任务按顺序处理，图像质量 API 没有
-        # 提供源租约续期接口。提前领取会导致后续任务
-        # 在第一张图像下载和上传期间过期。
-        if self.batch_size != 1:
-            raise ValueError("EDUGRADE_IMAGE_QUALITY_BATCH_SIZE must be 1")
+        # 每个任务解码一份完整图像，默认单槽，同一进程最多同时处理两份输入。
+        if not 1 <= self.concurrency <= 2:
+            raise ValueError("EDUGRADE_IMAGE_QUALITY_CONCURRENCY must be between 1 and 2")
+        if not 1 <= self.batch_size <= self.concurrency:
+            raise ValueError("EDUGRADE_IMAGE_QUALITY_BATCH_SIZE must be 1 through the configured concurrency")
         validate_lease_timing(self.lease_seconds, self.heartbeat_interval, self.heartbeat_timeout)
         if not self.worker_instance_id.strip():
             raise ValueError("EDUGRADE_IMAGE_QUALITY_WORKER_ID must not be empty")
@@ -53,13 +59,15 @@ class APIConfig:
 
 
 def load_engine_config() -> EngineConfig:
+    concurrency = _int_env("EDUGRADE_IMAGE_QUALITY_CONCURRENCY", 1)
     return EngineConfig(
-        batch_size=_int_env("EDUGRADE_IMAGE_QUALITY_BATCH_SIZE", 1),
+        batch_size=_int_env("EDUGRADE_IMAGE_QUALITY_BATCH_SIZE", concurrency),
         lease_seconds=_int_env("EDUGRADE_IMAGE_QUALITY_LEASE_SECONDS", 300),
-        worker_instance_id=os.getenv("EDUGRADE_IMAGE_QUALITY_WORKER_ID") or f"{socket.gethostname()}-image-quality",
+        worker_instance_id=replica_worker_id(os.getenv("EDUGRADE_IMAGE_QUALITY_WORKER_ID") or f"{socket.gethostname()}-image-quality"),
         poll_interval=float(os.getenv("EDUGRADE_IMAGE_QUALITY_POLL_INTERVAL", "5")),
         heartbeat_interval=float(os.getenv("EDUGRADE_IMAGE_QUALITY_HEARTBEAT_INTERVAL", "10")),
         heartbeat_timeout=float(os.getenv("EDUGRADE_IMAGE_QUALITY_HEARTBEAT_TIMEOUT", "3")),
+        concurrency=concurrency,
     )
 
 
@@ -68,7 +76,7 @@ def load_api_config() -> APIConfig:
         base_url=os.getenv("EDUGRADE_API_BASE_URL", _LOCAL_API_BASE_URL).rstrip("/"),
         tenant_code=os.getenv("EDUGRADE_IMAGE_QUALITY_TENANT_CODE", "demo"),
         username=os.getenv("EDUGRADE_IMAGE_QUALITY_USERNAME", ""),
-        password=os.getenv("EDUGRADE_IMAGE_QUALITY_PASSWORD", ""),
+        password=secret_from_env("EDUGRADE_IMAGE_QUALITY_PASSWORD", ""),
     )
 
 

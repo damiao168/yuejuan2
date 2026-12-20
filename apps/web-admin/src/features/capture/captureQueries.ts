@@ -51,14 +51,16 @@ export function compactSubmissionView(submission: Submission): SubmissionView {
 export async function buildSubmissionView(
   submission: Submission,
   formatError: (error: unknown) => string,
-  dependencies = productionDependencies
+  dependencies = productionDependencies,
+  signal?: AbortSignal
 ): Promise<SubmissionView> {
   // 各详情独立加载；单项失败仍展示已成功的数据，并保留错误提示，不能伪装成完整空结果。
   const [pagesResult, ocrResult, segmentResult] = await Promise.allSettled([
-    dependencies.listSubmissionPages(submission.id),
-    dependencies.listOcrTasks(submission.id, { limit: 20 }),
-    dependencies.listAnswerSegments(submission.id)
+    dependencies.listSubmissionPages(submission.id, ...signalArgument(signal)),
+    dependencies.listOcrTasks(submission.id, { limit: 20 }, ...signalArgument(signal)),
+    dependencies.listAnswerSegments(submission.id, ...signalArgument(signal))
   ]);
+  signal?.throwIfAborted();
   const errors = [pagesResult, ocrResult, segmentResult]
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
     .map((result) => formatError(result.reason));
@@ -76,20 +78,24 @@ export async function buildSubmissionView(
 export async function loadCapturePage(
   examId: string,
   canReadStudentNames: boolean,
-  dependencies = productionDependencies
+  dependencies = productionDependencies,
+  signal?: AbortSignal
 ): Promise<CapturePage> {
-  const result = await dependencies.listSubmissions(examId, { limit: 50 });
+  const result = await dependencies.listSubmissions(examId, { limit: 50 }, ...signalArgument(signal));
+  signal?.throwIfAborted();
   const studentIDs = Array.from(new Set(result.submissions.map((item) => item.student_id).filter((id): id is string => Boolean(id))));
   let students: Student[] = [];
   let studentLookupError: unknown;
   // 只有可读姓名的视图才补查当前页学生，避免为匿名阅卷额外读取身份资料。
   if (canReadStudentNames && studentIDs.length > 0) {
     try {
-      students = (await dependencies.listStudents({ ids: studentIDs, limit: 200 })).students;
+      students = (await dependencies.listStudents({ ids: studentIDs, limit: 200 }, ...signalArgument(signal))).students;
     } catch (error) {
+      signal?.throwIfAborted();
       studentLookupError = error;
     }
   }
+  signal?.throwIfAborted();
   return {
     rows: result.submissions.map(compactSubmissionView),
     students,
@@ -103,17 +109,24 @@ export async function loadNextCapturePage(
   examId: string,
   cursor: string,
   canReadStudentNames: boolean,
-  dependencies = productionDependencies
+  dependencies = productionDependencies,
+  signal?: AbortSignal
 ): Promise<CapturePage> {
-  const result = await dependencies.listSubmissions(examId, { limit: 50, cursor });
+  const result = await dependencies.listSubmissions(examId, { limit: 50, cursor }, ...signalArgument(signal));
+  signal?.throwIfAborted();
   const studentIDs = Array.from(new Set(result.submissions.map((item) => item.student_id).filter((id): id is string => Boolean(id))));
   const students = canReadStudentNames && studentIDs.length > 0
-    ? (await dependencies.listStudents({ ids: studentIDs, limit: 200 })).students
+    ? (await dependencies.listStudents({ ids: studentIDs, limit: 200 }, ...signalArgument(signal))).students
     : [];
+  signal?.throwIfAborted();
   return {
     rows: result.submissions.map(compactSubmissionView),
     students,
     nextCursor: result.next_cursor ?? "",
     hasMore: Boolean(result.has_more)
   };
+}
+
+function signalArgument(signal?: AbortSignal): [] | [AbortSignal] {
+  return signal ? [signal] : [];
 }

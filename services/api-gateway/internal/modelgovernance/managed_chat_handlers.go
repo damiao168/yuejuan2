@@ -1,11 +1,11 @@
 package modelgovernance
 
 import (
+	"context"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
-	"encoding/json"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 	"errors"
-	"fmt"
 	"github.com/google/uuid"
 	"log/slog"
 	"net/http"
@@ -16,9 +16,11 @@ func (h *Handler) GetManagedChatModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CreateManagedChatCompletion(w http.ResponseWriter, r *http.Request) {
-	release, allowed := h.reserveManagedChat(r)
-	if !allowed {
-		httpx.Error(w, r, http.StatusTooManyRequests, "ai_chat_concurrency_limit", "最多同时进行 5 个对话")
+	ctx, cancel := context.WithTimeout(r.Context(), managedChatRequestTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
+	release := h.reserveManagedChat(w, r, ctx)
+	if release == nil {
 		return
 	}
 	defer release()
@@ -54,9 +56,22 @@ func (h *Handler) CreateManagedChatCompletion(w http.ResponseWriter, r *http.Req
 	}
 	// 每次实际生成都有服务端唯一计量ID；客户端追踪ID只作关联，不承担幂等身份。
 	generationID := uuid.NewString()
-	completion, err := chatter.Chat(r.Context(), *connection, messages)
+	var completion ManagedChatCompletion
+	dispatchCtx, err := h.managedChatQuota.dispatchContext(r.Context(), mustUser(r).TenantID, chatter, nil)
+	if err == nil {
+		completion, err = chatter.Chat(dispatchCtx, *connection, messages)
+	}
 	if err != nil {
-		h.recordUsage(r.Context(), ModelUsageEvent{TenantID: mustUser(r).TenantID, RequestID: generationID, Feature: "school_ai_chat", ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName, Status: "failed", Metadata: map[string]any{"trace_request_id": logger.RequestID(r.Context()), "message_count": len(messages)}})
+		if writeManagedChatQuotaError(w, r, err) {
+			return
+		}
+		if errors.Is(err, modelprovider.ErrCircuitOpen) {
+			httpx.Error(w, r, http.StatusServiceUnavailable, modelprovider.CircuitOpenCode, modelprovider.CircuitOpenMessage)
+			return
+		}
+		if !errors.Is(err, errManagedChatDispatchAborted) {
+			h.recordUsage(r.Context(), ModelUsageEvent{TenantID: mustUser(r).TenantID, RequestID: generationID, Feature: "school_ai_chat", ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName, Status: "failed", Metadata: map[string]any{"trace_request_id": logger.RequestID(r.Context()), "message_count": len(messages)}})
+		}
 		if writeManagedChatContextError(w, r, err) {
 			return
 		}
@@ -74,33 +89,26 @@ func (h *Handler) CreateManagedChatCompletion(w http.ResponseWriter, r *http.Req
 	httpx.JSON(w, http.StatusOK, map[string]any{"completion": completion})
 }
 
-// 并发额度按租户和用户分别计数；调用方必须执行返回的释放函数，异常路径也不能泄漏额度。
-func (h *Handler) reserveManagedChat(r *http.Request) (func(), bool) {
+// 同步和流式聊天按认证租户及账号共用额度。Redis 不可用时拒绝请求，避免网关各自放行。
+func (h *Handler) reserveManagedChat(w http.ResponseWriter, r *http.Request, ctx context.Context) func() {
 	user := mustUser(r)
-	key := user.TenantID + ":" + user.ID
-	h.chatMu.Lock()
-	defer h.chatMu.Unlock()
-	if h.activeChats[key] >= 5 {
-		return nil, false
+	release, allowed, err := h.managedChatLimiter.Acquire(ctx, user.TenantID, user.ID)
+	if err != nil {
+		httpx.Error(w, r, http.StatusServiceUnavailable, "ai_chat_limiter_unavailable", "对话暂不可用，请稍后重试")
+		return nil
 	}
-	if h.activeChats == nil {
-		h.activeChats = make(map[string]int)
+	if !allowed {
+		httpx.Error(w, r, http.StatusTooManyRequests, "ai_chat_concurrency_limit", "最多同时进行 5 个对话")
+		return nil
 	}
-	h.activeChats[key]++
-	return func() {
-		h.chatMu.Lock()
-		defer h.chatMu.Unlock()
-		h.activeChats[key]--
-		if h.activeChats[key] == 0 {
-			delete(h.activeChats, key)
-		}
-	}, true
+	return release
 }
 
 func (h *Handler) StreamManagedChatCompletion(w http.ResponseWriter, r *http.Request) {
-	release, allowed := h.reserveManagedChat(r)
-	if !allowed {
-		httpx.Error(w, r, http.StatusTooManyRequests, "ai_chat_concurrency_limit", "最多同时进行 5 个对话")
+	ctx, cancel := context.WithTimeout(r.Context(), managedChatRequestTimeout)
+	defer cancel()
+	release := h.reserveManagedChat(w, r, ctx)
+	if release == nil {
 		return
 	}
 	defer release()
@@ -118,7 +126,7 @@ func (h *Handler) StreamManagedChatCompletion(w http.ResponseWriter, r *http.Req
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_ai_chat_request", "对话内容为空、过长或格式不正确")
 		return
 	}
-	connection, err := ResolveChatManagedAPI(r.Context(), store, mustUser(r).TenantID, input.ModelConfigID)
+	connection, err := ResolveChatManagedAPI(ctx, store, mustUser(r).TenantID, input.ModelConfigID)
 	if err != nil || connection == nil {
 		if writeManagedChatContextError(w, r, err) {
 			return
@@ -136,43 +144,71 @@ func (h *Handler) StreamManagedChatCompletion(w http.ResponseWriter, r *http.Req
 		chatter = NewHTTPManagedAPIChatter(0)
 	}
 	generationID := uuid.NewString()
-	flusher := http.NewResponseController(w)
-	w.Header().Set(managedChatContentTypeHeader, "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	if err := flusher.Flush(); err != nil {
-		return
+	var stream *httpx.SSEWriter
+	var stopCancel func() bool
+	var streamStartFailed bool
+	startStream := func() error {
+		var err error
+		stream, err = httpx.StartSSE(r.Context(), w, "no-cache, no-transform", h.reportPanic)
+		if err != nil {
+			streamStartFailed = true
+			return err
+		}
+		// 客户端断开时取消模型。模型达到总时限时保留传输上下文，以便写出结束事件。
+		stopCancel = context.AfterFunc(stream.Context(), cancel)
+		return nil
 	}
+	defer func() {
+		if stream != nil {
+			stopCancel()
+			stream.Close()
+		}
+	}()
+	if h.managedChatQuota.limit <= 0 {
+		if err := startStream(); err != nil {
+			return
+		}
+	}
+	var completionObserved bool
 	emit := func(event ManagedChatEvent) error {
 		if event.Type == "done" && event.Completion != nil {
+			completionObserved = true
 			h.recordUsage(r.Context(), ModelUsageEvent{TenantID: mustUser(r).TenantID, RequestID: generationID, Feature: "school_ai_chat", ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName, InputTokens: event.Completion.Usage.InputTokens, OutputTokens: event.Completion.Usage.OutputTokens, CachedInputTokens: event.Completion.Usage.CachedInputTokens, ReasoningTokens: event.Completion.Usage.ReasoningTokens, TotalTokens: event.Completion.Usage.TotalTokens, Status: "succeeded", Metadata: map[string]any{"trace_request_id": logger.RequestID(r.Context()), "message_count": len(messages), "finish_reason": event.Completion.FinishReason, "stream": true}})
 			h.auditAction(r, "model.managed_chat_completed", "managed_model_api_config", connection.Config.ID, "school administrator used the managed model chat",
 				map[string]any{"provider_key": connection.Config.ProviderKey, "model_name": connection.Config.ModelName, "message_count": len(messages), "total_tokens": event.Completion.Usage.TotalTokens, "finish_reason": event.Completion.FinishReason})
 		}
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		if _, err = fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
-			return err
-		}
-		if err := flusher.Flush(); err != nil {
-			return err
-		}
-		return r.Context().Err()
+		return stream.WriteJSON("", event, event.Type == "done" || event.Type == "error")
 	}
-	if streamer, ok := chatter.(ManagedAPIStreamChatter); ok {
-		err = streamer.StreamChat(r.Context(), *connection, messages, emit)
-	} else {
-		var completion ManagedChatCompletion
-		completion, err = chatter.Chat(r.Context(), *connection, messages)
-		if err == nil {
-			err = emit(ManagedChatEvent{Type: "done", Completion: &completion})
+	dispatchCtx, err := h.managedChatQuota.dispatchContext(ctx, mustUser(r).TenantID, chatter, startStream)
+	if err == nil {
+		if streamer, ok := chatter.(ManagedAPIStreamChatter); ok {
+			err = streamer.StreamChat(dispatchCtx, *connection, messages, emit)
+		} else {
+			var completion ManagedChatCompletion
+			completion, err = chatter.Chat(dispatchCtx, *connection, messages)
+			if err == nil {
+				err = emit(ManagedChatEvent{Type: "done", Completion: &completion})
+			}
 		}
 	}
-	if err != nil && r.Context().Err() == nil {
-		h.recordUsage(r.Context(), ModelUsageEvent{TenantID: mustUser(r).TenantID, RequestID: generationID, Feature: "school_ai_chat", ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName, Status: "failed", Metadata: map[string]any{"trace_request_id": logger.RequestID(r.Context()), "message_count": len(messages), "stream": true}})
+	if err != nil && !streamStartFailed && r.Context().Err() == nil {
+		if stream == nil {
+			if writeManagedChatQuotaError(w, r, err) {
+				return
+			}
+			// 熔断和上游准备错误保留原有 SSE 终止事件，只有配额错误在首帧前用 HTTP 表达。
+			if err := startStream(); err != nil {
+				return
+			}
+		}
+		if errors.Is(err, modelprovider.ErrCircuitOpen) {
+			_ = emit(ManagedChatEvent{Type: "error", Code: modelprovider.CircuitOpenCode, Message: modelprovider.CircuitOpenMessage})
+			return
+		}
+		// 向客户端推送完成事件失败时，供应商用量已经返回，继续保留成功事件的状态。
+		if !completionObserved && !errors.Is(err, errManagedChatDispatchAborted) {
+			h.recordUsage(r.Context(), ModelUsageEvent{TenantID: mustUser(r).TenantID, RequestID: generationID, Feature: "school_ai_chat", ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName, Status: "failed", Metadata: map[string]any{"trace_request_id": logger.RequestID(r.Context()), "message_count": len(messages), "stream": true}})
+		}
 		_ = emit(ManagedChatEvent{Type: "error"})
 	}
 }

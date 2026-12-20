@@ -8,7 +8,7 @@ import { StudentScorePreviewContent, StudentScorePreviewDialog } from "./Student
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), preview: vi.fn() }));
 vi.mock("../../../api/scoreReleases", () => ({ getScoreReleaseDetail: mocks.detail, getScoreReleaseStudentPreview: mocks.preview }));
 vi.mock("../../../api/client", () => ({ getUserErrorMessage: (cause: unknown, fallback: string) => cause instanceof Error ? cause.message : fallback }));
-vi.mock("../../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <p>{children}</p> }));
+vi.mock("../../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <p>{children}</p> }));
 vi.mock("../hooks/useScoreReleaseWorkflow", () => ({ visibleReleaseContent: () => ["逐题得分", "题目原文"] }));
 vi.mock("antd", () => ({
   Alert: ({ message, description, action }: { message: ReactNode; description: ReactNode; action?: ReactNode }) => <aside>{message}{description}{action}</aside>,

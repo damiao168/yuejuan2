@@ -42,6 +42,7 @@ func libraryExamSchool(ctx context.Context, q postgresQueryer, scope auth.Access
 	if err != nil {
 		return "", err
 	}
+	defer rows.Close()
 	classes := []string{}
 	for rows.Next() {
 		var id string

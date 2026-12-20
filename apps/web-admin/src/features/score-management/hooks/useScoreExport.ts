@@ -1,9 +1,13 @@
 import { useEffect, useRef } from "react";
+import { AsyncExportTerminalError, type AsyncExportAttempt } from "../../../api/asyncExport";
 import { getBusinessCommandSession } from "../../../api/businessCommand";
 import type { ScoreExport } from "../../../api/scores";
 import type { ScoreActionRunner } from "./useScoreAction";
 
-type ExportOwner = { key: string; active: boolean; controller?: AbortController };
+type ExportOwner = { key: string; active: boolean; controller?: AbortController; attempts?: Map<string, AsyncExportAttempt> };
+type ScoreExportRequest = ((examId: string, signal: AbortSignal) => Promise<ScoreExport>) | {
+  request: (examId: string, attempt: AsyncExportAttempt, signal: AbortSignal) => Promise<ScoreExport>;
+};
 
 export function useScoreExport({ ownerKey, enabled, selectedExamId, runAction, onExport }: {
   ownerKey: string;
@@ -22,7 +26,11 @@ export function useScoreExport({ ownerKey, enabled, selectedExamId, runAction, o
   useEffect(() => {
     const owner = renderedOwner;
     owner.active = true;
-    const abort = () => owner.controller?.abort();
+    const abort = () => {
+      // 同一账号重新登录也会更换会话；旧任务不能由新会话自动接续。
+      owner.attempts?.clear();
+      owner.controller?.abort();
+    };
     window.addEventListener("business-command-scope-changed", abort);
     return () => {
       owner.active = false;
@@ -31,7 +39,7 @@ export function useScoreExport({ ownerKey, enabled, selectedExamId, runAction, o
     };
   }, [renderedOwner]);
 
-  return async (key: string, request: (examId: string, signal: AbortSignal) => Promise<ScoreExport>, successText: string, fallbackFilename: string) => {
+  return async (key: string, request: ScoreExportRequest, successText: string, fallbackFilename: string) => {
     const owner = ownerRef.current;
     if (!enabled || !selectedExamId || !owner.active || owner.key !== ownerKey || owner.controller) return;
     const session = getBusinessCommandSession();
@@ -41,9 +49,26 @@ export function useScoreExport({ ownerKey, enabled, selectedExamId, runAction, o
     const isCurrent = () => owner === ownerRef.current && owner.active && !controller.signal.aborted && session === getBusinessCommandSession();
     try {
       await runAction(key, async () => {
-        const result = await request(selectedExamId, controller.signal);
-        // 即使服务端或测试传输忽略取消信号，也须在使用 Blob 和水印之前再次核对归属。
-        if (isCurrent()) onExport(result, fallbackFilename);
+        try {
+          let result: ScoreExport;
+          if (typeof request === "function") {
+            result = await request(selectedExamId, controller.signal);
+          } else {
+            owner.attempts ??= new Map();
+            // 暂时中断时保留提交键及已知任务号，避免重试生成另一份成绩表。
+            const attempt = owner.attempts.get(key) ?? { idempotencyKey: crypto.randomUUID() };
+            owner.attempts.set(key, attempt);
+            result = await request.request(selectedExamId, attempt, controller.signal);
+          }
+          // 即使服务端或测试传输忽略取消信号，也须在使用 Blob 和水印之前再次核对归属。
+          if (isCurrent()) {
+            onExport(result, fallbackFilename);
+            owner.attempts?.delete(key);
+          }
+        } catch (error) {
+          if (isCurrent() && error instanceof AsyncExportTerminalError) owner.attempts?.delete(key);
+          throw error;
+        }
       }, successText, isCurrent);
     } finally {
       if (owner.controller === controller) owner.controller = undefined;

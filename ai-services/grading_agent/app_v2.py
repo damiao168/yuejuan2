@@ -4,12 +4,11 @@ import json
 import threading
 import time
 from collections import OrderedDict
-from contextlib import nullcontext
 
 from .contract_v2 import (
-    compute_request_binding_hash,
     validate_request_v2,
     validate_response_v2,
+    validate_runtime_response_v2,
 )
 from .errors import AgentError
 from .execution_diagnostics import (
@@ -18,6 +17,7 @@ from .execution_diagnostics import (
     repairable_model_error,
     terminal_execution_error,
 )
+from .grading_schemas import load_schemas
 from .math_candidate_messages import (
     math_candidate_messages,
     math_candidate_prefix_messages,
@@ -331,9 +331,11 @@ class GradingAgentV2ApplicationSeam:
 class ProductionMathV2Application:
     """Score-free production inference boundary used only by /grading/grade-v2."""
 
-    def __init__(self, settings, model, *, clock=None, logger=None):
+    def __init__(self, settings, model, *, clock=None, logger=None, receipts=None):
         self.settings = settings
         self.model = model
+        self.schemas = load_schemas(settings.contract_root)
+        self.receipts = receipts
         self.clock = clock or time.time
         self.logger = logger or GradingAgentV2ApplicationSeam._default_logger
         self._cache = OrderedDict()
@@ -351,13 +353,20 @@ class ProductionMathV2Application:
             _clear_request_material(request)
 
     def _grade_validated(self, request, idempotency_key):
-        validate_request_v2(request)
+        validate_request_v2(request, schemas=self.schemas)
         request_id = request["request_id"]
         if idempotency_key != request_id:
             raise AgentError("idempotency_conflict", "Idempotency-Key must equal request_id", status=409, request_id=request_id)
+        if "required_features" in request:
+            # 旧许可仅批准本地推理。保留旧输入的校验契约，但不能据此把参考图发送给外部供应商。
+            raise AgentError("reference_material_capability_unavailable", "reference image dispatch is disabled",
+                             status=422, request_id=request_id)
         if request["model_policy"]["model_version"] != self.settings.model_version or request["prompt_version"] != self.settings.prompt_version:
             raise AgentError("invalid_request", "requested model or prompt version is not configured", status=400, request_id=request_id)
         digest = GradingAgentV2ApplicationSeam._idempotency_digest(request)
+        if self.receipts is not None:
+            timeout = self.settings.model_queue_timeout_seconds + self.settings.model_timeout_seconds * (self.settings.model_max_retries + 1) + 5
+            return self.receipts.run("v2", request_id, digest, timeout, lambda: self._infer(request))
         owner = False
         with self._lock:
             self._purge()
@@ -428,22 +437,13 @@ class ProductionMathV2Application:
         prior = []
         usage = {}
         diagnostics = {}
-        material = None
-        if "required_features" in request:
-            from .material_runtime import MaterialDispatch
-            if not hasattr(self.model, "material_execution"):
-                raise AgentError("reference_material_capability_unavailable", "material dispatch requires a persistent execution permit", status=422, request_id=request_id)
-            material = MaterialDispatch(self.settings, request)
         with self.model.session(request_id):
-            # 参考图请求每次只消费一份许可。未知或模式错误都保留原尝试，不能自动再次推理。
-            attempts = 1 if material is not None else self.settings.model_max_retries + 1
-            for attempt in range(attempts):
+            for attempt in range(self.settings.model_max_retries + 1):
                 try:
                     compose_messages = math_candidate_prefix_messages if self.settings.prompt_version == QUESTION_CONTEXT_PROMPT_VERSION else math_candidate_messages
                     messages = compose_messages(request, prior[-1] if prior else None)
                     try:
-                        with self.model.material_execution(material) if material is not None else nullcontext():
-                            raw = self.model.request_structured(request_id, messages, math_candidate_schema(request), "math_criterion_candidates")
+                        raw = self.model.request_structured(request_id, messages, math_candidate_schema(request), "math_criterion_candidates")
                     finally:
                         # data URI 是从请求副本拼出的另一个字符串；供应商返回或失败后也释放这份引用。
                         _clear_model_images(messages)
@@ -468,21 +468,13 @@ class ProductionMathV2Application:
                                       "prior_error_codes": list(prior), "elapsed_ms": round((time.monotonic() - started) * 1000),
                                       "usage": usage, "execution_diagnostics": diagnostics},
                     }
-                    if "required_features" in request:
-                        result.update({
-                            "accepted_features": ["material-input-v1"],
-                            "manifest_hash": request["reference_manifest"]["manifest_hash"],
-                            "request_binding_hash": compute_request_binding_hash(request),
-                        })
-                    validate_response_v2(result, request)
+                    validate_runtime_response_v2(result, request, self.schemas)
                     self.logger({"event": "grading_agent_math_v2", "request_id": request_id, "status": "succeeded", "attempts": attempt + 1})
                     return result
                 except AgentError as exc:
                     attach_failure(diagnostics, exc)
-                    if material is not None:
-                        material.unknown()
                     prior.append(exc.code)
-                    if material is not None or attempt >= self.settings.model_max_retries or not repairable_model_error(exc):
+                    if attempt >= self.settings.model_max_retries or not repairable_model_error(exc):
                         self.logger({"event": "grading_agent_math_v2", "request_id": request_id, "status": "failed", "attempts": attempt + 1, "error_code": exc.code})
                         raise
         raise AgentError("internal_error", "math grading ended unexpectedly", request_id=request_id)

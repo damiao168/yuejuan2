@@ -15,8 +15,9 @@ func lockFileBatchTx(ctx context.Context, tx *sql.Tx, tenantID, fileID string) e
 func validateUploadGroupTx(ctx context.Context, tx *sql.Tx, tenantID, batchID string, input RegisterFileInput) error {
 	var conflict bool
 	// 幂等重放必须保留原组和原顺序；组内文件也必须使用同一份页数设置。
+	// 文件登记已规范化组 UUID。用空值安全的比较识别有组与无组之间的变更。
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL AND (
- (idempotency_key=$3 AND (file_asset_id<>$4::uuid OR COALESCE(upload_group_id::text,'')<>$5 OR COALESCE(upload_group_file_count,0)<>$6 OR COALESCE(upload_group_file_index,0)<>$7 OR COALESCE(pages_per_student,0)<>$8))
+ (idempotency_key=$3 AND (file_asset_id<>$4::uuid OR upload_group_id IS DISTINCT FROM NULLIF($5,'')::uuid OR COALESCE(upload_group_file_count,0)<>$6 OR COALESCE(upload_group_file_index,0)<>$7 OR COALESCE(pages_per_student,0)<>$8))
  OR (upload_group_id=NULLIF($5,'')::uuid AND (upload_group_file_count<>$6 OR pages_per_student<>$8 OR (upload_group_file_index=$7 AND idempotency_key<>$3)))))`, tenantID, batchID, input.IdempotencyKey, input.FileAssetID, input.UploadGroupID, input.UploadGroupFileCount, input.UploadGroupFileIndex, input.PagesPerStudent).Scan(&conflict)
 	if err != nil {
 		return err
@@ -83,17 +84,16 @@ func loadUploadGroupPagesTx(ctx context.Context, tx *sql.Tx, scope decodedFileSc
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	pages := []uploadGroupPage{}
 	for rows.Next() {
 		var p uploadGroupPage
 		if err = rows.Scan(&p.id, &p.submissionID, &p.pageID, &p.fileID, &p.assetID, &p.sourceIndex, &p.sha, &p.width, &p.height, &p.assignedPageNo, &p.studentID, &p.templateID, &p.sheetSerial, &p.barcodeStatus, &p.conflict); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		pages = append(pages, p)
 	}
 	err = rows.Err()
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}

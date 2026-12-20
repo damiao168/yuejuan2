@@ -1,6 +1,6 @@
 import { List } from "antd";
 import type { AuditLog } from "../../../api/audit";
-import { EmptyState } from "../../../components/PageState";
+import { EmptyState } from "../../../components/common/PageState";
 
 const auditActionLabels: Record<string, string> = {
   "score.finalized": "成绩汇总",

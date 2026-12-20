@@ -5,7 +5,7 @@ import { Modal } from "antd";
 import { getUserErrorMessage } from "../../api/userError";
 import { archiveDurableScanQueueItems, hasDurableDesktopStore, persistDurableScanQueueItem, spoolScanAsset, removeUnstartedScanQueueItem } from "../../lib/durableStore";
 import { isTauriRuntime } from "../../lib/localRuntime";
-import { listOfflineDraftEnvelopes, readOfflineDraftEnvelopes } from "../../lib/offlineStore";
+import { listOfflineDraftEnvelopes } from "../../lib/offlineStore";
 import { inferContentType, inspectScanFile, persistScanQueue, previewUrlForFile, readPersistedScanQueue } from "../../lib/scanFiles";
 import { inspectScannerSample, type ScannerProfile } from "../../lib/scannerProfile";
 import { type CaptureBatch, type CaptureScanContext } from "../../api/exams";
@@ -47,7 +47,7 @@ export function useScanQueue({
   logEvent: LogEvent;
 }) {
   const [queue, setQueue] = useState<SyncQueueItem[]>(() => hasDurableDesktopStore() ? [] : readPersistedScanQueue());
-  const [offlineDraftCount, setOfflineDraftCount] = useState(() => readOfflineDraftEnvelopes().length);
+  const [offlineDraftCount, setOfflineDraftCount] = useState(0);
   const [fileImportError, setFileImportError] = useState<string | null>(null);
   const [importResults, setImportResults] = useState<FileImportResult[]>([]);
   const restoredScopeRef = useRef("");
@@ -94,19 +94,23 @@ export function useScanQueue({
     replacementId.current = null;
     restoredScopeRef.current = "";
     resetRecovery();
-    if (!hasDurableDesktopStore()) return;
-    releaseQueueFiles(queueRef.current, fileBufferRef.current);
-    fileBufferRef.current.clear();
-    uploadInFlightRef.current.clear();
-    queueRef.current = [];
-    setQueue([]);
+    const durable = hasDurableDesktopStore();
+    if (durable) {
+      releaseQueueFiles(queueRef.current, fileBufferRef.current);
+      fileBufferRef.current.clear();
+      uploadInFlightRef.current.clear();
+      queueRef.current = [];
+      setQueue([]);
+      void restoreQueue();
+    }
     setOfflineDraftCount(0);
-    void restoreQueue();
-    if (durableScopeKey) {
+    let active = true;
+    if (!durable || durableScopeKey) {
       void listOfflineDraftEnvelopes(durableScopeKey)
-        .then((drafts) => { if (scopeRef.current === durableScopeKey) setOfflineDraftCount(drafts.length); })
+        .then((drafts) => { if (active && scopeRef.current === durableScopeKey) setOfflineDraftCount(drafts.length); })
         .catch(() => undefined);
     }
+    return () => { active = false; };
   }, [durableScopeKey, resetRecovery, restoreQueue]);
 
   useEffect(() => {

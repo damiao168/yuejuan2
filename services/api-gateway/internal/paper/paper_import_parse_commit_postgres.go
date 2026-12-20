@@ -24,7 +24,10 @@ func (s *PostgresStore) CompletePaperImportParseTask(ctx context.Context, tenant
 		return PaperImportJob{}, err
 	}
 	structured = appendReviewedDraftIssues(structured, drafts)
-	structured = s.appendPaperImportBlueprintIssues(ctx, tenantID, binding.ImportID, parsed.QuestionCandidates, structured)
+	structured, err := appendPaperImportBlueprintIssues(ctx, s.db, tenantID, binding.ImportID, parsed.QuestionCandidates, structured)
+	if err != nil {
+		return PaperImportJob{}, err
+	}
 	resultPayload := mapFromJSON(parsed)
 	resultPayload["paper_import_id"] = binding.ImportID
 	resultPayload["run_id"] = binding.RunID

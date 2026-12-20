@@ -1,7 +1,7 @@
 import type { Question, SuggestedRubricCandidate } from "../../api/papers";
 import type { RubricSolutionLine } from "./rubricSolutionLines";
 import type { SuggestedPointDraft } from "./rubricAssistantDraft";
-import { newRubricPointId } from "./rubricPointIdentity";
+import { newRubricPointId } from "../shared/rubricPointIdentity";
 
 export function readRubricSuggestion(suggestion: SuggestedRubricCandidate | undefined, question: Question, lines: RubricSolutionLine[]): SuggestedPointDraft[] {
   if (!suggestion || suggestion.candidate_id !== question.id || suggestion.origin !== "ai_suggestion_from_solution" || suggestion.status !== "review_required"

@@ -116,7 +116,7 @@ export function useTemplateLibrary({ examId, scopeKey, enabled, canManage, canEd
         onTemplateChanged(locked);
       }
       const payload = { name: locked.name, expected_revision: locked.revision,
-        confirmed_blank_reference: true, confirmed_reusable_layout: true };
+        confirmed_blank_reference: true, confirmed_reusable_layout: true } satisfies Parameters<typeof publishAnswerSheetTemplate>[1];
       const signature = JSON.stringify([locked.id, payload]);
       if (publishKey.current?.payload !== signature) publishKey.current = { payload: signature, key: crypto.randomUUID() };
       const response = await publishAnswerSheetTemplate(locked.id, payload, publishKey.current.key);

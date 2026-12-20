@@ -10,13 +10,16 @@ use zeroize::Zeroize;
 use super::{
     connection::sql_error,
     crypto::decrypt_json,
-    paths::{
-        account_root, active_scope_path_component, db_path, legacy_root, spool_path, store_root,
-    },
+    paths::{account_root, db_path, legacy_root, spool_path},
 };
 
 #[cfg(windows)]
-use super::crypto::{install_scoped_master_key, legacy_master_key};
+use super::{
+    crypto::{install_scoped_master_key, legacy_master_key},
+    paths::{
+        account_lease_error, active_scope_path_component, drop_cache_for_claim, open_account_lease,
+    },
+};
 
 /// 将隔离的 v1 存储归属到当前持有租约的账号。
 ///
@@ -31,11 +34,13 @@ pub fn claim_legacy_store(app: AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let legacy = legacy_root(&data_dir);
     let scope = active_scope_path_component()?;
-    let was_pending = pending_claim_for_scope(&data_dir, &scope)?;
-    let target = store_root(&app)?;
-    if was_pending {
-        // store_root已在读写账号数据前继续了同一账号的持久认领，不再发起第二次迁移。
-        return Ok(());
+    drop_cache_for_claim()?;
+    let lease = open_account_lease(&data_dir, &scope)?;
+    // 其他进程仍在使用这个账号的缓存时，认领在写日志前停止，等对方退出后可以重试。
+    lease.try_lock().map_err(account_lease_error)?;
+    let target = account_root(&data_dir, &scope);
+    if pending_claim_for_scope(&data_dir, &scope)? {
+        return recover_pending_claim(&data_dir, &scope);
     }
 
     let mut legacy_key = legacy_master_key()?;
@@ -259,12 +264,27 @@ fn continue_claim(
     Ok(())
 }
 
-fn pending_claim_for_scope(data_dir: &Path, scope: &str) -> Result<bool, String> {
-    if !claim_journal_path(data_dir).exists() {
+pub(crate) fn pending_claim_for_scope(data_dir: &Path, scope: &str) -> Result<bool, String> {
+    let path = claim_journal_path(data_dir);
+    if !path.exists() {
         return Ok(false);
     }
-    let conn = open_claim_journal(data_dir)?;
-    Ok(read_claim(&conn)?.is_some_and(|claim| claim.scope == scope))
+    reject_symbolic_tree(&path)?;
+    // 普通启动只看已提交日志，多个账号可以同时读取。保留 SQLite 自动回滚
+    // 中断写事务的权限，但不进入认领的独占连接或建表流程。
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(sql_error)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(sql_error)?;
+    let snapshot = conn.unchecked_transaction().map_err(sql_error)?;
+    // 第一次建日志的进程可能在建表前退出。没有日志表就尚未登记认领。
+    let pending = if table_exists(&snapshot, "claim_migration")? {
+        read_claim(&snapshot)?.is_some_and(|claim| claim.scope == scope)
+    } else {
+        false
+    };
+    snapshot.commit().map_err(sql_error)?;
+    Ok(pending)
 }
 
 #[cfg(windows)]
@@ -311,7 +331,7 @@ fn recover_pending_claim_with_key(
 
 #[cfg(not(windows))]
 pub(crate) fn recover_pending_claim(_data_dir: &Path, _scope: &str) -> Result<(), String> {
-    Ok(())
+    Err("legacy durable data can only be claimed through Windows Credential Manager".into())
 }
 
 #[cfg(test)]
@@ -485,6 +505,27 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn schema_backup_does_not_block_claim_of_an_empty_account() {
+        let data =
+            std::env::temp_dir().join(format!("edugrade-claim-schema-backup-{}", Uuid::new_v4()));
+        let legacy = data.join("durable-store-v1");
+        let target = data.join("durable-store-v2/accounts/account-scope");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let database = db_path(&target);
+        let old = Connection::open(&database).unwrap();
+        old.execute_batch("CREATE TABLE scan_batch_local (id TEXT PRIMARY KEY, exam_id TEXT, submission_id TEXT, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);").unwrap();
+        drop(old);
+        drop(crate::durable_store::connection::open_connection_at(&target).unwrap());
+        let backups = crate::sqlite_migrations::backup_directory(&database).unwrap();
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+
+        move_legacy_store_with_commit(&legacy, &target, "account-scope", || Ok(())).unwrap();
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn explicit_claim_moves_legacy_rows_and_rewrites_spool_paths() {
         let data = std::env::temp_dir().join(format!("edugrade-legacy-claim-{}", Uuid::new_v4()));
         let legacy = data.join("durable-store-v1");
@@ -640,6 +681,40 @@ mod tests {
         fs::remove_dir_all(data).unwrap();
     }
 
+    #[test]
+    fn pending_claim_lookup_uses_shared_snapshot_without_creating_schema() {
+        let data = std::env::temp_dir().join(format!("edugrade-claim-read-{}", Uuid::new_v4()));
+        fs::create_dir_all(&data).unwrap();
+        let path = super::claim_journal_path(&data);
+        // 模拟旧程序建表前退出。普通查询不得补建认领表。
+        let empty = Connection::open(&path).unwrap();
+        assert!(!super::pending_claim_for_scope(&data, "account-a").unwrap());
+        assert!(!super::table_exists(&empty, "claim_migration").unwrap());
+        drop(empty);
+
+        let writer = super::open_claim_journal(&data).unwrap();
+        writer
+            .execute(
+                "INSERT INTO claim_migration VALUES(1,'legacy','target','account-a','backup',0,1)",
+                [],
+            )
+            .unwrap();
+        drop(writer);
+
+        // 持有一个已生效的 SQLite 读事务，证明另一账号首次访问不需要独占锁。
+        let reader = Connection::open(&path).unwrap();
+        let snapshot = reader.unchecked_transaction().unwrap();
+        assert_eq!(
+            super::read_claim(&snapshot).unwrap().unwrap().scope,
+            "account-a"
+        );
+        assert!(super::pending_claim_for_scope(&data, "account-a").unwrap());
+        assert!(!super::pending_claim_for_scope(&data, "account-b").unwrap());
+        drop(snapshot);
+        drop(reader);
+        fs::remove_dir_all(data).unwrap();
+    }
+
     #[cfg(windows)]
     const TEST_CREDENTIAL_SERVICE: &str = "com.edugrade.desktop.claim.round19.tests";
 
@@ -653,6 +728,8 @@ mod tests {
         let data = PathBuf::from(root);
         if std::env::var("EDUGRADE_CLAIM_TEST_LOCK_CHECK").is_ok() {
             assert!(super::open_claim_journal(&data).is_err());
+            // 启动方不能在另一进程已经移动目录、尚未装密钥时继续使用本机存储。
+            assert!(super::pending_claim_for_scope(&data, &scope).is_err());
             return;
         }
         let legacy = data.join("durable-store-v1");
@@ -697,6 +774,10 @@ mod tests {
                 let _ = self.0.delete_credential();
             }
         }
+        // 系统凭据库由同一 Windows 用户共享，只让本测试启动的子进程参与竞争。
+        let _test = crate::durable_store::paths::SESSION_TEST_LOCK
+            .lock()
+            .unwrap();
         // 子进程直接exit，不执行Rust析构或Err回滚；凭据只写独立测试service中的随机账号。
         for phase in [
             "prepared",

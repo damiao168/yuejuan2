@@ -10,7 +10,7 @@ vi.mock("antd", () => ({
   Input: () => null, InputNumber: () => null, Select: () => null, Switch: () => null,
   Space: ({ children }: { children: ReactNode }) => <div>{children}</div>
 }));
-vi.mock("../../components/StructuredTeacherFields", () => ({ createScoringExample: () => ({}), StructuredListEditor: () => null }));
+vi.mock("../shared/StructuredTeacherFields", () => ({ createScoringExample: () => ({}), StructuredListEditor: () => null }));
 afterEach(cleanup);
 
 it("识别资料删掉中间采分点再新增时不复用剩余证据的标识", () => {

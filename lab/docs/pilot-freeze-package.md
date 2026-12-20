@@ -1,6 +1,6 @@
 # Pilot Freeze Package
 
-Status: Story Q accepted with readiness decision `NOT_READY`.
+Historical freeze from Story Q with readiness decision `NOT_READY`. The frozen manifest and evidence remain available for review.
 
 ## Package Contents
 

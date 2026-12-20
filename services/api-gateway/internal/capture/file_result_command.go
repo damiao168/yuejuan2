@@ -13,46 +13,68 @@ func fileCompleteInput(input FileResultInput, result map[string]any) workerrunti
 
 // SubmitFileResultCommand 以批次→采集文件→运行时任务的顺序取锁；页面、归组和成功回执一起提交。
 // 物化期间租约到期会在最终完成检查被拒绝，并回滚所有领域写入；成功重放只核对原回执指纹。
-func (s *PostgresStore) SubmitFileResultCommand(ctx context.Context, tenantID, fileID string, input FileResultInput, _ workerruntime.Store, result map[string]any) (File, error) {
+func (s *PostgresStore) SubmitFileResultCommand(ctx context.Context, tenantID, fileID string, input FileResultInput, _ workerruntime.Store, result map[string]any) (File, bool, error) {
+	direct, err := decodeResultUploadMode(input)
+	if err != nil {
+		return File{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	defer tx.Rollback()
 	if err = lockFileBatchTx(ctx, tx, tenantID, fileID); err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	file, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileColumns+` FROM capture_file WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, fileID))
 	if err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	task, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, tenantID, input.TaskID, input.LeaseToken)
 	if err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	if task.SourceType != "capture_file" || task.SourceID != fileID {
-		return File{}, workerruntime.ErrConflict
+		return File{}, false, workerruntime.ErrConflict
 	}
-	if task.Status != workerruntime.StatusSucceeded {
+	applied := task.Status != workerruntime.StatusSucceeded
+	if applied {
 		if file.Status == "completed" {
-			return File{}, ErrConflict
+			return File{}, false, ErrConflict
 		}
-		file, err = s.applyFileResultInTx(ctx, tx, tenantID, fileID, input.Pages)
+		pages := input.Pages
+		if direct {
+			pages, err = materializeDecodeUploads(ctx, tx, file, task, input)
+		} else {
+			err = ensureLegacyDecodeAttempt(ctx, tx, file, task)
+		}
 		if err != nil {
-			return File{}, err
+			return File{}, false, err
+		}
+		file, err = s.applyFileResultInTx(ctx, tx, tenantID, fileID, pages)
+		if err != nil {
+			return File{}, false, err
 		}
 	}
 	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, fileCompleteInput(input, result)); err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
-	return file, tx.Commit()
+	err = tx.Commit()
+	return file, applied && err == nil, err
 }
 
 // 内存协调器先持领域锁再进入运行时原子事务；两边失败一起恢复，其他领取不能在物化期间接管。
-func (s *MemoryStore) SubmitFileResultCommand(ctx context.Context, tenantID, fileID string, input FileResultInput, runtime workerruntime.Store, result map[string]any) (out File, err error) {
+func (s *MemoryStore) SubmitFileResultCommand(ctx context.Context, tenantID, fileID string, input FileResultInput, runtime workerruntime.Store, result map[string]any) (out File, applied bool, err error) {
+	direct, err := decodeResultUploadMode(input)
+	if err != nil {
+		return File{}, false, err
+	}
+	if direct {
+		return File{}, false, ErrInvalidTransition
+	}
 	atomic, ok := runtime.(*workerruntime.MemoryStore)
 	if !ok {
-		return File{}, ErrInvalidTransition
+		return File{}, false, ErrInvalidTransition
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -63,7 +85,7 @@ func (s *MemoryStore) SubmitFileResultCommand(ctx context.Context, tenantID, fil
 		Pages   map[string]Page
 	}{s.batches, s.files, s.pages})
 	if marshalErr != nil {
-		return File{}, marshalErr
+		return File{}, false, marshalErr
 	}
 	committed := false
 	defer func() {
@@ -89,7 +111,8 @@ func (s *MemoryStore) SubmitFileResultCommand(ctx context.Context, tenantID, fil
 		if task.SourceType != "capture_file" || task.SourceID != fileID {
 			return workerruntime.ErrConflict
 		}
-		if task.Status != workerruntime.StatusSucceeded {
+		applied = task.Status != workerruntime.StatusSucceeded
+		if applied {
 			if file.Status == "completed" {
 				return ErrConflict
 			}
@@ -108,8 +131,8 @@ func (s *MemoryStore) SubmitFileResultCommand(ctx context.Context, tenantID, fil
 		return nil
 	})
 	if err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	committed = true
-	return out, nil
+	return out, applied, nil
 }

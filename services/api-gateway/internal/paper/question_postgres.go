@@ -54,73 +54,144 @@ func (s *PostgresStore) ListQuestions(ctx context.Context, tenantID string, exam
 }
 
 func listQuestions(ctx context.Context, queryer postgresQueryer, tenantID string, examID string) ([]Question, error) {
+	// 列表也用于导入和就绪确认。题目与各自的最新关联记录在同一条语句中读取，
+	// 避免逐题往返，也避免读取期间的新版本混入本次题目列表。
 	rows, err := queryer.QueryContext(ctx, `
-SELECT id::text, tenant_id::text, exam_id::text, COALESCE(exam_paper_id::text, ''), question_no, question_type, score::float8, COALESCE(stem, ''), knowledge_points, answer_area, sort_order, status
-FROM question
-WHERE tenant_id = $1 AND exam_id = $2 AND deleted_at IS NULL AND status <> 'deleted'
-ORDER BY sort_order, question_no
+SELECT q.id::text, q.tenant_id::text, q.exam_id::text, COALESCE(q.exam_paper_id::text, ''),
+       q.question_no, q.question_type, q.score::float8, COALESCE(q.stem, ''), q.knowledge_points, q.answer_area,
+       q.sort_order, q.status, q.source_type, COALESCE(q.source_bank_item_id::text, ''),
+       COALESCE(q.source_bank_item_version_id::text, ''), COALESCE(q.source_content_hash, ''),
+       q.bank_content, q.parent_question_no, q.subquestion_no, q.options, q.score_source,
+       COALESCE(q.paper_import_id::text, ''), COALESCE(q.paper_import_candidate_id, ''), q.paper_import_source_refs,
+       COALESCE(config.archetype_code, q.assessment_archetype, ''),
+       COALESCE(ak.id::text, ''), COALESCE(ak.answer_version, ''), ak.standard_answer, ak.equivalent_answers,
+       ak.tolerance, COALESCE(ak.paper_import_id::text, ''), COALESCE(ak.paper_import_candidate_id, ''), ak.paper_import_source_refs,
+       COALESCE(r.id::text, ''), COALESCE(r.version, ''), COALESCE(r.status, ''), COALESCE(r.max_score::float8, 0),
+       r.points, r.deductions, r.examples, COALESCE(r.paper_import_id::text, ''),
+       COALESCE(r.paper_import_candidate_id, ''), r.paper_import_source_refs,
+       COALESCE(sol.id::text, ''), COALESCE(sol.paper_import_id::text, ''), COALESCE(sol.solution_version, ''),
+       COALESCE(sol.raw_text, ''), sol.steps, sol.source_refs, COALESCE(sol.verification_status, ''),
+       COALESCE(m.id::text, ''), COALESCE(m.mode, ''), COALESCE(m.revision, 0), COALESCE(m.content_hash, ''),
+       material_items.payloads
+FROM question q
+LEFT JOIN question_assessment_config config
+       ON config.tenant_id = q.tenant_id AND config.exam_id = q.exam_id AND config.question_id = q.id
+LEFT JOIN LATERAL (
+    SELECT id, answer_version, standard_answer, equivalent_answers, tolerance,
+           paper_import_id, paper_import_candidate_id, paper_import_source_refs
+    FROM question_answer_key
+    WHERE tenant_id = q.tenant_id AND question_id = q.id AND deleted_at IS NULL
+    ORDER BY created_at DESC LIMIT 1
+) ak ON true
+LEFT JOIN LATERAL (
+    SELECT qr.id, rv.version, qr.status, qr.max_score, qr.points, qr.deductions, qr.examples,
+           qr.paper_import_id, qr.paper_import_candidate_id, qr.paper_import_source_refs
+    FROM question_rubric qr
+    JOIN rubric_version rv ON rv.tenant_id = qr.tenant_id AND rv.id = qr.rubric_version_id
+    WHERE qr.tenant_id = q.tenant_id AND qr.question_id = q.id AND qr.deleted_at IS NULL
+    ORDER BY qr.created_at DESC LIMIT 1
+) r ON true
+LEFT JOIN LATERAL (
+    SELECT id, paper_import_id, solution_version, raw_text, steps, source_refs, verification_status
+    FROM question_solution
+    WHERE tenant_id = q.tenant_id AND question_id = q.id AND deleted_at IS NULL
+    ORDER BY created_at DESC, id DESC LIMIT 1
+) sol ON true
+LEFT JOIN LATERAL (
+    SELECT id, mode, revision, content_hash
+    FROM question_reference_manifest
+    WHERE tenant_id = q.tenant_id AND exam_id = q.exam_id AND question_id = q.id
+    ORDER BY revision DESC LIMIT 1
+) m ON true
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(payload ORDER BY ordinal) AS payloads
+    FROM question_reference_manifest_item
+    WHERE tenant_id = q.tenant_id AND manifest_id = m.id
+) material_items ON true
+WHERE q.tenant_id = $1 AND q.exam_id = $2 AND q.deleted_at IS NULL AND q.status <> 'deleted'
+ORDER BY q.sort_order, q.question_no
 `, tenantID, examID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	out := []Question{}
 	for rows.Next() {
 		var item Question
-		if err := scanQuestion(rows, &item); err != nil {
+		if err := scanListedQuestion(rows, &item); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	// 后续查询可能复用同一事务连接，因此要先读完并关闭上面的结果集。
-	for index := range out {
-		var bankContent []byte
-		var options []byte
-		if err := queryer.QueryRowContext(ctx, `SELECT source_type,COALESCE(source_bank_item_id::text,''),COALESCE(source_bank_item_version_id::text,''),COALESCE(source_content_hash,''),bank_content,parent_question_no,subquestion_no,options,score_source FROM question WHERE tenant_id=$1 AND id=$2`, tenantID, out[index].ID).Scan(&out[index].SourceType, &out[index].SourceBankItemID, &out[index].SourceBankItemVersionID, &out[index].SourceContentHash, &bankContent, &out[index].ParentQuestionNo, &out[index].SubquestionNo, &options, &out[index].ScoreSource); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(options, &out[index].Options); err != nil {
-			return nil, err
-		}
-		if len(bankContent) > 0 {
-			if err := json.Unmarshal(bankContent, &out[index].BankContent); err != nil {
-				return nil, err
-			}
-		}
-		if err := loadQuestionImportProvenance(ctx, queryer, tenantID, &out[index]); err != nil {
-			return nil, err
-		}
-		if err := loadQuestionAssessmentArchetype(ctx, queryer, tenantID, &out[index]); err != nil {
-			return nil, err
-		}
-		if key, ok, err := latestAnswerKey(ctx, queryer, tenantID, out[index].ID); err != nil {
-			return nil, err
-		} else if ok {
-			out[index].AnswerKey = &key
-		}
-		if rubric, ok, err := latestRubric(ctx, queryer, tenantID, out[index].ID); err != nil {
-			return nil, err
-		} else if ok {
-			out[index].Rubric = &rubric
-		}
-		if solution, ok, err := latestQuestionSolution(ctx, queryer, tenantID, out[index].ID); err != nil {
-			return nil, err
-		} else if ok {
-			out[index].Solution = &solution
-		}
-		materials, err := loadReferenceMaterials(ctx, queryer, tenantID, examID, out[index].ID, "")
-		if err != nil {
-			return nil, err
-		}
-		out[index].ReferenceMaterials = referenceMaterialBinding(materials)
 	}
 	return out, nil
+}
+
+func scanListedQuestion(row questionScanner, item *Question) error {
+	var key AnswerKey
+	var rubric Rubric
+	var solution QuestionSolution
+	var materials ReferenceMaterialBinding
+	var options, bankContent, questionRefs, standard, equivalents, tolerance, keyRefs []byte
+	var points, deductions, examples, rubricRefs, steps, solutionRefs, materialItems []byte
+	if err := scanQuestion(row, item,
+		&item.SourceType, &item.SourceBankItemID, &item.SourceBankItemVersionID, &item.SourceContentHash,
+		&bankContent, &item.ParentQuestionNo, &item.SubquestionNo, &options, &item.ScoreSource,
+		&item.PaperImportID, &item.PaperImportCandidateID, &questionRefs, &item.AssessmentArchetype,
+		&key.ID, &key.AnswerVersion, &standard, &equivalents, &tolerance, &key.PaperImportID, &key.PaperImportCandidateID, &keyRefs,
+		&rubric.ID, &rubric.Version, &rubric.Status, &rubric.MaxScore, &points, &deductions, &examples,
+		&rubric.PaperImportID, &rubric.PaperImportCandidateID, &rubricRefs,
+		&solution.ID, &solution.PaperImportID, &solution.SolutionVersion, &solution.RawText, &steps, &solutionRefs, &solution.VerificationStatus,
+		&materials.ID, &materials.Mode, &materials.Revision, &materials.ContentHash, &materialItems,
+	); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(options, &item.Options); err != nil {
+		return err
+	}
+	if len(bankContent) > 0 {
+		if err := json.Unmarshal(bankContent, &item.BankContent); err != nil {
+			return err
+		}
+	}
+	// 历史导入可能保存了无法解码的来源或评分字段。列表沿用各字段独立解码，保留同一记录中其余可读字段。
+	_ = json.Unmarshal(questionRefs, &item.PaperImportSourceRefs)
+	if key.ID != "" {
+		key.QuestionID = item.ID
+		_ = json.Unmarshal(standard, &key.StandardAnswer)
+		_ = json.Unmarshal(equivalents, &key.EquivalentAnswers)
+		_ = json.Unmarshal(tolerance, &key.Tolerance)
+		_ = json.Unmarshal(keyRefs, &key.PaperImportSourceRefs)
+		item.AnswerKey = &key
+	}
+	if rubric.ID != "" {
+		rubric.QuestionID = item.ID
+		_ = json.Unmarshal(points, &rubric.Points)
+		_ = json.Unmarshal(deductions, &rubric.Deductions)
+		_ = json.Unmarshal(examples, &rubric.Examples)
+		_ = json.Unmarshal(rubricRefs, &rubric.PaperImportSourceRefs)
+		item.Rubric = &rubric
+	}
+	if solution.ID != "" {
+		solution.QuestionID = item.ID
+		_ = json.Unmarshal(steps, &solution.Steps)
+		_ = json.Unmarshal(solutionRefs, &solution.SourceRefs)
+		item.Solution = &solution
+	}
+	if materials.ID != "" {
+		// 清单绑定只返回内容身份和图片数，但仍校验最新清单的图片可读，缺失清单保留 nil。
+		if len(materialItems) > 0 {
+			var items []ReferenceMaterialItem
+			if err := json.Unmarshal(materialItems, &items); err != nil {
+				return err
+			}
+			materials.ImageCount = len(items)
+		}
+		item.ReferenceMaterials = &materials
+	}
+	return nil
 }
 
 func (s *PostgresStore) UpdateQuestion(ctx context.Context, tenantID string, id string, userID string, input UpdateQuestionInput) (Question, error) {

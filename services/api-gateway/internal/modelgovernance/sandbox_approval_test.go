@@ -81,7 +81,7 @@ func TestSandboxApprovalHandlersUseStrictJSONAuditAndTenantScope(t *testing.T) {
 	audits := auth.NewMemoryStore()
 	tenantID := "tenant-1"
 	provider, deployment := seedSandboxInventory(t, store, tenantID)
-	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{
 		ID:          "actor-1",
 		TenantID:    tenantID,
@@ -138,7 +138,7 @@ func TestSandboxApprovalHandlersUseStrictJSONAuditAndTenantScope(t *testing.T) {
 }
 
 func TestSandboxApprovalHandlerRejectsUnknownAndIncompleteFacts(t *testing.T) {
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "actor", TenantID: "tenant-1", Permissions: []string{"model:provider:manage"}}
 	unknown := `{"provider_id":"p","deployment_id":"d","unknown":true}`
 	response := performHandlerRequest(

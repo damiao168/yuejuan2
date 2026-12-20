@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 )
@@ -14,6 +15,11 @@ import (
 // validateGradingGroupAssets 把共享图绑定回任务冻结的组成员与外框；worker 不能另造组或借同校资产替换。
 // 元数据继续随每题 normalized_bbox 保存，因此旧切片、修正应用及回滚无需另一套分组存储。
 func (h *Handler) validateGradingGroupAssets(ctx context.Context, tenantID, examID, ownerType, ownerID string, payload map[string]any, crops []SegmentCropInput) error {
+	return validateGradingGroupAssets(ctx, h.files.Get, tenantID, examID, ownerType, ownerID, payload, crops)
+}
+
+// 直传结果使用当前事务已锁定的资产快照，避免从另一个数据库连接读取尚未提交的资产。
+func validateGradingGroupAssets(ctx context.Context, getAsset func(context.Context, string, string) (files.FileAsset, error), tenantID, examID, ownerType, ownerID string, payload map[string]any, crops []SegmentCropInput) error {
 	var page paper.TemplatePage
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -88,7 +94,7 @@ func (h *Handler) validateGradingGroupAssets(ctx context.Context, tenantID, exam
 			return ErrInvalidInput
 		}
 		groupAssets[group.ID] = group
-		asset, err := h.files.Get(ctx, tenantID, group.FileAssetID)
+		asset, err := getAsset(ctx, tenantID, group.FileAssetID)
 		if err != nil || asset.ExamID != examID || asset.OwnerType != ownerType || asset.OwnerID != ownerID || asset.HashSHA256 != group.SHA256 || asset.DeletedAt != nil || !strings.HasPrefix(asset.ContentType, "image/") || asset.SizeBytes <= 0 {
 			return ErrInvalidInput
 		}

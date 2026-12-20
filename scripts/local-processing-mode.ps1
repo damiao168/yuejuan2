@@ -17,11 +17,3 @@
         default { throw 'Choose processing mode 1 or 2, or pass -ProcessingMode Enabled/Disabled.' }
     }
 }
-
-function Stop-DisabledLocalProcessingWorkers {
-    param([string]$Mode, [string]$EnvFile, [string]$ComposeFile)
-    if ($Mode -ne 'Disabled') { return }
-    # 禁用模式也要停止上次已运行的处理服务；否则配置显示关闭，旧Worker仍会继续消费任务。
-    & docker compose --env-file $EnvFile -f $ComposeFile stop ocr-worker image-quality-worker page-processing-worker
-    if ($LASTEXITCODE -ne 0) { throw 'Could not stop answer-sheet processing workers; disabled mode was not verified.' }
-}

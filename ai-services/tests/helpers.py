@@ -10,11 +10,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def settings(**overrides):
     values = {
+        # 启动真实回环服务时显式启用开发 HTTP，模型链接仍按普通 HTTPS 配置校验。
+        "environment": "development",
+        "allow_insecure_loopback_http": True,
         "host": "127.0.0.1",
         "port": 0,
         "service_token": "test-service-token-with-at-least-32-characters",
         "contract_root": str(ROOT / "contracts" / "grading-agent" / "v1"),
         "prompt_root": str(ROOT / "ai-services" / "prompts"),
+        "model_base_url": "https://model-api.example/v1",
+        "model_name": "synthetic-model",
+        "model_version": "Qwen/Qwen3-4B-GGUF:Q4_K_M",
+        "model_api_key": "synthetic-model-api-key",
         "model_timeout_seconds": 1,
         "model_ready_timeout_seconds": 1,
         "model_queue_timeout_seconds": 1,

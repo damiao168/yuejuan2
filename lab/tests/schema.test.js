@@ -9,6 +9,19 @@ test("valid input and output pass schema validation", () => {
   assert.equal(validateGradingOutput(baseOutput(), input).valid, true);
 });
 
+test("Lab schema preserves offline subject aliases and separates protocol risk flags", () => {
+  for (const subject of ["math", "politics", "computer_science"]) {
+    assert.equal(validateGradingInput(baseInput({ subject })).valid, true, subject);
+  }
+  assert.match(validateGradingInput(baseInput({ subject: "mathematics" })).errors.join("\n"), /subject is unsupported/);
+
+  const input = baseInput();
+  const labRisks = ["MOCK_OUTPUT", "INSUFFICIENT_EVIDENCE"];
+  assert.equal(validateGradingOutput(baseOutput({ risk_flags: labRisks }), input).valid, true);
+  const v2Risk = baseOutput({ risk_flags: [...labRisks, "ALTERNATIVE_SOLUTION_CANDIDATE"] });
+  assert.match(validateGradingOutput(v2Risk, input).errors.join("\n"), /unsupported flag: ALTERNATIVE_SOLUTION_CANDIDATE/);
+});
+
 test("output cannot exceed max score", () => {
   const validation = validateGradingOutput(baseOutput({ suggested_score: 3 }), baseInput());
   assert.equal(validation.valid, false);

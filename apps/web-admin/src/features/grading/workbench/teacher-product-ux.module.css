@@ -1,0 +1,27 @@
+.reference { padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+.reference :global(.ant-tabs-tabpane) { max-height: 360px; overflow-y: auto; padding-right: 8px; }
+.referenceDrawer .reference :global(.ant-tabs-tabpane) { max-height: none; overflow: visible; }
+.referenceList, .options { padding-left: 24px; }
+.referenceList li + li { margin-top: 12px; }
+.content h3 { margin: 18px 0 8px; }
+.scopeFilters { display: grid; gap: 8px; }
+.scopeFilters label { display: grid; gap: 4px; }
+.preview { display: grid; gap: 12px; }
+.scope { margin: 0; font-size: 16px; font-weight: 600; color: #17314f; }
+.questions { display: flex; gap: 8px 20px; flex-wrap: wrap; max-height: 140px; overflow-y: auto; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.question { display: inline-flex; gap: 8px; }
+.question > span { color: #6b7b8e; }
+.field { display: grid; gap: 6px; }
+.field :global(.ant-select) { width: 100%; }
+.strategy { justify-self: start; }
+.hint, .empty { margin: 0; color: #6b7b8e; }
+.teachers { max-height: 280px; overflow-y: auto; }
+.teacher { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; border-bottom: 1px solid var(--border); }
+.teacherName { min-width: 0; overflow-wrap: anywhere; }
+.teacher > strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.teacher :global(.ant-input-number-group-wrapper) { width: 140px; flex-shrink: 0; }
+.total { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.error { margin: 0; color: #cf1322; }
+.taskSelect { display: flex; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; border: 0; padding: 6px 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.taskSelect:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
+.taskSelect:disabled { cursor: wait; }

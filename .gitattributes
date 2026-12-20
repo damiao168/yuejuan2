@@ -21,4 +21,6 @@ apps/desktop-client/src-tauri/src/durable_store/spool.rs text eol=lf
 *.jpg binary
 *.jpeg binary
 *.pdf binary
+# 评测 PDF 随数据集按需下载，普通 PDF 的二进制处理保持项目默认。
+lab/evals/**/*.pdf filter=lfs diff=lfs merge=lfs -text
 *.dump binary

@@ -60,7 +60,7 @@ func (s *Service) Complete(ctx context.Context, tenantID, runID string) (Run, er
 	if run.Status != RunDraft {
 		return Run{}, ErrStateConflict
 	}
-	items, err := s.store.ListObservations(ctx, tenantID, runID)
+	items, err := s.ListObservations(ctx, tenantID, runID)
 	if err != nil {
 		return Run{}, err
 	}
@@ -87,7 +87,7 @@ func (s *Service) CompletePanel(ctx context.Context, tenantID, runID string) (Ru
 	if run.Status != RunDraft {
 		return Run{}, PanelMetrics{}, ErrStateConflict
 	}
-	legacy, err := s.store.ListObservations(ctx, tenantID, runID)
+	legacy, err := s.ListObservations(ctx, tenantID, runID)
 	if err != nil {
 		return Run{}, PanelMetrics{}, err
 	}
@@ -128,7 +128,13 @@ func (s *Service) ListObservations(ctx context.Context, tenantID, runID string) 
 	if s.store == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(runID) == "" {
 		return nil, ErrInvalidInput
 	}
-	return s.store.ListObservations(ctx, tenantID, runID)
+	items := []Observation{}
+	if err := s.store.VisitObservations(ctx, tenantID, runID, func(item Observation) {
+		items = append(items, item)
+	}); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (s *Service) ListSliceMetrics(ctx context.Context, tenantID, runID string) ([]SliceMetric, error) {
@@ -149,11 +155,11 @@ func (s *Service) QualitySummary(ctx context.Context, tenantID, runID string) (Q
 	if s.store == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(runID) == "" {
 		return QualitySummary{}, ErrInvalidInput
 	}
-	items, err := s.store.ListObservations(ctx, tenantID, runID)
-	if err != nil {
+	summary := qualitySummaryAccumulator{attribution: map[ErrorSource]*ErrorAttribution{}}
+	if err := s.store.VisitObservations(ctx, tenantID, runID, summary.observe); err != nil {
 		return QualitySummary{}, err
 	}
-	return calculateQualitySummary(items), nil
+	return summary.result(), nil
 }
 
 func (s *Service) Invalidate(ctx context.Context, tenantID, runID, reason string) (Run, error) {
@@ -177,22 +183,23 @@ func (s *Service) AdmissionEvidenceFor(ctx context.Context, tenantID, modelRefer
 		if run.Status != RunCompleted || run.ModelReference != modelReference || run.PromptVersion != promptVersion || run.RubricVersion != rubricVersion {
 			continue
 		}
-		observations, observationErr := s.store.ListObservations(ctx, tenantID, run.ID)
-		if observationErr != nil {
-			return AdmissionEvidence{}, observationErr
-		}
-		aligned := make([]Observation, 0, len(observations))
-		for _, item := range observations {
+		var aligned, severe int
+		// 放行只使用匹配学科和题型的样本数及严重误差率，其它指标和样本无需留在内存。
+		if err := s.store.VisitObservations(ctx, tenantID, run.ID, func(item Observation) {
 			itemSubject, ok := assessment.NormalizeSubjectCode(item.Subject)
 			if ok && itemSubject == subject && item.Archetype == archetype {
-				aligned = append(aligned, item)
+				aligned++
+				if severeError(item) {
+					severe++
+				}
 			}
+		}); err != nil {
+			return AdmissionEvidence{}, err
 		}
-		if len(aligned) == 0 {
+		if aligned == 0 {
 			continue
 		}
-		metrics := calculateMetrics(aligned)
-		return AdmissionEvidence{Approved: true, SampleCount: metrics.SampleCount, SevereErrorRate: metrics.SevereErrorRate, EvaluationRef: run.ID}, nil
+		return AdmissionEvidence{Approved: true, SampleCount: aligned, SevereErrorRate: rounded(float64(severe) / float64(aligned)), EvaluationRef: run.ID}, nil
 	}
 	return AdmissionEvidence{}, nil
 }
@@ -231,53 +238,59 @@ func sliceMetrics(runID string, observations []Observation, computedAt time.Time
 	return result
 }
 
-func calculateQualitySummary(items []Observation) QualitySummary {
-	summary := QualitySummary{SampleCount: len(items), ErrorAttribution: []ErrorAttribution{}}
-	var pageCorrect, formulaCorrect, reviewed, risky, riskyReviewed int
-	var cropTotal, cerTotal, rubricTotal float64
-	attribution := map[ErrorSource]*ErrorAttribution{}
-	for _, item := range items {
-		observeQualityRate(item.PageMatchCorrect, &summary.PageMatchAccuracy, &pageCorrect)
-		observeQualityMean(item.CropIoU, &summary.MeanCropIoU, &cropTotal)
-		observeQualityMean(item.TranscriptionCER, &summary.MeanTranscriptionCER, &cerTotal)
-		observeQualityRate(item.FormulaExact, &summary.FormulaExactRate, &formulaCorrect)
-		observeQualityMean(item.RubricAgreement, &summary.MeanRubricCriterionAgreement, &rubricTotal)
+type qualitySummaryAccumulator struct {
+	summary                                                     QualitySummary
+	pageCorrect, formulaCorrect, reviewed, risky, riskyReviewed int
+	cropTotal, cerTotal, rubricTotal                            float64
+	attribution                                                 map[ErrorSource]*ErrorAttribution
+}
+
+// 各项指标只保留计数与合计，整场汇总无需缓存原始观测。
+func (a *qualitySummaryAccumulator) observe(item Observation) {
+	a.summary.SampleCount++
+	observeQualityRate(item.PageMatchCorrect, &a.summary.PageMatchAccuracy, &a.pageCorrect)
+	observeQualityMean(item.CropIoU, &a.summary.MeanCropIoU, &a.cropTotal)
+	observeQualityMean(item.TranscriptionCER, &a.summary.MeanTranscriptionCER, &a.cerTotal)
+	observeQualityRate(item.FormulaExact, &a.summary.FormulaExactRate, &a.formulaCorrect)
+	observeQualityMean(item.RubricAgreement, &a.summary.MeanRubricCriterionAgreement, &a.rubricTotal)
+	if item.NeedsHumanReview {
+		a.reviewed++
+	}
+	// 无错误但需复核的样本只计入总复核率，不计入风险错误召回率。
+	if item.ErrorSource != ErrorNone {
+		a.risky++
+		recordErrorAttribution(a.attribution, item)
 		if item.NeedsHumanReview {
-			reviewed++
-		}
-		// 无错误但需复核的样本只计入总复核率，不计入风险错误召回率。
-		if item.ErrorSource != ErrorNone {
-			risky++
-			recordErrorAttribution(attribution, item)
-			if item.NeedsHumanReview {
-				riskyReviewed++
-			}
+			a.riskyReviewed++
 		}
 	}
-	summary.PageMatchAccuracy.Rate = ratioPointer(pageCorrect, summary.PageMatchAccuracy.ObservedCount)
-	summary.MeanCropIoU.Mean = meanPointer(cropTotal, summary.MeanCropIoU.ObservedCount)
-	summary.MeanTranscriptionCER.Mean = meanPointer(cerTotal, summary.MeanTranscriptionCER.ObservedCount)
-	summary.FormulaExactRate.Rate = ratioPointer(formulaCorrect, summary.FormulaExactRate.ObservedCount)
-	summary.MeanRubricCriterionAgreement.Mean = meanPointer(rubricTotal, summary.MeanRubricCriterionAgreement.ObservedCount)
-	if len(items) > 0 {
-		summary.HumanReviewRate = rounded(float64(reviewed) / float64(len(items)))
+}
+
+func (a *qualitySummaryAccumulator) result() QualitySummary {
+	summary := a.summary
+	summary.PageMatchAccuracy.Rate = ratioPointer(a.pageCorrect, summary.PageMatchAccuracy.ObservedCount)
+	summary.MeanCropIoU.Mean = meanPointer(a.cropTotal, summary.MeanCropIoU.ObservedCount)
+	summary.MeanTranscriptionCER.Mean = meanPointer(a.cerTotal, summary.MeanTranscriptionCER.ObservedCount)
+	summary.FormulaExactRate.Rate = ratioPointer(a.formulaCorrect, summary.FormulaExactRate.ObservedCount)
+	summary.MeanRubricCriterionAgreement.Mean = meanPointer(a.rubricTotal, summary.MeanRubricCriterionAgreement.ObservedCount)
+	if summary.SampleCount > 0 {
+		summary.HumanReviewRate = rounded(float64(a.reviewed) / float64(summary.SampleCount))
 	}
-	if risky > 0 {
-		summary.RiskyErrorRoutingRecall = rounded(float64(riskyReviewed) / float64(risky))
+	if a.risky > 0 {
+		summary.RiskyErrorRoutingRecall = rounded(float64(a.riskyReviewed) / float64(a.risky))
 	}
 	// 来源占比以全量样本为分母，来源召回率只用该来源的错误样本；按来源排序保持输出稳定。
-	sources := make([]string, 0, len(attribution))
-	for source := range attribution {
+	sources := make([]string, 0, len(a.attribution))
+	for source := range a.attribution {
 		sources = append(sources, string(source))
 	}
 	sort.Strings(sources)
+	summary.ErrorAttribution = make([]ErrorAttribution, 0, len(sources))
 	for _, rawSource := range sources {
-		entry := attribution[ErrorSource(rawSource)]
-		if len(items) > 0 {
-			entry.Rate = rounded(float64(entry.Count) / float64(len(items)))
-		}
+		entry := *a.attribution[ErrorSource(rawSource)]
+		entry.Rate = rounded(float64(entry.Count) / float64(summary.SampleCount))
 		entry.HumanRoutingRecall = rounded(float64(entry.HumanReviewCount) / float64(entry.Count))
-		summary.ErrorAttribution = append(summary.ErrorAttribution, *entry)
+		summary.ErrorAttribution = append(summary.ErrorAttribution, entry)
 	}
 	return summary
 }

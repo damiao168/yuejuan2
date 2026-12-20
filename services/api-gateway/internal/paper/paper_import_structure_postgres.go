@@ -71,6 +71,7 @@ func appendStructureSourcesTx(ctx context.Context, tx *sql.Tx, tenantID, id stri
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var source PaperImportSource
 		if err = rows.Scan(&source.ID, &source.DetectedRole); err != nil {
@@ -90,6 +91,7 @@ func lockStructureQuestionsTx(ctx context.Context, tx *sql.Tx, tenantID, examID 
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var qid string
 		if err = rows.Scan(&qid); err != nil {

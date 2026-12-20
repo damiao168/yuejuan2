@@ -101,9 +101,16 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	if graderID == "" {
 		graderID = user.ID
 	}
-	if graderID != user.ID && !auth.HasPermission(user, reviewManagePermission) {
-		httpx.Error(w, r, http.StatusForbidden, "forbidden", "only review managers may start calibration for another grader")
-		return
+	if graderID != user.ID {
+		// 本人使用分派范围。替他人开启会话须保留两项资源的学校管理权限，不能沿用本人的阅卷范围。
+		scope, scoped := auth.AccessScopeFromContext(r.Context())
+		exam, examChecked := auth.AuthorizedResourceBoundaryFromContext(r.Context(), user, "exam", r.PathValue("examId"))
+		question, questionChecked := auth.AuthorizedResourceBoundaryFromContext(r.Context(), user, "question", r.PathValue("questionId"))
+		if !auth.HasPermission(user, reviewManagePermission) || !scoped || !examChecked || !questionChecked ||
+			!auth.AllowsManagedResourceBoundary(scope, exam) || !auth.AllowsManagedResourceBoundary(scope, question) {
+			httpx.Error(w, r, http.StatusForbidden, "forbidden", "only review managers may start calibration for another grader")
+			return
+		}
 	}
 	session, err := h.service.CreateSession(r.Context(), user.TenantID, r.PathValue("examId"), r.PathValue("questionId"), graderID)
 	if err != nil {

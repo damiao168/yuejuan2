@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,9 @@ import (
 	"io"
 	"strings"
 )
+
+// 旧页图 JSON 的来源 ID 可能缺失或不是标准 UUID，只在原文本比较本可命中时转换。
+const referencePageSourceID = `CASE WHEN (p->>'source_id') COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (p->>'source_id')::uuid END`
 
 func (s *ReferenceMaterialsService) Sources(ctx context.Context, scope auth.AccessScope, exam string) ([]ReferenceMaterialSource, error) {
 	// 当前导入代次的已持久化页图，或直接导入图片。旧代次页图不进入候选。
@@ -29,7 +33,7 @@ func (s *ReferenceMaterialsService) Sources(ctx context.Context, scope auth.Acce
  SELECT src.file_asset_id::text,p->>'file_asset_id','decoded_page',(p->>'page_no')::int,i.run_id::text||':'||i.generation::text||':'||i.source_revision
  FROM paper_import_parse_input i JOIN paper_import_job j ON j.tenant_id=i.tenant_id AND j.id=i.paper_import_id AND j.current_generation=i.generation AND j.source_revision=i.source_revision
  CROSS JOIN LATERAL jsonb_array_elements(i.pages) p
- JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id AND src.id::text=p->>'source_id'
+ JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id AND src.id=`+referencePageSourceID+`
  WHERE j.tenant_id=$1 AND j.exam_id=$2 AND j.deleted_at IS NULL AND src.deleted_at IS NULL
  UNION ALL
  SELECT a->>'file_asset_id',a->>'file_asset_id','question_bank',1,q.id::text||':'||q.source_content_hash
@@ -319,11 +323,15 @@ func referenceCommandValid(id string) bool {
 func referenceSourceCurrentTx(ctx context.Context, tx *sql.Tx, tenant, exam string, source ReferenceMaterialSource) error {
 	var current bool
 	var err error
+	var sourceAssetID any
+	if db.IsCanonicalUUID(source.SourceAssetID) {
+		sourceAssetID = source.SourceAssetID
+	}
 	switch source.Kind {
 	case "import_image":
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_import_job j JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id WHERE j.tenant_id=$1 AND j.exam_id=$2 AND j.deleted_at IS NULL AND src.deleted_at IS NULL AND src.file_asset_id::text=$3 AND j.id::text||':'||j.current_generation::text||':'||j.source_revision=$4)`, tenant, exam, source.SourceAssetID, source.Identity).Scan(&current)
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_import_job j JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id WHERE j.tenant_id=$1 AND j.exam_id=$2 AND j.deleted_at IS NULL AND src.deleted_at IS NULL AND src.file_asset_id=$3::uuid AND j.id::text||':'||j.current_generation::text||':'||j.source_revision=$4)`, tenant, exam, sourceAssetID, source.Identity).Scan(&current)
 	case "decoded_page":
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_import_parse_input i JOIN paper_import_job j ON j.tenant_id=i.tenant_id AND j.id=i.paper_import_id AND j.current_generation=i.generation AND j.source_revision=i.source_revision CROSS JOIN LATERAL jsonb_array_elements(i.pages) p JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id AND src.id::text=p->>'source_id' WHERE j.tenant_id=$1 AND j.exam_id=$2 AND j.deleted_at IS NULL AND src.deleted_at IS NULL AND src.file_asset_id::text=$5 AND p->>'file_asset_id'=$3 AND i.run_id::text||':'||i.generation::text||':'||i.source_revision=$4)`, tenant, exam, source.PageAssetID, source.Identity, source.SourceAssetID).Scan(&current)
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_import_parse_input i JOIN paper_import_job j ON j.tenant_id=i.tenant_id AND j.id=i.paper_import_id AND j.current_generation=i.generation AND j.source_revision=i.source_revision CROSS JOIN LATERAL jsonb_array_elements(i.pages) p JOIN paper_import_source src ON src.tenant_id=j.tenant_id AND src.paper_import_id=j.id AND src.id=`+referencePageSourceID+` WHERE j.tenant_id=$1 AND j.exam_id=$2 AND j.deleted_at IS NULL AND src.deleted_at IS NULL AND src.file_asset_id=$5::uuid AND p->>'file_asset_id'=$3 AND i.run_id::text||':'||i.generation::text||':'||i.source_revision=$4)`, tenant, exam, source.PageAssetID, source.Identity, sourceAssetID).Scan(&current)
 	case "question_bank":
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM question q CROSS JOIN LATERAL jsonb_array_elements(q.bank_content->'assets') a WHERE q.tenant_id=$1 AND q.exam_id=$2 AND q.deleted_at IS NULL AND a->>'file_asset_id'=$3 AND q.id::text||':'||q.source_content_hash=$4)`, tenant, exam, source.SourceAssetID, source.Identity).Scan(&current)
 	default:

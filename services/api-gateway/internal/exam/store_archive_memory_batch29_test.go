@@ -228,12 +228,12 @@ func assertExamBatch29Script(t *testing.T, script *examBatch29Script, end string
 func examBatch29LoadSteps() []examBatch29Step {
 	now := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
 	return []examBatch29Step{
-		{kind: "query", fragment: "FROM exam e WHERE", columns: 24, args: map[int]any{0: "tenant", 5: "exam"}, rows: [][]driver.Value{{
-			"exam", "tenant", "school", "current restored exam", "math", "midterm_exam", float64(100),
+		{kind: "query", fragment: "FROM exam e WHERE", columns: 24, args: map[int]any{0: "tenant", 5: examTestID}, rows: [][]driver.Value{{
+			examTestID, "tenant", examTestSchool, "current restored exam", "math", "midterm_exam", float64(100),
 			"draft", "ai_assisted", true, "manual", "actor", int64(9), now, now,
-			"{class}", "", false, true, true, nil, "", "", false,
+			"{" + examTestClass + "}", "", false, true, true, nil, "", "", false,
 		}}},
-		{kind: "query", fragment: "count(DISTINCT c.grade_id)", columns: 1, args: map[int]any{0: "tenant", 1: "exam"}, rows: [][]driver.Value{{"grade"}}},
+		{kind: "query", fragment: "count(DISTINCT c.grade_id)", columns: 1, args: map[int]any{0: "tenant", 1: examTestID}, rows: [][]driver.Value{{examTestGrade}}},
 	}
 }
 
@@ -254,10 +254,10 @@ func TestBatch29PostgresArchiveCheckReadsAllWindowsAndPropagatesErrors(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			steps := append(examBatch29LoadSteps(),
 				examBatch29Step{kind: "query", fragment: "WITH active AS MATERIALIZED", columns: 1, args: map[int]any{0: "tenant"}},
-				examBatch29Step{kind: "query", fragment: "EXISTS(SELECT 1 FROM submission", columns: 3, args: map[int]any{0: "tenant", 1: "exam"}, rows: [][]driver.Value{{true, true, false}}},
-				examBatch29Step{kind: "query", fragment: "SELECT appeal_window FROM score_release", columns: 1, args: map[int]any{0: "tenant", 1: "exam"}, rows: tc.windows, rowsErr: tc.rowsErr})
+				examBatch29Step{kind: "query", fragment: "EXISTS(SELECT 1 FROM submission", columns: 3, args: map[int]any{0: "tenant", 1: examTestID}, rows: [][]driver.Value{{true, true, false}}},
+				examBatch29Step{kind: "query", fragment: "SELECT appeal_window FROM score_release", columns: 1, args: map[int]any{0: "tenant", 1: examTestID}, rows: tc.windows, rowsErr: tc.rowsErr})
 			store, script := openExamBatch29Store(t, steps)
-			check, err := store.CheckManagementArchive(context.Background(), auth.AccessScope{TenantID: "tenant", TenantWide: true}, "standalone", "exam")
+			check, err := store.CheckManagementArchive(context.Background(), auth.AccessScope{TenantID: "tenant", TenantWide: true}, "standalone", examTestID)
 			if (err != nil) != tc.wantErr || check.Allowed != tc.allowed {
 				t.Fatalf("archive check=%+v err=%v", check, err)
 			}
@@ -277,7 +277,7 @@ func TestBatch29PostgresArchiveCheckReadsAllWindowsAndPropagatesErrors(t *testin
 
 func TestBatch29PostgresArchiveReplayChecksCurrentPermissionAndReturnsReceipt(t *testing.T) {
 	now := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
-	receipt := ManagementExam{ID: "exam", Kind: "standalone", Name: "original receipt", Revision: 2, ManagementArchiveMetadata: ManagementArchiveMetadata{ArchivedAt: &now}}
+	receipt := ManagementExam{ID: examTestID, Kind: "standalone", Name: "original receipt", Revision: 2, ManagementArchiveMetadata: ManagementArchiveMetadata{ArchivedAt: &now}}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
@@ -296,12 +296,12 @@ func TestBatch29PostgresArchiveReplayChecksCurrentPermissionAndReturnsReceipt(t 
 		t.Run(tc.name, func(t *testing.T) {
 			steps := []examBatch29Step{
 				{kind: "exec", fragment: "pg_advisory_xact_lock(hashtextextended", args: map[int]any{0: "tenant:actor:archive-batch29:exam-management"}},
-				{kind: "query", fragment: "SELECT request_hash,result_json", columns: 2, args: map[int]any{0: "tenant", 1: "actor", 2: input.CommandID}, rows: [][]driver.Value{{managementArchiveHash("standalone", "exam", "archive", input), tc.receipt}}},
+				{kind: "query", fragment: "SELECT request_hash,result_json", columns: 2, args: map[int]any{0: "tenant", 1: "actor", 2: input.CommandID}, rows: [][]driver.Value{{managementArchiveHash("standalone", examTestID, "archive", input), tc.receipt}}},
 			}
 			steps = append(steps, examBatch29LoadSteps()...)
 			store, script := openExamBatch29Store(t, steps)
-			scope := auth.AccessScope{TenantID: "tenant", TenantWide: !tc.assigned, AssignedOnly: tc.assigned, ExamIDs: []string{"exam"}}
-			got, err := store.ArchiveManagementExam(context.Background(), scope, "actor", "standalone", "exam", input)
+			scope := auth.AccessScope{TenantID: "tenant", TenantWide: !tc.assigned, AssignedOnly: tc.assigned, ExamIDs: []string{examTestID}}
+			got, err := store.ArchiveManagementExam(context.Background(), scope, "actor", "standalone", examTestID, input)
 			end := "rollback"
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) {

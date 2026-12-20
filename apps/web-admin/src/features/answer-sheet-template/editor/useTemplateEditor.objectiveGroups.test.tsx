@@ -15,7 +15,7 @@ vi.mock("./useTemplateLifecycle", () => ({ useTemplateLifecycle: (input: { selec
   saving: false, revision: input.selectedTemplate?.revision ?? 0, saveDraft: mocks.save, confirmLock: mocks.lock, confirmActivate: mocks.activate
 }) }));
 vi.mock("./useObjectiveGrid", () => ({ useObjectiveGrid: (input: { onApplied?: typeof mocks.applied }) => { mocks.applied = input.onApplied; return { openGrid: vi.fn() }; } }));
-vi.mock("./answerSheetOCR", () => ({ renderAnswerSheetPage: mocks.render }));
+vi.mock("./renderAnswerSheetPage", () => ({ renderAnswerSheetPage: mocks.render }));
 vi.mock("./answerSheetImageRegions", () => ({ detectAnswerSheetFrames: mocks.frames }));
 
 const group: LayoutRegion = { id: "choice-block", label: "选择题区域", x: .1, y: .1, width: .8, height: .4 };

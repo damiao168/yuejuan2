@@ -215,6 +215,24 @@ func TestPostgresPublicationReadsFollowAutomaticPreparation(t *testing.T) {
 		}
 	})
 	pending := f.submitSingleReview(t, 2, 2, "pending")
+	t.Run("quality filters retain their original UUID matching", func(t *testing.T) {
+		// 同一场考试同时有未收卷和未阅卷。收卷检查接受 PostgreSQL 支持的另一种 UUID 写法，
+		// 原文本检查只接受规范写法。自动准备预览和严格检查都要保持这个边界。
+		f.reopenCollection(t)
+		defer f.closeCollection(t)
+		alternateExam := "{" + f.exam + "}"
+		for _, publish := range []bool{false, true} {
+			canonical := p.quality(publish)
+			if canonical["capture_collection_incomplete"] != 1 || canonical["unfinished_review_tasks"] != 1 || canonical["missing_final_grades"] == 0 {
+				t.Fatalf("publish=%v: canonical exam lost quality issues: %#v", publish, canonical)
+			}
+			report, err := p.store.CheckQuality(t.Context(), f.tenant, alternateExam, publish)
+			alternate := qualityCodes(report)
+			if err != nil || alternate["capture_collection_incomplete"] != 1 || alternate["unfinished_review_tasks"] != 0 || alternate["missing_final_grades"] != 0 {
+				t.Fatalf("publish=%v: alternate exam spelling changed quality issues: %#v %v", publish, alternate, err)
+			}
+		}
+	})
 	t.Run("unfinished review keeps blocking", func(t *testing.T) {
 		if entry, summary := p.roster(f.submission); entry.ResolutionCode != "grading_incomplete" || summary.Unresolved != 1 {
 			t.Fatalf("unfinished review hidden from roster: %#v %#v", entry, summary)

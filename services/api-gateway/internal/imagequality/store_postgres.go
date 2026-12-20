@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type PostgresStore struct {
@@ -37,6 +39,9 @@ func (s *PostgresStore) ListRunsForPage(ctx context.Context, tenantID string, su
 	if tenantID == "" || submissionPageID == "" {
 		return nil, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(submissionPageID) {
+		return []Run{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   source_file_asset_id::text, source_sha256, COALESCE(normalized_file_asset_id::text, ''),
@@ -46,7 +51,7 @@ SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   COALESCE(result_payload_hash, ''), COALESCE(lease_token, ''), lease_expires_at, started_at, completed_at,
   COALESCE(duration_ms, 0), COALESCE(error_code, ''), error_detail, created_at
 FROM submission_page_quality_run
-WHERE tenant_id = $1 AND submission_page_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND submission_page_id = $2::uuid AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `, tenantID, submissionPageID)
 	if err != nil {
@@ -154,7 +159,7 @@ SET processing_status = 'processing',
   updated_at = now()
 FROM submission_page p
 WHERE r.tenant_id = $1
-  AND r.id::text = $2
+  AND r.id = $2::uuid
   AND r.deleted_at IS NULL
   AND p.tenant_id = r.tenant_id
   AND p.submission_id = r.submission_id
@@ -196,12 +201,15 @@ func (s *PostgresStore) LeaseRun(ctx context.Context, tenantID string, runID str
 	if leaseToken == "" || attemptNo <= 0 || !leaseExpiresAt.After(time.Now().UTC()) {
 		return Run{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(runID) {
+		return Run{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE submission_page_quality_run
 SET processing_status = 'processing', worker_service = 'image-quality-worker',
   worker_instance_id = NULLIF($3, ''), attempt_no = $4, lease_token = $5,
   lease_expires_at = $6, started_at = COALESCE(started_at, now()), updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
   AND processing_status IN ('pending', 'processing', 'retryable_error')
 RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   source_file_asset_id::text, source_sha256, COALESCE(normalized_file_asset_id::text, ''),
@@ -222,10 +230,13 @@ func (s *PostgresStore) RenewLease(ctx context.Context, tenantID string, runID s
 	if workerInstanceID == "" || leaseToken == "" || attemptNo <= 0 || !leaseExpiresAt.After(time.Now().UTC()) {
 		return Run{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(runID) {
+		return Run{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE submission_page_quality_run
 SET lease_expires_at = $6, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
   AND processing_status = 'processing'
   AND worker_instance_id = $3
   AND lease_token = $4
@@ -267,25 +278,19 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, tenantID string, runID 
 		return Run{}, err
 	}
 	defer tx.Rollback()
-	run, err := s.completeRunInTx(ctx, tx, tenantID, runID, input)
+	run, err := s.getRunForUpdate(ctx, tx, tenantID, runID)
+	if err != nil {
+		return Run{}, err
+	}
+	run, err = completeLockedQualityRun(ctx, tx, run, input)
 	if err != nil {
 		return Run{}, err
 	}
 	return run, tx.Commit()
 }
 
-func (s *PostgresStore) completeRunInTx(ctx context.Context, tx *sql.Tx, tenantID string, runID string, input ResultInput) (Run, error) {
-	if tx == nil {
-		return Run{}, ErrInvalidInput
-	}
-	if err := validateResultInput(input); err != nil {
-		return Run{}, err
-	}
+func completeLockedQualityRun(ctx context.Context, tx *sql.Tx, run Run, input ResultInput) (Run, error) {
 	payloadHash := resultPayloadHash(input)
-	run, err := s.getRunForUpdate(ctx, tx, tenantID, runID)
-	if err != nil {
-		return Run{}, err
-	}
 	if run.ProcessingStatus == ProcessingCompleted && run.AttemptNo == input.AttemptNo && run.ResultVersion == input.ResultVersion {
 		if run.LeaseToken != input.LeaseToken {
 			return Run{}, ErrLeaseMismatch
@@ -323,7 +328,7 @@ SET normalized_file_asset_id = NULLIF($3, '')::uuid,
   error_detail = $13,
   completed_at = now(),
   updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   source_file_asset_id::text, source_sha256, COALESCE(normalized_file_asset_id::text, ''),
   processing_status, COALESCE(quality_status, ''), profile_name, profile_version, profile_config_hash,
@@ -331,7 +336,7 @@ RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::te
   COALESCE(worker_service, ''), COALESCE(worker_instance_id, ''), attempt_no, COALESCE(result_version, ''),
   COALESCE(result_payload_hash, ''), COALESCE(lease_token, ''), lease_expires_at, started_at, completed_at,
   COALESCE(duration_ms, 0), COALESCE(error_code, ''), error_detail, created_at
-`, tenantID, runID, input.NormalizedFileAssetID, input.ProcessingStatus, input.QualityStatus,
+`, run.TenantID, run.ID, input.NormalizedFileAssetID, input.ProcessingStatus, input.QualityStatus,
 		input.ResultVersion, payloadHash, input.DurationMS, reportJSON, issuesJSON, transformJSON, input.ErrorCode, errorDetailJSON)
 	var out Run
 	if err := scanRun(row, &out); err != nil {
@@ -341,6 +346,9 @@ RETURNING id::text, tenant_id::text, submission_id::text, submission_page_id::te
 }
 
 func (s *PostgresStore) GetRun(ctx context.Context, tenantID string, runID string) (Run, error) {
+	if !db.IsCanonicalUUID(runID) {
+		return Run{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   source_file_asset_id::text, source_sha256, COALESCE(normalized_file_asset_id::text, ''),
@@ -350,7 +358,7 @@ SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   COALESCE(result_payload_hash, ''), COALESCE(lease_token, ''), lease_expires_at, started_at, completed_at,
   COALESCE(duration_ms, 0), COALESCE(error_code, ''), error_detail, created_at
 FROM submission_page_quality_run
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, runID)
 	var run Run
 	if err := scanRun(row, &run); err != nil {
@@ -360,6 +368,9 @@ WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
 }
 
 func (s *PostgresStore) getRunForUpdate(ctx context.Context, tx *sql.Tx, tenantID string, runID string) (Run, error) {
+	if !db.IsCanonicalUUID(runID) {
+		return Run{}, ErrNotFound
+	}
 	row := tx.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   source_file_asset_id::text, source_sha256, COALESCE(normalized_file_asset_id::text, ''),
@@ -369,7 +380,7 @@ SELECT id::text, tenant_id::text, submission_id::text, submission_page_id::text,
   COALESCE(result_payload_hash, ''), COALESCE(lease_token, ''), lease_expires_at, started_at, completed_at,
   COALESCE(duration_ms, 0), COALESCE(error_code, ''), error_detail, created_at
 FROM submission_page_quality_run
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, runID)
 	var run Run

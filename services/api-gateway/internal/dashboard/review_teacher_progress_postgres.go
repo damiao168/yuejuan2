@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresOrganizationSummaryStore) DashboardReviewTeacherProgress(ctx context.Context, tenantID string, scope auth.AccessScope, now time.Time) ([]ReviewTeacherProgress, error) {
@@ -23,7 +23,7 @@ func (s *PostgresOrganizationSummaryStore) DashboardReviewTeacherProgress(ctx co
 	rows, err := s.db.QueryContext(ctx, `WITH teachers AS (
   SELECT u.id,u.tenant_id,u.school_id,u.username,u.display_name,u.teaching_subjects,u.security_epoch
   FROM app_user u
-  WHERE u.tenant_id=$1::uuid AND u.school_id::text=ANY(string_to_array($2,','))
+  WHERE u.tenant_id=$1::uuid AND u.school_id=ANY($2::uuid[])
     AND u.status='active' AND u.deleted_at IS NULL
     AND EXISTS (SELECT 1 FROM user_role ur JOIN role r ON r.tenant_id=ur.tenant_id AND r.id=ur.role_id AND r.deleted_at IS NULL
       WHERE ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL AND r.code IN ('teacher','grader','arbitrator'))
@@ -56,7 +56,7 @@ SELECT t.id::text,t.username,COALESCE(NULLIF(t.display_name,''),t.username),COAL
   COALESCE(p.assigned_count,0),COALESCE(p.in_progress_count,0),COALESCE(p.returned_count,0),COALESCE(p.submitted_count,0),
   a.last_active_at
 FROM teachers t LEFT JOIN progress p ON p.id=t.id LEFT JOIN activity a ON a.id=t.id
-ORDER BY t.display_name,t.username,t.id`, tenantID, strings.Join(scope.ManagedSchoolIDs(), ","), now.UTC())
+ORDER BY t.display_name,t.username,t.id`, tenantID, db.CanonicalUUIDFilters(scope.ManagedSchoolIDs()), now.UTC())
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 import { Button, Tooltip, type TableColumnsType } from "antd";
 import { Zap } from "lucide-react";
 import type { ManagedAPIProbeMode, ManagedModelAPIConfig } from "../../../api/modelApiConfig";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import type { StatusTone } from "../../../types";
 import { capabilityVerified, formatDateTime, textVerified } from "../lib/modelConfig";
 import { modelOperationKey, type ModelOperation } from "../lib/modelOperationQueue";
@@ -82,7 +82,7 @@ function ProbeCell({ config, mode, options }: Readonly<{
         </button> : <span><StatusTag tone={presentation.tone}>{presentation.label}</StatusTag></span>}
       </Tooltip>
       <Button className="platform-model-check-action" type="link" size="small" disabled={Boolean(operation)}
-        loading={currentOperation?.phase === "running"} iconPosition="end" autoInsertSpace={false} aria-label={`${config.model_name}：${actionLabel}`}
+        loading={currentOperation?.phase === "running"} iconPlacement="end" autoInsertSpace={false} aria-label={`${config.model_name}：${actionLabel}`}
         title={mode === "quick" ? "只检查接口、密钥和模型权限，不生成回复" : "发送合成测试内容，会产生少量模型用量"}
         onClick={() => void options.probe(config, mode)}>检测</Button>
     </div>
@@ -128,7 +128,7 @@ function ApplicationCell({ config, options }: Readonly<{ config: ManagedModelAPI
       <button type="button" className={`platform-model-purpose${grading ? " is-selected" : ""}`} disabled={!options.applicationsReady || busy || !canUseGrading && !grading}
         aria-label={`${config.model_name}：阅卷配置`} onClick={() => options.openApplication(config, "grading")}>{grading ? "阅卷·已配置" : "阅卷配置"}</button>
     </span></Tooltip>
-    <Tooltip title={answerSheet ? "当前答题卡识别模型，点击可修改或取消" : !options.answerSheetReady ? "答题卡用途尚未读取成功，请刷新" : !canUseAnswerSheet ? "请先启用模型并配置密钥" : "用于未知答题卡模板的多模态分析"}><span>
+    <Tooltip title={answerSheet ? "当前答题卡识别模型，点击可修改或取消" : !options.answerSheetReady ? "答题卡用途尚未读取成功，请刷新" : !canUseAnswerSheet ? "请先启用模型并配置密钥" : "用于答卷文字、公式识别和答题卡模板分析"}><span>
       <button type="button" className={`platform-model-purpose${answerSheet ? " is-selected" : ""}`}
         disabled={!options.applicationsReady || !options.answerSheetReady || busy || Boolean(options.operations[modelOperationKey(options.tenantID, "__answer_sheet__")]) || !canUseAnswerSheet && !answerSheet}
         aria-label={`${config.model_name}：答题卡识别`} onClick={() => options.openApplication(config, "answer_sheet")}>{answerSheet ? "答题卡 ✓" : "答题卡识别"}</button>
@@ -171,7 +171,7 @@ function ModelActions({ config, options }: Readonly<{ config: ManagedModelAPICon
 export function modelConfigColumns(options: ColumnOptions): TableColumnsType<ManagedModelAPIConfig> {
   return [
     {
-      title: "模型名称", key: "model-name", width: 230, fixed: "left",
+      title: "模型名称", key: "model-name", width: 175, fixed: "left",
       render: (_value, config) => (
         <div className="platform-model-identity">
           <span className={config.status === "active" ? "active" : "disabled"}><Zap size={16} /></span>
@@ -180,7 +180,7 @@ export function modelConfigColumns(options: ColumnOptions): TableColumnsType<Man
       ),
     },
     {
-      title: "供应商", key: "provider", width: 130,
+      title: "供应商", key: "provider", width: 110,
       render: (_value, config) => <span className="platform-model-provider">{config.display_name}</span>,
     },
     {
@@ -200,7 +200,7 @@ export function modelConfigColumns(options: ColumnOptions): TableColumnsType<Man
       render: (_value, config) => <ApplicationCell config={config} options={options} />,
     },
     {
-      title: "操作", key: "actions", width: 200, fixed: "right",
+      title: "操作", key: "actions", width: 170, fixed: "right",
       render: (_value, config) => <ModelActions config={config} options={options} />,
     },
   ];

@@ -1,9 +1,7 @@
 """静态标签和实测结构共同定位字段；合成图仅验证边界，不代表真实 OCR 准确率。"""
 
 import copy
-import subprocess
 import time
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -13,7 +11,6 @@ from grading_agent.template_analysis_identity_alignment import (
     _complete_lattice,
     _label_windows,
     _read_initial_static_labels,
-    _read_static_labels,
     align_identity_fields,
     align_initial_identity_fields,
 )
@@ -162,7 +159,7 @@ def test_ocr_failure_retains_original_geometry_and_does_not_return_raw_error():
     cv2.putText(image, "label", (105, 121), cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 0, 0), 1)
     before = copy.deepcopy(rows)
     def reader(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired("private filled text", 1)
+        raise TimeoutError("private filled text")
     result = align(image, page, rows, [], label_reader=reader)
     assert result["aligned_indices"] == []
     assert result["label_read_count"] <= 2
@@ -174,27 +171,6 @@ def test_ocr_failure_retains_original_geometry_and_does_not_return_raw_error():
                                          [0, 24, 48, 72, 96, 120, 144, 168]])
 def test_missing_lattice_bar_or_open_right_edge_cannot_be_replaced_with_a_guessed_grid(separators):
     assert _complete_lattice(separators, 193) is False
-
-
-def test_static_reader_fuses_only_high_confidence_static_tokens_without_exposing_filled_text(monkeypatch):
-    monkeypatch.setattr(identity_alignment.shutil, "which", lambda _name: "tesseract")
-    calls = []
-    def run(command, **kwargs):
-        scale = (2, 3, 4)[len(calls)]
-        calls.append((command, kwargs["timeout"]))
-        header = "level\tleft\ttop\twidth\theight\tconf\ttext\n"
-        values = [(0, 60, "准"), (10, 44, "考"), (20, 90, "private-student-value")]
-        body = "".join(f"5\t{x * scale}\t0\t{8 * scale}\t{10 * scale}\t{confidence}\t{text}\n"
-                       for x, confidence, text in values)
-        return SimpleNamespace(returncode=0, stdout=(header + body).encode(), stderr=b"private error")
-    monkeypatch.setattr(identity_alignment.subprocess, "run", run)
-
-    tokens, reason = _read_static_labels(np.full((20, 50, 3), 255, np.uint8), timeout=4)
-
-    assert reason is None
-    assert tokens == [{"text": "准", "confidence": 60, "x": 0, "y": 0, "width": 8, "height": 10}]
-    assert len(calls) == 3 and all(0 < timeout <= 4 for _command, timeout in calls)
-    assert all(command[command.index("--psm") + 1] == "6" for command, _timeout in calls)
 
 
 def test_static_label_recovery_has_two_window_limit_across_all_existing_fields():

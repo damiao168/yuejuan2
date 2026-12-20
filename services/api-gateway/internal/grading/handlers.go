@@ -2,14 +2,17 @@ package grading
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	filespkg "edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
-	"encoding/json"
-	"errors"
-	"net/http"
+	"github.com/google/uuid"
 )
 
 const (
@@ -76,12 +79,53 @@ func (h *Handler) RuleGrade(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ListGrades(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
-	grades, err := h.store.ListGrades(r.Context(), user.TenantID, r.PathValue("id"))
+	query := r.URL.Query()
+	filter, limit := GradeListFilter{}, 0
+	paged := query.Has("limit") || query.Has("cursor")
+	if query.Has("scoring_run_item_id") {
+		id, err := uuid.Parse(query.Get("scoring_run_item_id"))
+		if err != nil || paged {
+			httpx.Error(w, r, http.StatusBadRequest, "invalid_grade_history_selection", "scoring_run_item_id must be a UUID and cannot be combined with pagination")
+			return
+		}
+		filter.ScoringRunItemID = id.String()
+	}
+	// 已发布客户端会在完整历史中匹配当前作答版本。客户端请求分页后才限量。
+	if paged {
+		var err error
+		limit, err = pagination.Limit(query.Get("limit"), 100, 500)
+		if err != nil {
+			httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "limit must be between 1 and 500")
+			return
+		}
+		filter.After, err = pagination.Decode(query.Get("cursor"))
+		if err != nil {
+			httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+			return
+		}
+		filter.Limit = limit + 1
+	}
+	grades, err := h.store.ListGrades(r.Context(), user.TenantID, r.PathValue("id"), filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"grades": grades})
+	hasMore, nextCursor := limit > 0 && len(grades) > limit, ""
+	if hasMore {
+		grades = grades[:limit]
+		last := grades[len(grades)-1]
+		nextCursor = pagination.Encode(last.CreatedAt, last.ID)
+	}
+	response := map[string]any{"grades": grades, "has_more": hasMore, "next_cursor": nextCursor}
+	if filter.ScoringRunItemID != "" {
+		// 即使没有评分也回显选择，供客户端识别旧网关未执行定向读取的响应。
+		response["scoring_run_item_id"] = filter.ScoringRunItemID
+	}
+	httpx.JSON(w, http.StatusOK, response)
 }
 
 func (h *Handler) CreateScoringRule(w http.ResponseWriter, r *http.Request) {

@@ -3,12 +3,8 @@ import copy
 import hashlib
 import io
 import json
-import threading
 import unittest
 import zlib
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -26,12 +22,14 @@ from grading_agent.contract_v2 import (
     validate_response_v2,
 )
 from grading_agent.errors import AgentError
-from grading_agent.material_runtime import MaterialDispatch, math_wrapper_hash
-from grading_agent.model import LocalLlamaCppAdapter
-from helpers import settings
+from grading_agent.material_runtime import math_wrapper_hash
+from grading_agent.model import DashScopeNativeAdapter, OpenAICompatibleAdapter
+from helpers import ROOT, settings
 from jsonschema import Draft202012Validator
 from PIL import Image
 from referencing import Registry, Resource
+
+CONTRACT_ROOT = ROOT / "contracts" / "grading-agent" / "v2"
 
 
 def material_request():
@@ -149,104 +147,27 @@ class MaterialInputTests(unittest.TestCase):
             validate_response_v2(response, request)
         self.assertEqual(caught.exception.code, "evidence_verification_failed")
 
-    def test_consumption_failure_never_calls_the_provider(self):
+    def test_reference_images_are_rejected_before_any_provider_dispatch(self):
         request, configured = self._configured()
-        calls = []
-        model = LocalLlamaCppAdapter(configured, transport=lambda *args: calls.append(args))
-        with patch("grading_agent.model._open_model_request", side_effect=OSError("synthetic callback unavailable")), self.assertRaises(AgentError):
-            ProductionMathV2Application(configured, model, logger=lambda _: None).grade(request, request["request_id"], body_size=len(json.dumps(request)))
-        self.assertEqual(calls, [])
-
-    def test_real_adapter_receives_three_images_and_records_response(self):
-        request, configured = self._configured()
-        events = []
-        class CallbackResponse:
-            status = 200
-            def read(self, _limit): return b'{"accepted":true}'
-        @contextmanager
-        def callback(req, timeout):
-            events.append(json.loads(req.data))
-            yield CallbackResponse()
-        def provider(_url, payload, _headers, _timeout):
-            images = [part for part in payload["messages"][1]["content"] if part["type"] == "image_url"]
-            self.assertEqual(len(images), 3)
-            self.assertEqual(events[0]["stage"], "consume")
-            output = {"criterion_candidates": [], "alternative_solution_candidate": False, "risk_flags": []}
-            return {"id": "synthetic-response", "choices": [{"message": {"role":"assistant", "content": json.dumps(output)}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}}
-        model = LocalLlamaCppAdapter(configured, transport=provider)
-        with patch("grading_agent.model._open_model_request", side_effect=callback):
-            result, replay = ProductionMathV2Application(configured, model, logger=lambda _: None).grade(request, request["request_id"], body_size=len(json.dumps(request)))
-        self.assertFalse(replay)
-        self.assertEqual([event["stage"] for event in events], ["consume", "provider_request_attempted", "provider_response_received"])
-        self.assertEqual(result["accepted_features"], ["material-input-v1"])
-        self.assertEqual(result["request_binding_hash"], request["request_binding_hash"])
-        self.assertEqual(len(events[0]["wire_payload_hash"]), 64)
-        self.assertEqual(events[-1]["usage"]["total_tokens"], 5)
-
-    def test_timeout_does_not_repair_or_reconsume(self):
-        request, configured = self._configured()
-        calls = []
-        def provider(*args):
-            calls.append(args)
-            raise TimeoutError("synthetic timeout")
-        class CallbackResponse:
-            status = 200
-            def read(self, _limit): return b'{"accepted":true}'
-        events = []
-        @contextmanager
-        def callback(req, timeout):
-            events.append(json.loads(req.data)["stage"])
-            yield CallbackResponse()
-        with patch("grading_agent.model._open_model_request", side_effect=callback), self.assertRaises(AgentError):
-            ProductionMathV2Application(configured, LocalLlamaCppAdapter(configured, transport=provider), logger=lambda _: None).grade(request, request["request_id"], body_size=len(json.dumps(request)))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(events, ["consume", "provider_request_attempted", "unknown_after_attempt"])
-        self.assertTrue(all(part["image_url"]["url"] == "" for part in calls[0][1]["messages"][1]["content"] if part["type"] == "image_url"))
-
-    def test_schema_failure_does_not_repair_or_reconsume(self):
-        request, configured = self._configured()
-        calls, events = [], []
-        def provider(*args):
-            calls.append(args)
-            return {"id": "synthetic-invalid-schema", "choices": [{"message": {"role": "assistant", "content": "{}"}, "finish_reason": "stop"}]}
-        with patch("grading_agent.model._open_model_request", side_effect=self._callback(events)), self.assertRaises(AgentError):
-            ProductionMathV2Application(configured, LocalLlamaCppAdapter(configured, transport=provider), logger=lambda _: None).grade(request, request["request_id"], body_size=len(json.dumps(request)))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual([event["stage"] for event in events], ["consume", "provider_request_attempted", "provider_response_received"])
-
-    def test_material_dispatch_cannot_consume_twice(self):
-        request, configured = self._configured()
-        events, callback_requests = [], []
-        dispatch = MaterialDispatch(configured, request)
-        with patch("grading_agent.model._open_model_request", side_effect=self._callback(events, callback_requests)):
-            dispatch.consume({"synthetic": "payload"})
-            with self.assertRaises(AgentError):
-                dispatch.consume({"synthetic": "payload"})
-        self.assertEqual(len(events), 1)
-        self.assertNotIn("Authorization", callback_requests[0].headers)
-
-    def test_failed_callback_cannot_be_reused_and_clears_authorization(self):
-        request, configured = self._configured()
-        callback_requests = []
-        def unavailable(req, timeout):
-            callback_requests.append(req)
-            raise OSError("synthetic callback unavailable")
-        dispatch = MaterialDispatch(configured, request)
-        with patch("grading_agent.model._open_model_request", side_effect=unavailable):
-            for _ in range(2):
-                with self.assertRaises(AgentError):
-                    dispatch.consume({"synthetic": "payload"})
-        self.assertEqual(len(callback_requests), 1)
-        self.assertNotIn("Authorization", callback_requests[0].headers)
+        for adapter in (OpenAICompatibleAdapter, DashScopeNativeAdapter):
+            with self.subTest(adapter=adapter.__name__):
+                calls = []
+                model = adapter(configured, transport=lambda *args, history=calls: history.append(args))
+                app = ProductionMathV2Application(configured, model, logger=lambda _: None)
+                with self.assertRaises(AgentError) as caught:
+                    app.grade(request, request["request_id"], body_size=len(json.dumps(request)))
+                self.assertEqual(caught.exception.code, "reference_material_capability_unavailable")
+                self._assert_v2_error_schema(caught.exception)
+                self.assertEqual(calls, [])
 
     def test_validation_failure_clears_copied_images_and_permit(self):
         request, configured = self._configured()
         request["reference_media"][0]["sha256"] = "0" * 64
         captured = []
-        def observe(payload):
+        def observe(payload, *, schemas):
+            self.assertIs(schemas, app.schemas)
             captured.append(payload)
-            return validate_request_v2(payload)
+            return validate_request_v2(payload, schemas=schemas)
         with patch("grading_agent.app_v2.validate_request_v2", side_effect=observe):
             app = ProductionMathV2Application(configured, object(), logger=lambda _: None)
             with self.assertRaises(AgentError):
@@ -254,51 +175,6 @@ class MaterialInputTests(unittest.TestCase):
         self._assert_material_cleared(captured[0])
         self.assertTrue(request["media_evidence"]["data_base64"])
         self.assertTrue(request["execution_permit"]["credential"])
-
-    def test_success_replay_and_waiter_clear_copies_without_changing_caller(self):
-        # 先阻塞拥有者，再让同命令调用进入等待；重放和等待者都不经过 _infer 的出口。
-        request, configured = self._configured()
-        original = copy.deepcopy(request)
-        captured, events, calls = [], [], []
-        provider_started, release_provider, waiter_started = threading.Event(), threading.Event(), threading.Event()
-        def provider(*args):
-            calls.append(args)
-            provider_started.set()
-            if not release_provider.wait(5):
-                raise AssertionError("provider gate timed out")
-            return {"id": "synthetic-response", "choices": [{"message": {"role": "assistant", "content": json.dumps({"criterion_candidates": [], "alternative_solution_candidate": False, "risk_flags": []})}, "finish_reason": "stop"}]}
-        def observe(payload):
-            captured.append(payload)
-            return validate_request_v2(payload)
-        app = ProductionMathV2Application(configured, LocalLlamaCppAdapter(configured, transport=provider), logger=lambda _: None)
-        wait_original = app._wait_for_inflight
-        def wait(inflight, request_id):
-            waiter_started.set()
-            return wait_original(inflight, request_id)
-        grade = lambda: app.grade(request, request["request_id"], body_size=len(json.dumps(request)))
-        with patch("grading_agent.model._open_model_request", side_effect=self._callback(events)), \
-             patch("grading_agent.app_v2.validate_request_v2", side_effect=observe), \
-             patch.object(app, "_wait_for_inflight", side_effect=wait), \
-             ThreadPoolExecutor(max_workers=2) as pool:
-            owner = pool.submit(grade)
-            try:
-                self.assertTrue(provider_started.wait(5))
-                waiter = pool.submit(grade)
-                self.assertTrue(waiter_started.wait(5))
-            finally:
-                release_provider.set()
-            self.assertFalse(owner.result(timeout=5)[1])
-            self.assertTrue(waiter.result(timeout=5)[1])
-            self.assertTrue(grade()[1])
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(len(captured), 3)
-        for payload in captured:
-            self._assert_material_cleared(payload)
-        self.assertEqual(request, original)
-        self.assertTrue(all(part["image_url"]["url"] == "" for part in calls[0][1]["messages"][1]["content"] if part["type"] == "image_url"))
-        cached = json.dumps(app._cache, default=str)
-        self.assertNotIn(original["execution_permit"]["credential"], cached)
-        self.assertNotIn(original["reference_media"][0]["data_base64"], cached)
 
     def test_offline_seam_validation_failure_clears_copied_permit(self):
         request = material_request()
@@ -313,27 +189,19 @@ class MaterialInputTests(unittest.TestCase):
         self._assert_material_cleared(captured[0])
         self.assertTrue(request["execution_permit"]["credential"])
 
+    @staticmethod
+    def _assert_v2_error_schema(error):
+        schema = json.loads((CONTRACT_ROOT / "error.schema.json").read_text(encoding="utf-8"))
+        Draft202012Validator(schema).validate(error.payload("grading-agent-v2"))
+
     def _assert_material_cleared(self, payload):
         self.assertEqual(payload["media_evidence"]["data_base64"], "")
         self.assertTrue(all(media["data_base64"] == "" for media in payload["reference_media"]))
         self.assertEqual(payload["execution_permit"]["credential"], "")
 
-    @staticmethod
-    def _callback(events, requests=None):
-        class CallbackResponse:
-            status = 200
-            def read(self, _limit): return b'{"accepted":true}'
-        @contextmanager
-        def callback(req, timeout):
-            events.append(json.loads(req.data))
-            if requests is not None:
-                requests.append(req)
-            yield CallbackResponse()
-        return callback
-
     def _configured(self):
         request = material_request()
-        configured = replace(settings(), material_callback_base_url="http://127.0.0.1:9999")
+        configured = settings()
         request["model_policy"]["model_version"] = configured.model_version
         request["prompt_version"] = configured.prompt_version
         return request, configured

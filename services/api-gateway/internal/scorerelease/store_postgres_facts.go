@@ -13,7 +13,7 @@ func (s *PostgresStore) currentFactsTx(ctx context.Context, tx *sql.Tx, tenantID
 	rows, err := tx.QueryContext(ctx, `WITH latest_final AS (
   SELECT DISTINCT ON (answer_segment_id) * FROM final_grade
   WHERE tenant_id=$1 AND exam_id=$2::uuid AND deleted_at IS NULL
-  ORDER BY answer_segment_id,created_at DESC,id DESC
+  ORDER BY answer_segment_id,grade_sequence DESC,created_at DESC,id DESC
 )
 SELECT sg.student_id::text, sg.submission_id::text, sg.total_score::float8, sg.max_score::float8, sg.status,
   fg.question_id::text, fg.question_no, fg.id::text, fg.score::float8, fg.max_score::float8, fg.source,

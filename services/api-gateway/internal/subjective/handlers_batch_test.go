@@ -33,34 +33,40 @@ func TestSubjectiveWorkerResultValidatesVersionsAndCompletesDomainRun(t *testing
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim worker task: %v %#v", err, claimed)
 	}
-	badExecuteBody, _ := json.Marshal(map[string]string{"task_id": task.ID, "lease_token": "wrong-lease"})
-	badExecuteReq := httptest.NewRequest(http.MethodPost, "/api/v1/internal/subjective-grading/runs/"+run.ID+"/execute", bytes.NewReader(badExecuteBody))
-	badExecuteReq.SetPathValue("runId", run.ID)
-	badExecuteReq = badExecuteReq.WithContext(auth.WithUser(badExecuteReq.Context(), auth.User{ID: userID, TenantID: tenantID, Permissions: []string{"orchestrator:manage"}}))
-	badExecuteRec := httptest.NewRecorder()
-	handler.ExecuteWorker(badExecuteRec, badExecuteReq)
-	if badExecuteRec.Code != http.StatusConflict || !strings.Contains(badExecuteRec.Body.String(), "subjective_task_lease_mismatch") {
-		t.Fatalf("worker execute with wrong lease expected 409, got %d %s", badExecuteRec.Code, badExecuteRec.Body.String())
-	}
-	validExecuteBody, _ := json.Marshal(map[string]string{"task_id": task.ID, "lease_token": claimed[0].LeaseToken})
-	validExecuteReq := httptest.NewRequest(http.MethodPost, "/api/v1/internal/subjective-grading/runs/"+run.ID+"/execute", bytes.NewReader(validExecuteBody))
-	validExecuteReq.SetPathValue("runId", run.ID)
-	validExecuteReq = validExecuteReq.WithContext(auth.WithUser(validExecuteReq.Context(), auth.User{ID: userID, TenantID: tenantID, Permissions: []string{"orchestrator:manage"}}))
-	validExecuteRec := httptest.NewRecorder()
-	handler.ExecuteWorker(validExecuteRec, validExecuteReq)
-	if validExecuteRec.Code != http.StatusOK {
-		t.Fatalf("worker execute with active lease expected 200, got %d %s", validExecuteRec.Code, validExecuteRec.Body.String())
-	}
 	output, err := (fixedAdapter{}).Grade(context.Background(), subjective.AdapterInput{RequestID: run.RequestID, SegmentID: "segment-1", Question: paper.Question{ID: "question-short_answer", QuestionType: "short_answer", Score: 8}, Rubric: paper.Rubric{ID: "rubric-short_answer", Version: "v1"}, AnswerText: "synthetic answer", ModelPolicy: subjective.ModelPolicy{ModelVersion: run.ModelVersion, PromptVersion: run.PromptVersion, MinConfidence: run.MinConfidence}})
 	if err != nil {
 		t.Fatalf("build worker output: %v", err)
 	}
-	raw, _ := json.Marshal(subjective.WorkerResultInput{TaskID: task.ID, LeaseToken: claimed[0].LeaseToken, ResultSchemaVersion: "subjective-grade-result-v1", DurationMS: 22, Output: output})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/subjective-grading/runs/"+run.ID+"/result", bytes.NewReader(raw))
-	req.SetPathValue("runId", run.ID)
-	req = req.WithContext(auth.WithUser(req.Context(), auth.User{ID: userID, TenantID: tenantID, Permissions: []string{"orchestrator:manage"}}))
-	rec := httptest.NewRecorder()
-	handler.CompleteWorker(rec, req)
+	result := subjective.WorkerResultInput{TaskID: task.ID, LeaseToken: claimed[0].LeaseToken, ResultSchemaVersion: "subjective-grade-result-v1", DurationMS: 22, Output: output}
+	postResult := func(input subjective.WorkerResultInput) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/subjective-grading/runs/"+run.ID+"/result", bytes.NewReader(raw))
+		req.SetPathValue("runId", run.ID)
+		req = req.WithContext(auth.WithUser(req.Context(), auth.User{ID: userID, TenantID: tenantID, Permissions: []string{"orchestrator:manage"}}))
+		rec := httptest.NewRecorder()
+		handler.CompleteWorker(rec, req)
+		return rec
+	}
+	wrongLease := result
+	wrongLease.LeaseToken = "wrong-lease"
+	wrongVersion := result
+	wrongVersion.Output.PromptVersion = "unexpected"
+	for _, invalid := range []struct {
+		input subjective.WorkerResultInput
+		code  string
+	}{
+		{input: wrongLease, code: "subjective_task_lease_mismatch"},
+		{input: wrongVersion, code: "subjective_result_version_conflict"},
+	} {
+		rec := postResult(invalid.input)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), invalid.code) {
+			t.Fatalf("worker result should reject %s: %d %s", invalid.code, rec.Code, rec.Body.String())
+		}
+	}
+	rec := postResult(result)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("worker result expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -71,6 +77,9 @@ func TestSubjectiveWorkerResultValidatesVersionsAndCompletesDomainRun(t *testing
 	storedTask, err := runtime.Get(context.Background(), tenantID, task.ID)
 	if err != nil || storedTask.Status != workerruntime.StatusSucceeded {
 		t.Fatalf("worker task should be completed: %#v err=%v", storedTask, err)
+	}
+	if replay := postResult(result); replay.Code != http.StatusOK || replay.Body.String() != rec.Body.String() {
+		t.Fatalf("legacy result replay changed the first response: %d %s", replay.Code, replay.Body.String())
 	}
 }
 

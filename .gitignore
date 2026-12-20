@@ -20,12 +20,18 @@ apps/desktop-client/src-tauri/gen/schemas/
 /.claude/
 /tmp/
 output/
+# 新的审计原始结果应归档，reports 只保留历史已跟踪文件和文字摘要。
+/reports/**/*.json
+/reports/**/*.sarif
 infra/docker-compose/backups/
 # 本地集成测试生成的数据和临时编排文件不进入仓库。
 /.tmp-pg-migration-verify/
 infra/docker-compose/.recovery-test-*.yml
 infra/docker-compose/.cookies
 infra/docker-compose/certs/
+infra/local-llm/.downloads/
+infra/local-llm/.models/
+infra/local-llm/.runtime/
 .env
 .env.*
 !.env.example

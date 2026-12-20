@@ -5,8 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -86,6 +90,10 @@ func (s *PostgresStore) ConfigureQuestion(ctx context.Context, tenantID string, 
 	if err := validateConfigureInput(input); err != nil {
 		return QuestionAssessmentConfig{}, err
 	}
+	// 保留旧文本等值查询的范围，避免其他 UUID 写法命中原本不可见的记录。
+	if !db.IsCanonicalUUID(examID) || !db.IsCanonicalUUID(questionID) {
+		return QuestionAssessmentConfig{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return QuestionAssessmentConfig{}, err
@@ -99,8 +107,8 @@ SELECT exam.status, exam.subject
 FROM exam
 JOIN question
   ON question.tenant_id = exam.tenant_id AND question.exam_id = exam.id
-WHERE exam.tenant_id = $1 AND exam.id::text = $2
-  AND question.id::text = $3
+WHERE exam.tenant_id = $1 AND exam.id = $2::uuid
+  AND question.id = $3::uuid
   AND exam.deleted_at IS NULL AND question.deleted_at IS NULL
   AND question.status <> 'deleted'
 FOR UPDATE OF exam
@@ -177,10 +185,13 @@ WHERE tenant_id = $1 AND exam_id = $2 AND question_id = $3 AND revision = $9
 }
 
 func (s *PostgresStore) FreezeQuestionSnapshot(ctx context.Context, tenantID string, examID string, questionID string) (ExamQuestionSnapshot, error) {
+	if !db.IsCanonicalUUID(examID) {
+		return ExamQuestionSnapshot{}, ErrNotFound
+	}
 	var status string
 	if err := s.db.QueryRowContext(ctx, `
 SELECT status FROM exam
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, examID).Scan(&status); err != nil {
 		return ExamQuestionSnapshot{}, mapStoreError(err)
 	}
@@ -210,10 +221,21 @@ func (s *PostgresStore) CreateScoringEvidence(ctx context.Context, tenantID stri
 	if tenantID == "" || ValidateScoringEvidence(input) != nil {
 		return ScoringEvidence{}, ErrInvalidInput
 	}
-	payloadJSON, _ := json.Marshal(input.Payload)
+	if !db.IsCanonicalUUID(input.SubmissionID) || !db.IsCanonicalUUID(input.QuestionID) ||
+		!db.IsCanonicalUUID(input.ExamQuestionSnapshotID) || !db.IsCanonicalUUID(input.SourceArtifactID) {
+		return ScoringEvidence{}, ErrNotFound
+	}
+	payloadJSON, _, err := prepareScoringEvidencePayload(input.Payload)
+	if err != nil {
+		return ScoringEvidence{}, err
+	}
 	var bboxJSON any
 	if input.BoundingBox != nil {
-		bboxJSON, _ = json.Marshal(input.BoundingBox)
+		encoded, err := json.Marshal(input.BoundingBox)
+		if err != nil {
+			return ScoringEvidence{}, fmt.Errorf("%w: encode scoring evidence bounds: %w", ErrInvalidInput, err)
+		}
+		bboxJSON = encoded
 	}
 	row := s.db.QueryRowContext(ctx, `
 INSERT INTO scoring_evidence (
@@ -230,9 +252,9 @@ JOIN question
   ON question.tenant_id = snapshot.tenant_id AND question.exam_id = snapshot.exam_id
  AND question.id = snapshot.question_id
 JOIN file_asset artifact ON artifact.tenant_id = submission.tenant_id
-WHERE submission.tenant_id = $1 AND submission.id::text = $2
-  AND question.id::text = $3 AND snapshot.id::text = $4
-  AND artifact.id::text = $6 AND artifact.deleted_at IS NULL
+WHERE submission.tenant_id = $1 AND submission.id = $2::uuid
+  AND question.id = $3::uuid AND snapshot.id = $4::uuid
+  AND artifact.id = $6::uuid AND artifact.deleted_at IS NULL
   AND snapshot.allowed_evidence_types ? $5
 RETURNING id::text, tenant_id::text, submission_id::text, question_id::text,
           exam_question_snapshot_id::text, evidence_type, source_artifact_id::text,
@@ -247,29 +269,43 @@ RETURNING id::text, tenant_id::text, submission_id::text, question_id::text,
 	return item, nil
 }
 
-func (s *PostgresStore) ListScoringEvidence(ctx context.Context, tenantID string, submissionID string, questionID string) ([]ScoringEvidence, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (s *PostgresStore) ListScoringEvidence(ctx context.Context, tenantID string, submissionID string, questionID string, after pagination.Cursor, requestedLimit int) (ScoringEvidencePage, error) {
+	limit := evidencePageLimit(requestedLimit)
+	query := `
 SELECT id::text, tenant_id::text, submission_id::text, question_id::text,
        exam_question_snapshot_id::text, evidence_type, source_artifact_id::text,
        COALESCE(rubric_criterion_key, ''), payload_json, bbox_json, quality::float8,
        created_at
 FROM scoring_evidence
 WHERE tenant_id = $1 AND submission_id = $2 AND question_id = $3
-ORDER BY created_at, id
-`, tenantID, submissionID, questionID)
+`
+	args := []any{tenantID, submissionID, questionID, limit + 1}
+	if after.ID != "" {
+		id, err := uuid.Parse(after.ID)
+		if err != nil || after.CreatedAt.IsZero() {
+			return ScoringEvidencePage{}, pagination.ErrInvalidCursor
+		}
+		// 查询位置沿用数据库 UUID 排序。租户、答卷及题目条件在每页继续生效。
+		query += " AND (created_at,id)>($5::timestamptz,$6::uuid)"
+		args = append(args, after.CreatedAt, id.String())
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY created_at,id LIMIT $4", args...)
 	if err != nil {
-		return nil, mapStoreError(err)
+		return ScoringEvidencePage{}, mapStoreError(err)
 	}
 	defer rows.Close()
 	out := []ScoringEvidence{}
 	for rows.Next() {
 		item, err := scanScoringEvidence(rows)
 		if err != nil {
-			return nil, err
+			return ScoringEvidencePage{}, err
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return ScoringEvidencePage{}, err
+	}
+	return finishEvidencePage(out, limit), nil
 }
 
 const questionConfigSelect = `
@@ -410,12 +446,15 @@ func scanScoringEvidence(row scanner) (ScoringEvidence, error) {
 }
 
 func loadSubjectProfile(ctx context.Context, tx *sql.Tx, tenantID string, profileID string) (SubjectProfile, error) {
+	if !db.IsCanonicalUUID(profileID) {
+		return SubjectProfile{}, sql.ErrNoRows
+	}
 	return scanSubjectProfile(tx.QueryRowContext(ctx, `
 SELECT id::text, tenant_id::text, code, education_stage, subject_code, version,
        status, parser_policy_json, evidence_policy_json, scoring_default_json,
        created_at, updated_at
 FROM subject_profile
-WHERE tenant_id = $1 AND id::text = $2 AND status = 'active'
+WHERE tenant_id = $1 AND id = $2::uuid AND status = 'active'
 `, tenantID, profileID))
 }
 

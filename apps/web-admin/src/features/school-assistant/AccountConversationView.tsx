@@ -1,3 +1,5 @@
+import chatStyles from "./school-ai-chat.module.css";
+import conversationStyles from "./school-conversation.module.css";
 import { Button, Drawer, Input, Tooltip } from "antd";
 import { ArrowUp, Bot, FileText, Globe, Menu, Paperclip, Square, X } from "lucide-react";
 import { ConversationFlow, ConversationHistory } from "./SchoolConversationDisplay";
@@ -20,9 +22,9 @@ export function AccountConversationView({ model: conversation }: Readonly<{ mode
   const historyContent = <ConversationHistory threads={threads} activeId={activeId} pending={pending} onNew={openNew}
     onSelect={selectThread} onDelete={deleteThread} />;
 
-  return <div className={`school-chat-shell school-conversation-shell${compact ? " is-compact" : ""}`}>
+  return <div className={`school-chat-shell school-conversation-shell ${chatStyles.shell} ${conversationStyles.conversation}${compact ? " is-compact" : ""}`}>
     <aside className="school-chat-history" aria-label="对话历史">{historyContent}</aside>
-    <Drawer title="对话历史" placement="left" open={historyOpen} onClose={() => setHistoryOpen(false)} width={280} styles={{ body: { padding: 0 } }} className="school-chat-mobile-drawer">
+    <Drawer title="对话历史" placement="left" open={historyOpen} onClose={() => setHistoryOpen(false)} width={280} styles={{ body: { padding: 0 } }} className={`school-chat-mobile-drawer ${chatStyles.historyDrawer}`}>
       <div className="school-chat-history school-chat-history-mobile">{historyContent}</div>
     </Drawer>
 

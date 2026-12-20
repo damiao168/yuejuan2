@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { installApiMocks } from "../fixtures/apiMocks";
+import { selectModelSupplier } from "./platform-model-config.helpers";
 
 test("切换学校后忽略过期配置响应，并保留新学校的配置", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -29,7 +30,7 @@ test("切换学校后忽略过期配置响应，并保留新学校的配置", as
   });
   await page.goto("/#/platform/model-config", { waitUntil: "domcontentloaded" });
   await startedA;
-  const schoolSelect = page.locator(".platform-model-school-select .ant-select-selector");
+  const schoolSelect = page.getByRole("combobox", { name: "配置学校", exact: true });
   await schoolSelect.click();
   await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "乙学校 · B" }).click();
   await expect(page.getByText("乙校模型", { exact: true })).toBeVisible();
@@ -41,7 +42,7 @@ test("切换学校后忽略过期配置响应，并保留新学校的配置", as
   await expect(page).toHaveURL(/tenant_id=school-b/);
   await expect(page).toHaveURL(/tab=bindings/);
   await page.reload();
-  await expect(page.locator(".platform-model-school-select .ant-select-selection-item")).toHaveText("乙学校 · B");
+  await expect(page.locator(".platform-model-school-select").getByText("乙学校 · B", { exact: true })).toBeVisible();
   await page.getByText("学校模型", { exact: true }).click();
   await expect(page.getByText("乙校模型", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "添加模型" }).click();
@@ -100,14 +101,15 @@ test("只填供应商和 API Key 即可零 Token 获取模型并保存", async (
 
   await page.goto("/#/platform/model-config");
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "DeepSeek" }).click();
+  await selectModelSupplier(page.getByRole("dialog"), "DeepSeek");
   await page.getByLabel("API Key").fill("deepseek-secret-at-least-16");
   await page.getByRole("button", { name: "获取可用模型" }).click();
-  const modelDropdown = page.locator(".ant-select-dropdown:visible");
+  const drawer = page.getByRole("dialog");
+  const modelDropdown = drawer.locator(".ant-select-dropdown:visible");
   await expect(modelDropdown.locator(".ant-select-item-option-content", { hasText: "deepseek-v4-flash" })).toBeVisible();
   await expect(page.getByRole("button", { name: "已找到 2 个，点击选择" })).toBeVisible();
   await modelDropdown.locator(".ant-select-item-option-content", { hasText: "deepseek-v4-pro" }).click();
+  await expect(drawer.getByRole("combobox", { name: "模型名称" })).toHaveValue("deepseek-v4-pro");
   await page.getByRole("button", { name: "检测连接并保存", exact: true }).click();
 
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -146,8 +148,7 @@ test("新建模型遇到网络超时时使用警告提示并保留当前输入",
 
   await page.goto("/#/platform/model-config");
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "DeepSeek" }).click();
+  await selectModelSupplier(page.getByRole("dialog"), "DeepSeek");
   await page.getByLabel("API Key").fill("deepseek-secret-at-least-16");
   await page.getByRole("button", { name: "获取可用模型" }).click();
   await expect(page.locator(".ant-message-notice-warning")).toContainText("不代表 API Key 无效");
@@ -307,6 +308,11 @@ test("完整能力检测失败时保留配置并展示具体原因", async ({ pa
   await expect(page.getByText("DeepSeek", { exact: true })).toBeVisible();
 });
 
+async function selectCustomSupplier(dialog: Locator) {
+  await selectModelSupplier(dialog, "其他兼容接口");
+  await expect(dialog.getByLabel("API 地址")).toBeVisible();
+}
+
 test("选择自定义供应商后才显示 API 地址", async ({ page }) => {
   await installApiMocks(page, { role: "platform_admin", initiallyAuthenticated: true });
   await page.route("**/api/v1/tenants?*", route => route.fulfill({ json: {
@@ -316,9 +322,7 @@ test("选择自定义供应商后才显示 API 地址", async ({ page }) => {
   await page.goto("/#/platform/model-config");
   await page.getByRole("button", { name: "添加模型" }).click();
   await expect(page.getByLabel("API 地址")).toHaveCount(0);
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "其他兼容接口" }).click();
-  await expect(page.getByLabel("API 地址")).toBeVisible();
+  await selectCustomSupplier(page.getByRole("dialog"));
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
@@ -331,8 +335,7 @@ test("关闭新建侧边栏后两分钟内恢复未保存内容且不写入浏�
   await page.goto("/#/platform/model-config");
 
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "其他兼容接口" }).click();
+  await selectCustomSupplier(page.getByRole("dialog"));
   await page.getByLabel("API Key").fill("draft-secret-at-least-16");
   await page.getByLabel("API 地址").fill("https://models.example.test/v1");
   await page.getByLabel("模型名称").fill("draft-model");
@@ -343,7 +346,7 @@ test("关闭新建侧边栏后两分钟内恢复未保存内容且不写入浏�
   expect(browserStorage).not.toContain("draft-secret-at-least-16");
 
   await page.getByRole("button", { name: "添加模型" }).click();
-  await expect(page.locator(".ant-drawer .ant-select-selection-item").first()).toHaveText("其他兼容接口");
+  await expect(page.getByRole("dialog").getByText("其他兼容接口", { exact: true })).toBeVisible();
   await expect(page.getByLabel("API Key")).toHaveValue("draft-secret-at-least-16");
   await expect(page.getByLabel("API 地址")).toHaveValue("https://models.example.test/v1");
   await expect(page.getByLabel("模型名称")).toHaveValue("draft-model");

@@ -8,6 +8,11 @@ import (
 
 var ErrFileHasGrades = errors.New("capture file already has grading results")
 
+var (
+	errCaptureCollectionClosed = errors.New("capture_collection_closed")
+	errSharedExclusionSource   = errors.New("submission page owner or surviving image could not be verified")
+)
+
 // CollectionSummary 只反映导入事实；未生成识别文字或得分不会降低导入状态。
 type CollectionSummary struct {
 	ExamID          string            `json:"exam_id"`

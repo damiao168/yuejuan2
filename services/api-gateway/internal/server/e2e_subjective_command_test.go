@@ -3,13 +3,16 @@ package server
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/subjective"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"errors"
-	"github.com/google/uuid"
 	"os"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	database "edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/subjective"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
+	"github.com/google/uuid"
 )
 
 func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
@@ -20,13 +23,16 @@ func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
 	db := e2eOpenPostgresTestDB(t, dsn)
 	e2eApplyPostgresMigrations(t, db)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
-	router := e2ePostgresRouter(db)
+	runtimeDB := panelRoleRLSPostgresDB(t, db, dsn)
+	// 两个连接让并发请求经过真实租户隔离，也让数据库能够竞争同一批次的唯一键。
+	runtimeDB.SetMaxOpenConns(2)
+	router := e2ePostgresRouter(runtimeDB)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
 	fixture := e2eCreateStory056AcceptanceFixture(t, db, router, token, suffix, story056AcceptanceAnswerCount)
 	e2eSeedStory056AcceptanceAnswers(t, db, fixture, suffix)
-	ctx := context.Background()
-	store := subjective.NewPostgresStore(db)
+	ctx := database.WithTenant(t.Context(), fixture.TenantID)
+	store := subjective.NewPostgresStore(runtimeDB)
 	var segmentID, questionID string
 	if err := db.QueryRow(`SELECT seg.id::text,seg.question_id::text FROM answer_segment seg JOIN submission sub ON sub.id=seg.submission_id WHERE sub.exam_id=$1::uuid LIMIT 1`, fixture.ExamID).Scan(&segmentID, &questionID); err != nil {
 		t.Fatal(err)
@@ -43,7 +49,7 @@ func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 模拟创建运行之后、创建其 worker 任务之前发生中断。
-	restarted := subjective.NewPostgresStore(db)
+	restarted := subjective.NewPostgresStore(runtimeDB)
 	plan.Runs = append([]subjective.CreateRunInput(nil), plan.Runs...)
 	plan.Runs[0].RequestID = "changed-request"
 	plan.Runs[0].ModelVersion = "model-v2"
@@ -55,7 +61,7 @@ func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
 	if err != nil || repeated.ID != run.ID {
 		t.Fatalf("run replay: %+v %v", repeated, err)
 	}
-	runtime := workerruntime.NewPostgresStore(db)
+	runtime := workerruntime.NewPostgresStore(runtimeDB)
 	taskInput := workerruntime.CreateTaskInput{TaskType: "ai_grade", QueueName: "subjective-grading", SourceType: "subjective_grading_run", SourceID: run.ID, Payload: map[string]any{"run_id": run.ID}, PayloadSchemaVersion: "subjective-grade-v1", IdempotencyKey: saved.Runs[0].RequestID, DedupeKey: "subjective:" + batch.ID + ":" + segmentID, MaxAttempts: 3, RetryBackoffSeconds: 30}
 	task, err := runtime.CreateTask(ctx, fixture.TenantID, fixture.AdminID, taskInput)
 	if err != nil {
@@ -66,6 +72,18 @@ func TestSubjectiveCommandRecoveryWithPostgresTestDatabase(t *testing.T) {
 		t.Fatalf("task replay: %+v %v", again, err)
 	}
 	e2eCompleteAndRecoverSubjectiveCommand(t, ctx, db, store, restarted, fixture, subjectiveCommandIdentity{BatchID: batch.ID, IdempotencyKey: input.IdempotencyKey})
+	for _, scope := range []string{fixture.TenantID, auth.PlatformTenantID, ""} {
+		var batches, plans, want int
+		if scope == fixture.TenantID {
+			want = 1
+		}
+		err := runtimeDB.QueryRowContext(database.WithTenant(t.Context(), scope), `SELECT
+ (SELECT count(*) FROM subjective_grading_batch WHERE id=$1),
+ (SELECT count(*) FROM subjective_batch_enqueue_plan WHERE batch_id=$1 AND completed_at IS NOT NULL)`, batch.ID).Scan(&batches, &plans)
+		if err != nil || batches != want || plans != want {
+			t.Fatalf("scope %q batch=%d plan=%d, want %d each: %v", scope, batches, plans, want, err)
+		}
+	}
 	var count int
 	if err = db.QueryRow(`SELECT count(*) FROM subjective_grading_run WHERE tenant_id=$1::uuid AND batch_id=$2::uuid`, fixture.TenantID, batch.ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("run count %d: %v", count, err)

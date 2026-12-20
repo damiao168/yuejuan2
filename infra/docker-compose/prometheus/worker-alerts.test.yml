@@ -1,0 +1,107 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '1+0x24'
+      - series: 'edugrade_worker_queue_snapshot_timestamp_seconds{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '0+15x24'
+      - series: 'edugrade_worker_queue_depth{job="edugrade-api-gateway",instance="gateway:9091",queue="ocr",status="dead_letter"}'
+        values: '0+0x10 1+0x13'
+      - series: 'edugrade_worker_oldest_queued_seconds{job="edugrade-api-gateway",instance="gateway:9091",queue="ocr"}'
+        values: '240+15x24'
+      - series: 'edugrade_worker_stale_heartbeats{job="edugrade-api-gateway",instance="gateway:9091",service="ocr-worker"}'
+        values: '0+0x10 1+0x13'
+      - series: 'edugrade_postgres_connection_wait_seconds_total{job="edugrade-background-worker",instance="worker:9091"}'
+        values: '0+6x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EduGradeWorkerQueueSnapshotStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: EduGradeWorkerDeadLetterIncreased
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-api-gateway, instance: 'gateway:9091', queue: ocr, status: dead_letter}
+            exp_annotations:
+              summary: Worker queue ocr has more dead-letter tasks
+              description: Check exhausted tasks and their failure codes before retrying.
+      - eval_time: 6m
+        alertname: EduGradeWorkerQueueStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-api-gateway, instance: 'gateway:9091', queue: ocr}
+            exp_annotations:
+              summary: A ready task in ocr has waited more than five minutes
+              description: Check the Worker replicas, claims and processing capacity for this queue.
+      - eval_time: 6m
+        alertname: EduGradeWorkerTaskHeartbeatStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-api-gateway, instance: 'gateway:9091', service: ocr-worker}
+            exp_annotations:
+              summary: ocr-worker has a task without a recent heartbeat
+              description: At least one leased or running task has not refreshed its lease in two minutes.
+      - eval_time: 10m
+        alertname: EduGradePostgresConnectionPoolWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-background-worker, instance: 'worker:9091'}
+            exp_annotations:
+              summary: PostgreSQL pool wait is elevated on worker:9091
+              description: Check pool saturation and slow transactions.
+
+  - interval: 15s
+    input_series:
+      # 仍能抓取网关，但数据库采样停止。旧任务告警在快照失效后熄灭。
+      - series: 'up{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '1+0x16'
+      - series: 'edugrade_worker_queue_snapshot_timestamp_seconds{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '0+0x16'
+      - series: 'edugrade_worker_oldest_queued_seconds{job="edugrade-api-gateway",instance="gateway:9091",queue="ocr"}'
+        values: '380+0x16'
+      - series: 'edugrade_worker_stale_heartbeats{job="edugrade-api-gateway",instance="gateway:9091",service="ocr-worker"}'
+        values: '1+0x16'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EduGradeWorkerQueueSnapshotStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-api-gateway, instance: 'gateway:9091'}
+            exp_annotations:
+              summary: Worker queue observations have stopped
+              description: Check the gateway logs and database connectivity for failed queue sampling.
+      - eval_time: 4m
+        alertname: EduGradeWorkerQueueStalled
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: EduGradeWorkerTaskHeartbeatStale
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      # 网关在两次采样之间打开后恢复，阅卷服务则在首次采样时已经熔断。
+      - series: 'edugrade_model_provider_circuits_open{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '0+0x13'
+      - series: 'edugrade_model_provider_circuit_opened_total{job="edugrade-api-gateway",instance="gateway:9091"}'
+        values: '0 1+0x12'
+      - series: 'edugrade_model_provider_circuits_open{job="edugrade-grading-agent",instance="grading-agent:8100"}'
+        values: '1 0+0x12'
+      - series: 'edugrade_model_provider_circuit_opened_total{job="edugrade-grading-agent",instance="grading-agent:8100"}'
+        values: '1+0x13'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: EduGradeModelProviderCircuitOpened
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-grading-agent, instance: 'grading-agent:8100'}
+            exp_annotations:
+              summary: A model provider circuit opened on edugrade-grading-agent
+              description: Check application logs for the affected provider and review grading tasks routed to manual review.
+      - eval_time: 45s
+        alertname: EduGradeModelProviderCircuitOpened
+        exp_alerts:
+          - exp_labels: {severity: warning, job: edugrade-api-gateway, instance: 'gateway:9091'}
+            exp_annotations:
+              summary: A model provider circuit opened on edugrade-api-gateway
+              description: Check application logs for the affected provider and review grading tasks routed to manual review.
+      - eval_time: 3m
+        alertname: EduGradeModelProviderCircuitOpened
+        exp_alerts: []

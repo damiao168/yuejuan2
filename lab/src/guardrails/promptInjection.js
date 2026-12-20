@@ -2,7 +2,7 @@
 import { promptInjectionRules } from "./promptInjectionRules.generated.js";
 
 const DEFAULT_RULES = promptInjectionRules.map(rule => ({
-  id: rule.id.replaceAll("_", "-"), pattern: new RegExp(rule.pattern, "i"), orderedTerms: rule.ordered_terms
+  id: rule.id, pattern: new RegExp(rule.pattern), orderedTerms: rule.ordered_terms
 }));
 
 function containsOrderedTerms(text, terms) {
@@ -17,11 +17,11 @@ function containsOrderedTerms(text, terms) {
 }
 
 export function normalizeUntrustedInstructionText(text) {
+  // JS 的 \s 不含 U+0085。三端统一去 Unicode 空白、历史分隔符和约定的零宽字符。
   return String(text ?? "")
     .normalize("NFKC")
-    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .toLowerCase()
-    .replace(/\s+/g, "");
+    .replace(/[\p{White_Space}\u001C-\u001F\u200B-\u200D\uFEFF]+/gu, "");
 }
 
 export class PromptInjectionDetector {

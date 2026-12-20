@@ -192,6 +192,26 @@ func TestBatch23SearchPreservesVisibilityFiltersOrderingAndTotal(t *testing.T) {
 	assertQuestionBankSearchOrderingFiltersAndCopy(t, fixture)
 }
 
+func TestSearchCursorContinuesAfterNewerVersionAppears(t *testing.T) {
+	fixture := questionBankVisibilitySearchFixture()
+	filter := SearchFilter{Limit: 1, Cursor: firstSearchCursor}
+	page, err := fixture.store.SearchItems(t.Context(), fixture.scope, filter)
+	if err != nil || !reflect.DeepEqual(batch23SearchIDs(page), []string{fixture.publishedID}) || page.NextCursor == "" {
+		t.Fatalf("first page=%#v error=%v", page, err)
+	}
+	// 一条新版本插在首条之前。往后翻页仍从之前返回的记录继续，当前总数包含新版本。
+	newer := fixture.store.versions[fixture.draftID]
+	newer.ID = uuid.NewString()
+	newer.UpdatedAt = newer.UpdatedAt.Add(time.Second)
+	newer.VersionNo = 4
+	fixture.store.versions[newer.ID] = newer
+	filter.Cursor = page.NextCursor
+	page, err = fixture.store.SearchItems(t.Context(), fixture.scope, filter)
+	if err != nil || page.Total != 4 || !reflect.DeepEqual(batch23SearchIDs(page), []string{fixture.draftID}) {
+		t.Fatalf("continuation page=%#v error=%v", page, err)
+	}
+}
+
 type questionBankSearchFixture struct {
 	store                                            *MemoryStore
 	scope                                            auth.AccessScope

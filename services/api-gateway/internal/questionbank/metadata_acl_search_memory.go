@@ -291,6 +291,10 @@ func (s *MemoryStore) SearchItems(_ context.Context, scope auth.AccessScope, fil
 	if err != nil {
 		return page, err
 	}
+	position, err := decodeSearchPosition(f.Sort, f.Cursor)
+	if err != nil {
+		return page, err
+	}
 	for _, v := range s.versions {
 		i := s.items[v.ItemID]
 		if i.Kind != "question" || i.Status != "active" || f.BankID != "" && i.BankID != f.BankID {
@@ -316,10 +320,21 @@ func (s *MemoryStore) SearchItems(_ context.Context, scope auth.AccessScope, fil
 		page.Items = append(page.Items, SearchItem{Item: i, Version: copyVersion(v), StatisticsAvailable: false})
 	}
 	sort.Slice(page.Items, func(i, j int) bool {
-		return searchItemLess(page.Items[i], page.Items[j], f.Sort)
+		return positionOfSearchItem(page.Items[i], f.Sort).before(positionOfSearchItem(page.Items[j], f.Sort))
 	})
 	// Total 统计完整可见集合，再分页；不能用当前页长度替代总数。
 	page.Total = len(page.Items)
+	if f.Cursor != "" {
+		start := 0
+		if position.located() {
+			start = sort.Search(page.Total, func(i int) bool {
+				return position.before(positionOfSearchItem(page.Items[i], f.Sort))
+			})
+		}
+		page.Items = page.Items[start:min(start+f.Limit+1, page.Total)]
+		finishSearchCursorPage(&page, f.Sort)
+		return page, nil
+	}
 	start, end := bounds(page.Total, Filter{Limit: f.Limit, Offset: f.Offset})
 	page.Items = page.Items[start:end]
 	return page, nil
@@ -365,26 +380,6 @@ func matchesSearchMetadata(v Version, f SearchFilter) bool {
 		return false
 	}
 	return true
-}
-
-func searchItemLess(a, b SearchItem, order string) bool {
-	if order == "item_code_asc" {
-		if a.Item.ItemCode != b.Item.ItemCode {
-			return a.Item.ItemCode < b.Item.ItemCode
-		}
-		if a.Item.ID != b.Item.ID {
-			return a.Item.ID < b.Item.ID
-		}
-		return a.Version.VersionNo > b.Version.VersionNo
-	}
-	at, bt := a.Version.UpdatedAt, b.Version.UpdatedAt
-	if order == "created_desc" {
-		at, bt = a.Version.CreatedAt, b.Version.CreatedAt
-	}
-	if at.Equal(bt) {
-		return a.Version.ID < b.Version.ID
-	}
-	return at.After(bt)
 }
 
 func contains(values []string, wanted string) bool {

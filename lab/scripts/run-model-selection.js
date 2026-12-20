@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { LocalModelAdapter, MockGradingAdapter } from "../src/adapters/index.js";
+import { MockGradingAdapter } from "../src/adapters/index.js";
 import { applyEvidenceVerification, verifyEvidence } from "../src/evidenceVerifier.js";
 import { computeMetrics } from "../src/evaluators/metrics.js";
 import { selectDiverseBenchmarkSamples } from "../src/evaluators/modelSelection.js";
 import { readJsonl, sampleToInput } from "../src/evaluators/runEval.js";
 import { getApprovedDatasetSource, validateGovernedSamples } from "../src/datasets/governance.js";
-import { getModelCandidate } from "../src/runtime/modelCandidates.js";
 import { validateGradingInput, validateGradingOutput } from "../src/schemas/gradingSchema.js";
 
 function argsOf(argv) {
@@ -27,6 +26,7 @@ function percentile(values, p) {
 const args = argsOf(process.argv.slice(2));
 const datasetPath = args.dataset ?? "evals/model-selection/fixed-synthetic-v1.jsonl";
 const candidateId = args.candidate ?? "rules_alias";
+if (candidateId !== "rules_alias") throw new Error("Local model evaluation is retired. The rules_alias baseline is available.");
 const outputPath = args.out ?? `evals/reports/model-selection-${candidateId}.json`;
 const sourceId = args.source ?? "lab_synthetic";
 const datasetText = readFileSync(datasetPath, "utf8");
@@ -48,19 +48,13 @@ if (invalidInputs.length) {
   const details = invalidInputs.slice(0, 5).map((item) => `${item.sample_id}: ${item.validation.errors.join("; ")}`).join(" | ");
   throw new Error(`Model selection inputs are invalid: ${details}`);
 }
-let adapter;
-if (candidateId === "rules_alias") {
-  adapter = new MockGradingAdapter({ modelVersion: "deterministic-alias-baseline-v1" });
-} else {
-  const candidate = getModelCandidate(candidateId);
-  adapter = new LocalModelAdapter({ modelVersion: `${candidate.repository}:${candidate.quantization}` });
-}
+const adapter = new MockGradingAdapter({ modelVersion: "deterministic-alias-baseline-v1" });
 const records = [];
 const failures = [];
 const latencies = [];
 let firstPass = 0;
 for (const sample of samples) {
-  const input = sampleToInput({ ...sample, prompt_version: candidateId === "rules_alias" ? "prompt-base-v1" : "prompt-local-structured-v1" });
+  const input = sampleToInput({ ...sample, prompt_version: "prompt-base-v1" });
   const started = performance.now();
   try {
     const output = applyEvidenceVerification(input, await adapter.grade(input));

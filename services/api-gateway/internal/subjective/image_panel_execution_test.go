@@ -3,14 +3,17 @@ package subjective
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"edugrade-enterprise/services/api-gateway/internal/grading"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
@@ -174,6 +177,46 @@ func TestImagePanelCallsIndependentModelsAndConditionallySkipsC(t *testing.T) {
 	}
 }
 
+func TestImagePanelCircuitOpenFallsBackToTeacherWithoutCountingProviderAttempts(t *testing.T) {
+	value, policy, _ := imagePanelFixture(t, "single", nil)
+	crop := validResolvedActiveCrop(t)
+	value.CropSHA256, value.Observation.CropSHA256 = crop.SHA256, crop.SHA256
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request imageAgentRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"schema_version": ImageProtocolVersion, "request_id": request.RequestID,
+			"error":                 map[string]any{"code": modelprovider.CircuitOpenCode, "message": "temporarily unavailable", "retryable": false},
+			"execution_diagnostics": ExecutionDiagnostics{FinishOutcome: "unavailable", UsageStatus: "unavailable"},
+		})
+	}))
+	defer server.Close()
+	h := NewHandler(nil, NewHTTPAdapter(HTTPAdapterConfig{BaseURL: server.URL, Token: strings.Repeat("t", 32), ModelVersion: policy.ModelVersion}), nil)
+	h.WithImageModelByIDResolver(func(_ context.Context, _, configID, _ string) (*ImageModelConfig, error) {
+		model := value.AIPlan.SingleModel
+		return &ImageModelConfig{ConfigID: configID, AdapterType: model.AdapterType, ProviderKey: model.ProviderKey,
+			ModelName: model.ModelName, ModelVersion: model.ModelVersion, ConfigRevision: model.ConfigRevision}, nil
+	})
+	input := AdapterInput{RequestID: "parent-request", SegmentID: value.SegmentID, InputVersionID: value.InputVersionID,
+		CropSHA256: value.CropSHA256, Question: value.Question, Rubric: value.Rubric, Observation: value.Observation,
+		ActiveCrop: &crop, ReferenceContext: value.ReferenceContext}
+	output, err := h.executeImagePlan(context.Background(), "tenant", WorkerExecutionContext{Run: GradingRun{RequestID: input.RequestID}, Context: value, Policy: policy}, input)
+	var agentErr *GradingAgentError
+	if !errors.As(err, &agentErr) || agentErr.Code != modelprovider.CircuitOpenCode || agentErrorRetryable(err) {
+		t.Fatalf("circuit rejection was not propagated as a terminal AI failure: %v", err)
+	}
+	panel, ok := output.RawOutput["panel_execution"].(map[string]any)
+	if !ok || panel["decision"] != "teacher_review" || panel["independent_model_count"] != float64(0) ||
+		len(panel["executed_roles"].([]any)) != 0 || output.RawOutput["score_prefill_allowed"] != false {
+		t.Fatalf("blocked generation was counted or allowed to prefill a score: %#v", output)
+	}
+}
+
 func testImagePanelCallsFrozenVersion(t *testing.T, version string) {
 	value, policy, _ := imagePanelFixture(t, "dual_conditional_arbiter", map[string]float64{})
 	policy.PromptVersion = version
@@ -255,4 +298,50 @@ func TestImagePanelDualDoesNotRequireUnusedThirdThreshold(t *testing.T) {
 			t.Fatal("dual execution fabricated a third threshold")
 		}
 	}
+}
+
+func TestImagePanelHandlesRolePanicsWithoutReturningAScore(t *testing.T) {
+	value, policy, _ := imagePanelFixture(t, "dual", nil)
+	var mu sync.Mutex
+	reports := make(map[string]int)
+	h := NewHandler(nil, &HTTPAdapter{}, nil).
+		WithImageModelByIDResolver(func(context.Context, string, string, string) (*ImageModelConfig, error) {
+			panic("injected image model lookup failure")
+		}).
+		WithPanicReporter(func(_ context.Context, worker, _ string) {
+			mu.Lock()
+			defer mu.Unlock()
+			reports[worker]++
+		})
+	output, err := h.executeImagePlan(t.Context(), "tenant", WorkerExecutionContext{Context: value, Policy: policy}, AdapterInput{})
+	if err == nil || output.RawOutput["score_prefill_allowed"] != false {
+		t.Fatalf("image panic did not prevent a grade: err=%v result=%+v", err, output)
+	}
+	if reports["subjective_image_panel"] != 2 {
+		t.Fatalf("expected a panic report for each failed role, got %v", reports)
+	}
+}
+
+func TestImagePanelDoesNotDispatchWhenPrimaryModelIsMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		value, policy, _ := imagePanelFixture(t, "dual", nil)
+		delete(value.AIPlan.ResolvedRoles, "primary_b")
+		dispatched := make(chan struct{}, 1)
+		h := NewHandler(nil, &HTTPAdapter{}, nil).
+			WithImageModelByIDResolver(func(context.Context, string, string, string) (*ImageModelConfig, error) {
+				dispatched <- struct{}{}
+				return nil, ErrInvalidInput
+			})
+		_, err := h.executeImagePlan(t.Context(), "tenant", WorkerExecutionContext{Context: value, Policy: policy}, AdapterInput{})
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("incomplete dual panel returned %v, want invalid input", err)
+		}
+		// 让此前可能已经启动的主评执行，验证配置错误时没有发起任何模型请求。
+		synctest.Wait()
+		select {
+		case <-dispatched:
+			t.Fatal("a primary model started before both role configurations passed validation")
+		default:
+		}
+	})
 }

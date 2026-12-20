@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) CreateRecovery(ctx context.Context, actor User, actorScope AccessScope, userID, tokenHash string, expiresAt time.Time) (RecoveryPreview, error) {
@@ -40,17 +42,16 @@ WHERE ur.tenant_id=$1::uuid AND ur.user_id=$2::uuid AND ur.deleted_at IS NULL
 	if err != nil {
 		return RecoveryPreview{}, err
 	}
+	defer rows.Close()
 	roles := []string{}
 	for rows.Next() {
 		var role string
 		if err := rows.Scan(&role); err != nil {
-			rows.Close()
 			return RecoveryPreview{}, err
 		}
 		roles = append(roles, role)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return RecoveryPreview{}, err
 	}
 	if err := rows.Close(); err != nil {
@@ -82,10 +83,15 @@ VALUES ($1::uuid, $2::uuid, 'admin_assisted', $3, $4, $5::uuid, $6)
 }
 
 func (s *PostgresStore) FindRecovery(ctx context.Context, tokenHash string, now time.Time) (RecoveryPreview, error) {
+	tenantID, err := s.recoveryTenant(ctx, tokenHash)
+	if err != nil {
+		return RecoveryPreview{}, err
+	}
+	ctx = db.WithTenant(ctx, tenantID)
 	var preview RecoveryPreview
 	var phone string
 	// 恢复请求尚未登录，必须从令牌归属读取目标账号要求，不能接受客户端自报角色。
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 SELECT u.display_name, t.code, COALESCE(u.phone_normalized, ''), recovery.expires_at,
 CASE WHEN EXISTS (
   SELECT 1 FROM user_role pur JOIN role pr ON pr.tenant_id=pur.tenant_id AND pr.id=pur.role_id AND pr.deleted_at IS NULL
@@ -94,7 +100,7 @@ CASE WHEN EXISTS (
 FROM auth_recovery recovery
 JOIN app_user u ON u.tenant_id=recovery.tenant_id AND u.id=recovery.user_id
 JOIN tenant t ON t.id=recovery.tenant_id
-WHERE recovery.token_hash=$1
+WHERE recovery.token_hash=$1 AND recovery.tenant_id=$3::uuid
   AND recovery.used_at IS NULL
   AND recovery.expires_at>$2
   AND recovery.security_epoch=u.security_epoch
@@ -102,7 +108,7 @@ WHERE recovery.token_hash=$1
   AND u.deleted_at IS NULL
   AND t.status='active'
   AND t.deleted_at IS NULL
-`, tokenHash, now).Scan(&preview.DisplayName, &preview.TenantCode, &phone, &preview.ExpiresAt, &preview.PasswordMinLength)
+`, tokenHash, now, tenantID).Scan(&preview.DisplayName, &preview.TenantCode, &phone, &preview.ExpiresAt, &preview.PasswordMinLength)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RecoveryPreview{}, ErrRecoveryInvalid
 	}
@@ -114,19 +120,25 @@ WHERE recovery.token_hash=$1
 }
 
 func (s *PostgresStore) CompleteRecovery(ctx context.Context, tokenHash string, passwordHash string, now time.Time) (RecoveryResult, error) {
-	// 持锁校验恢复令牌和发放时的安全版本；令牌消费、改密及撤销旧登录状态一起提交。
+	tenantID, err := s.recoveryTenant(ctx, tokenHash)
+	if err != nil {
+		return RecoveryResult{}, err
+	}
+	// 连接器在 BeginTx 固定租户。若等到撤销受信设备才绑定，会因事务内切换租户而回滚。
+	ctx = db.WithTenant(ctx, tenantID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return RecoveryResult{}, err
 	}
 	defer tx.Rollback()
-	var tenantID, userID string
+	// 持锁复核令牌和发放时的安全版本，改密、消费及撤销旧登录状态一起提交。
+	var userID string
 	err = tx.QueryRowContext(ctx, `
-SELECT recovery.tenant_id::text, recovery.user_id::text
+SELECT recovery.user_id::text
 FROM auth_recovery recovery
 JOIN app_user u ON u.tenant_id=recovery.tenant_id AND u.id=recovery.user_id
 JOIN tenant t ON t.id=recovery.tenant_id
-WHERE recovery.token_hash=$1
+WHERE recovery.token_hash=$1 AND recovery.tenant_id=$3::uuid
   AND recovery.used_at IS NULL
   AND recovery.expires_at>$2
   AND recovery.security_epoch=u.security_epoch
@@ -135,32 +147,35 @@ WHERE recovery.token_hash=$1
   AND t.status='active'
   AND t.deleted_at IS NULL
 FOR UPDATE OF recovery, u
-`, tokenHash, now).Scan(&tenantID, &userID)
+FOR SHARE OF t
+`, tokenHash, now, tenantID).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RecoveryResult{}, ErrRecoveryInvalid
 	}
 	if err != nil {
 		return RecoveryResult{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if err := requireCredentialUpdate(tx.ExecContext(ctx, `
 UPDATE app_user
 SET password_hash=$3, must_change_password=false, password_changed_at=$4, security_epoch=security_epoch+1, updated_at=$4
 WHERE tenant_id=$1::uuid AND id=$2::uuid AND status='active'
-`, tenantID, userID, passwordHash, now); err != nil {
+`, tenantID, userID, passwordHash, now)); err != nil {
 		return RecoveryResult{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_recovery SET used_at=$2, updated_at=$2 WHERE token_hash=$1 AND used_at IS NULL`, tokenHash, now); err != nil {
+	if err := requireCredentialUpdate(tx.ExecContext(ctx, `
+UPDATE auth_recovery SET used_at=$4, updated_at=$4
+WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND token_hash=$3 AND used_at IS NULL
+`, tenantID, userID, tokenHash, now)); err != nil {
 		return RecoveryResult{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE auth_session
 SET revoked_at=$3, revoke_reason='credential_recovery', updated_at=$3
 WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND revoked_at IS NULL
-	`, tenantID, userID, now); err != nil {
+`, tenantID, userID, now); err != nil {
 		return RecoveryResult{}, err
 	}
-	scopedContext := WithUser(ctx, User{TenantID: tenantID})
-	if _, err := tx.ExecContext(scopedContext, `
+	if _, err := tx.ExecContext(ctx, `
 UPDATE auth_trusted_device
 SET revoked_at=$3, updated_at=$3
 WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND revoked_at IS NULL

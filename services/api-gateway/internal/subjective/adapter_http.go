@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 const gradingAgentSchemaVersion = "grading-agent-v1"
@@ -75,7 +77,7 @@ func NewHTTPAdapter(cfg HTTPAdapterConfig) *HTTPAdapter {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = httpx.NewInternalServiceClient(timeout)
 	}
 	maxRetries := cfg.MaxRetries
 	if maxRetries < 0 || maxRetries > 1 {
@@ -89,10 +91,10 @@ func NewHTTPAdapter(cfg HTTPAdapterConfig) *HTTPAdapter {
 		baseURL:           strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		token:             cfg.Token,
 		maxRetries:        maxRetries,
-		providerKey:       firstConfigured(cfg.ProviderKey, "local"),
-		deploymentKey:     firstConfigured(cfg.DeploymentKey, "local-qwen3-4b-q4-k-m"),
-		adapterType:       firstConfigured(cfg.AdapterType, "local_llama_cpp"),
-		deploymentRegion:  firstConfigured(cfg.DeploymentRegion, "on_premise"),
+		providerKey:       firstConfigured(cfg.ProviderKey, "openai_compatible"),
+		deploymentKey:     firstConfigured(cfg.DeploymentKey, "api-default"),
+		adapterType:       firstConfigured(cfg.AdapterType, "openai_compatible"),
+		deploymentRegion:  firstConfigured(cfg.DeploymentRegion, "external"),
 		capabilityProfile: firstConfigured(cfg.CapabilityProfile, "local-pilot-v1"),
 		policy: ModelPolicy{
 			ModelVersion:  strings.TrimSpace(cfg.ModelVersion),
@@ -184,7 +186,7 @@ func (a *HTTPAdapter) Grade(ctx context.Context, input AdapterInput) (result Ada
 
 // 外部响应受大小和 JSON 结构双重限制；解析失败只返回脱敏错误，不把模型原文直接暴露给接口调用者。
 func (a *HTTPAdapter) request(ctx context.Context, requestID string, body []byte) (gradingAgentResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/grading/grade", bytes.NewReader(body))
+	req, err := httpx.NewInternalRequest(ctx, http.MethodPost, a.baseURL+"/grading/grade", bytes.NewReader(body))
 	if err != nil {
 		return gradingAgentResponse{}, &GradingAgentError{Code: "request_creation_failed", cause: err}
 	}

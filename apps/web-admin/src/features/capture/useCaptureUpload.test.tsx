@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CaptureBatchDetail } from "../../api/capture";
+import type { CaptureBatch } from "../../api/capture";
 import { useCaptureUpload } from "./useCaptureUpload";
 
 const mocks = vi.hoisted(() => ({ upload: vi.fn(), register: vi.fn(), process: vi.fn(), load: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn() }));
@@ -13,7 +13,7 @@ vi.mock("../../api/client", () => ({ getUserErrorMessage: (error: unknown, fallb
 
 const front = new File(["front"], "front.png", { type: "image/png" });
 const back = new File(["back"], "back.png", { type: "image/png" });
-const detail = { batch: { id: "batch-1" } } as CaptureBatchDetail;
+const detail = { batch: { id: "batch-1" } as CaptureBatch };
 
 describe("学生答卷上传分组", () => {
   let root: Root;

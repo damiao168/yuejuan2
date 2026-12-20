@@ -1,5 +1,5 @@
 // Command import-fujian-2024-math-simulation 将受治理的合成答题卡加载到本地服务栈。
-// 所有模式先读取并核对合成治理标志，再打开数据库、登录并分派工作流。
+// 所有模式先核对合成治理标志，再用管理员登录返回的租户打开数据库并分派工作流。
 // 首次导入拒绝同名已有考试；维护模式要求明确已有目标。
 package main
 
@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 type config struct {
@@ -50,15 +52,6 @@ func main() {
 		fatalf("dataset governance flags are unsafe or incomplete")
 	}
 
-	db, err := sql.Open("pgx", cfg.postgresDSN)
-	if err != nil {
-		fatalf("open PostgreSQL: %v", err)
-	}
-	defer db.Close()
-	if err = db.PingContext(ctx); err != nil {
-		fatalf("connect PostgreSQL: %v", err)
-	}
-
 	client := &apiClient{
 		baseURL: strings.TrimRight(cfg.apiBaseURL, "/"),
 		// 受治理的本地 agent 可进行一次完整重试。调用方截止时间需大于两次各 360 秒的模型尝试加上传输开销。
@@ -68,10 +61,19 @@ func main() {
 		fatalf("authenticate import administrator: %v", err)
 	}
 	admin := nestedMap(client.loginResponse, "user")
-	tenantID := stringField(admin, "tenant_id")
+	tenant, err := uuid.Parse(stringField(admin, "tenant_id"))
 	adminID := stringField(admin, "id")
-	if tenantID == "" || adminID == "" {
+	if err != nil || tenant == uuid.Nil || adminID == "" {
 		fatalf("login response did not contain tenant/user identity")
+	}
+	tenantID := tenant.String()
+	db, err := openTenantDatabase(cfg.postgresDSN, tenant)
+	if err != nil {
+		fatalf("open PostgreSQL: %v", err)
+	}
+	defer db.Close()
+	if err = db.PingContext(ctx); err != nil {
+		fatalf("connect PostgreSQL: %v", err)
 	}
 	existing, existingErr := existingExam(ctx, db, tenantID)
 	if existingErr != nil {
@@ -133,6 +135,24 @@ func main() {
 		fatalf("write import result: %v", err)
 	}
 	fmt.Println(string(raw))
+}
+
+func openTenantDatabase(dsn string, tenant uuid.UUID) (*sql.DB, error) {
+	connConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	// 本地凭据可能属于数据库所有者。每条连接都切到运行角色，只处理本次登录确认的租户。
+	return stdlib.OpenDB(*connConfig, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET ROLE edugrade_tenant_runtime`)
+		if err == nil {
+			_, err = conn.Exec(ctx, `SELECT set_config('edugrade.tenant_id',$1,false)`, tenant.String())
+		}
+		if err != nil {
+			_ = conn.Close(ctx)
+		}
+		return err
+	})), nil
 }
 
 func parseConfig() (config, error) {

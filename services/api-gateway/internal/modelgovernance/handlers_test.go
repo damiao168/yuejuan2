@@ -17,7 +17,7 @@ func TestCreateProviderNeverEchoesOrAuditsSecretReference(t *testing.T) {
 	t.Setenv("STORY061_VENDOR_KEY", "super-secret-value")
 	store := NewMemoryStore()
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{
 		ID:          "00000000-0000-0000-0000-000000000010",
 		TenantID:    auth.PlatformTenantID,
@@ -53,7 +53,7 @@ func TestCreateProviderNeverEchoesOrAuditsSecretReference(t *testing.T) {
 
 func TestCreateProviderRejectsUnknownFieldsAndExternalActivation(t *testing.T) {
 	t.Setenv("STORY061_VENDOR_KEY", "configured")
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	unknown := `{
 	  "provider_key":"vendor-a","display_name":"Vendor A","provider_kind":"external",
@@ -78,7 +78,7 @@ func TestCreateProviderRejectsUnknownFieldsAndExternalActivation(t *testing.T) {
 }
 
 func TestTenantAdminCannotReadAnotherTenantGovernance(t *testing.T) {
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{
 		ID:          "tenant-admin",
 		TenantID:    "00000000-0000-0000-0000-000000000020",
@@ -97,7 +97,7 @@ func TestPolicyUpdateRequiresKnownDeploymentAndVersion(t *testing.T) {
 	if err := store.EnsureLocalBaseline(context.Background(), tenantID, testBaseline()); err != nil {
 		t.Fatalf("ensure baseline: %v", err)
 	}
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "tenant-admin", TenantID: tenantID, Permissions: []string{"model:policy:manage"}}
 	unknown := `{
 	  "display_name":"Default","mode":"shadow_compare","external_enabled":true,
@@ -129,7 +129,7 @@ func TestPolicyUpdateRequiresKnownDeploymentAndVersion(t *testing.T) {
 
 func TestUpdatePolicyRejectsMixedLegacyAndManagedModels(t *testing.T) {
 	const tenantID = "00000000-0000-0000-0000-000000000020"
-	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "tenant-admin", TenantID: tenantID, Permissions: []string{"model:policy:manage"}}
 	body := `{"mode":"cloud_suggestion","external_enabled":true,"text_export_enabled":true,
 		"allowed_deployments":["old-deployment"],
@@ -169,7 +169,7 @@ func TestUpdatePolicyRejectsUnavailableManagedModel(t *testing.T) {
 			if tt.config != nil {
 				store.managedConfigs[modelID] = *tt.config
 			}
-			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+			handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()))
 			response := performHandlerRequest(t, user, http.MethodPut, "/api/v1/model-policy", body, handler.UpdatePolicy)
 			if response.Code != tt.wantStatus || (tt.wantCode != "" && !strings.Contains(response.Body.String(), `"`+tt.wantCode+`"`)) {
 				t.Fatalf("policy update returned %d: %s", response.Code, response.Body.String())

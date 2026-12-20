@@ -21,7 +21,7 @@ type cohortPostgresFixture struct {
 	tenant, school string
 }
 
-func newCohortPostgresFixture(t *testing.T) cohortPostgresFixture {
+func orgTestPostgresConfig(t *testing.T) *pgx.ConnConfig {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("YUEJUAN_ORG_TEST_DATABASE_URL"))
 	if dsn == "" {
@@ -38,15 +38,21 @@ func newCohortPostgresFixture(t *testing.T) cohortPostgresFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return config
+}
+
+func newCohortPostgresFixture(t *testing.T) cohortPostgresFixture {
+	t.Helper()
+	config := orgTestPostgresConfig(t)
 	admin := stdlib.OpenDB(*config)
 	defer admin.Close()
 	schema := "org_cohort_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err = admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
+	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
 		t.Fatal(err)
 	}
 	// 复制正式迁移后的字段、默认值和索引，在随机 schema 中执行真实 SQL；不改 public 的种子或业务数据。
 	for _, table := range []string{"tenant", "school", "academic_year", "grade_cohort", "grade", "school_class", "student", "student_enrollment", "app_user", "role", "user_role"} {
-		if _, err = admin.Exec(`CREATE TABLE ` + schema + `.` + table + ` (LIKE public.` + table + ` INCLUDING ALL)`); err != nil {
+		if _, err := admin.Exec(`CREATE TABLE ` + schema + `.` + table + ` (LIKE public.` + table + ` INCLUDING ALL)`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -56,7 +62,7 @@ func newCohortPostgresFixture(t *testing.T) cohortPostgresFixture {
 		{"school_class", "grade_id", "grade"}, {"school_class", "academic_year_id", "academic_year"}, {"school_class", "grade_cohort_id", "grade_cohort"},
 		{"student", "class_id", "school_class"}, {"student_enrollment", "student_id", "student"}, {"student_enrollment", "class_id", "school_class"},
 	} {
-		if _, err = admin.Exec(`ALTER TABLE ` + schema + `.` + relation.table + ` ADD FOREIGN KEY (` + relation.column + `) REFERENCES ` + schema + `.` + relation.parent + `(id)`); err != nil {
+		if _, err := admin.Exec(`ALTER TABLE ` + schema + `.` + relation.table + ` ADD FOREIGN KEY (` + relation.column + `) REFERENCES ` + schema + `.` + relation.parent + `(id)`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,8 +77,13 @@ func newCohortPostgresFixture(t *testing.T) cohortPostgresFixture {
 			t.Errorf("drop isolated schema: %v", err)
 		}
 	})
+	return seedCohortPostgresFixture(t, db)
+}
+
+func seedCohortPostgresFixture(t *testing.T, db *sql.DB) cohortPostgresFixture {
+	t.Helper()
 	f := cohortPostgresFixture{db: db, store: NewPostgresStore(db), tenant: uuid.NewString()}
-	if _, err = db.Exec(`INSERT INTO tenant(id,tenant_id,name,code,status) VALUES($1,$1,'Synthetic org','synthetic','active')`, f.tenant); err != nil {
+	if _, err := db.Exec(`INSERT INTO tenant(id,tenant_id,name,code,status) VALUES($1,$1,'Synthetic org','synthetic','active')`, f.tenant); err != nil {
 		t.Fatal(err)
 	}
 	school, err := f.store.CreateSchool(t.Context(), f.tenant, School{Name: "Synthetic school", Code: "synthetic"})
@@ -141,6 +152,20 @@ func TestCohortPostgresLifecycleKeepsHistoryAndRejectsNonEmptyParents(t *testing
 	}
 	oldClass := f.class(t, old, "old-1")
 	newClass := f.class(t, current, "current-1")
+	// UUID 的非标准写法此前匹配不到记录。保留未找到，避免在切换索引条件时误删其他输入指向的对象。
+	for _, id := range []string{"invalid", "{" + current.ID + "}"} {
+		if err := f.store.DeleteGrade(t.Context(), f.tenant, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("delete grade with noncanonical ID %q: %v", id, err)
+		}
+	}
+	for _, id := range []string{"invalid", "{" + oldClass.ID + "}"} {
+		if err := f.store.DeleteClass(t.Context(), f.tenant, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("delete class with noncanonical ID %q: %v", id, err)
+		}
+	}
+	if err := f.store.DeleteGrade(t.Context(), uuid.NewString(), current.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete grade under another tenant: %v", err)
+	}
 	student, err := f.store.CreateStudent(t.Context(), f.tenant, Student{SchoolID: f.school, ClassID: oldClass.ID, StudentNo: "S001", Name: "Synthetic", Status: "inactive"})
 	if err != nil {
 		t.Fatal(err)

@@ -13,11 +13,11 @@ import {
   type GraderQualification,
   type PutCalibrationPolicyRequest
 } from "../../api/calibration";
-import { SharedScoreControl, type SharedScoreValue } from "../grading/SharedScoreControl";
+import { SharedScoreControl, type SharedScoreValue } from "../shared/SharedScoreControl";
 import { rubricPointsFromSnapshot } from "../gold-papers/goldPaperPresentation";
-import { TaskScoringReference } from "../../components/TaskScoringReference";
+import { TaskScoringReference } from "../shared/TaskScoringReference";
 import { calibrationThresholdChecks, formatMetric } from "./calibrationPresentation";
-import "./calibration.css";
+import styles from "./calibration.module.css";
 import { CalibrationPolicyReuse } from "./CalibrationPolicyReuse";
 import { CalibrationSchoolTemplates } from "./CalibrationSchoolTemplates";
 
@@ -278,13 +278,13 @@ function ScopedCalibrationDrawer({
   const checks = session?.metrics ? calibrationThresholdChecks(session.metrics, policy) : [];
 
   return (
-    <Drawer title="阅卷前试评" className="grader-trial-drawer" width="min(860px, 100vw)" open={open} onClose={onClose} extra={<Button loading={loading} disabled={acting || templateWorking} onClick={() => void load()}>刷新</Button>}>
+    <Drawer title="阅卷前试评" className={styles.drawer} width="min(860px, 100vw)" open={open} onClose={onClose} extra={<Button loading={loading} disabled={acting || templateWorking} onClick={() => void load()}>刷新</Button>}>
       <Space direction="vertical" size={16} style={{ width: "100%" }}>
         {renderCalibrationQualification(qualification)}
         {cooling ? <Alert type="warning" showIcon message="本题试评未通过，暂不能重新参加" description={`上次试评完成24小时后可重考；可重新参加时间：${new Date(retakeAt).toLocaleString("zh-CN", { hour12: false })}。`} /> : null}
 
         {canManagePolicy ? (
-          <details className="grader-trial-settings">
+          <details className={styles.settings}>
             <summary>设置本题试评通过标准<span>管理员设置</span></summary>
             {policyLoaded && !loading ? <CalibrationSchoolTemplates examId={examId} questionId={questionId} disabled={acting} policy={policy} hasUnsavedChanges={policyEdited}
               readCurrent={() => policyForm.getFieldsValue()} onKnownQuestion={values => policyForm.setFieldsValue(values)}
@@ -299,7 +299,7 @@ function ScopedCalibrationDrawer({
               <CalibrationPolicyReuse key={`${examId}:${questionId}`} examId={examId} questionId={questionId} disabled={loading || acting || templateWorking} readCurrent={() => policyForm.getFieldsValue()} onKnownQuestion={values => policyForm.setFieldsValue(values)} onApply={values => {
                 policyEditRef.current++; setPolicyEdited(true); policyForm.setFieldsValue({ ...values, school_template_id: undefined, school_template_revision: undefined }); message.success("已带入通过标准，请核对后保存本题。");
               }} />
-              <div className="grader-trial-fields">
+              <div className={styles.fields}>
                 <Form.Item name="archetype_code" label="作答类型" rules={[{ required: true }]}><Select options={archetypeOptions} /></Form.Item>
                 <Form.Item name="max_score" label="本题满分" rules={[{ required: true }]}><InputNumber min={0.5} addonAfter="分" /></Form.Item>
                 <Form.Item name="minimum_samples" label="至少试评几份" extra="标准卷数量不能少于此值" rules={[{ required: true }]}><InputNumber min={1} precision={0} addonAfter="份" /></Form.Item>

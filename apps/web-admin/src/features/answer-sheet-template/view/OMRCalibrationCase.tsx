@@ -1,6 +1,6 @@
 import { Alert, Button, Checkbox, Space, Spin } from "antd";
-import { EmptyState } from "../../../components/PageState";
-import { StatusTag } from "../../../components/StatusTag";
+import { EmptyState } from "../../../components/common/PageState";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { calibrationMismatchDescription, calibrationStratumLabel } from "./OMRCalibrationLabels";
 import type { TemplateOMRView } from "./templateViewTypes";
 

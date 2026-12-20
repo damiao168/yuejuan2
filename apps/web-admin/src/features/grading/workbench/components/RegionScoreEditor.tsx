@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Alert, Button } from "antd";
 import { ApiClientError } from "../../../../api/client";
+import { submittedReviewTask } from "../workbenchReviewState";
 import { getReviewTaskContext, renewReviewTask, saveReviewDraft, submitHumanGrade, type AiGrade, type ReviewTask, type ReviewTaskContext } from "../../../../api/review";
-import { SharedScoreControl } from "../../SharedScoreControl";
-import { MathMarkdown } from "../../../../components/MathMarkdown";
-import { referenceText } from "./FrozenQuestionReference";
+import { SharedScoreControl } from "../../../shared/SharedScoreControl";
+import { DeferredMathMarkdown as MathMarkdown } from "../../../../components/common/DeferredMathMarkdown";
+import { referenceText } from "../../../shared/referenceText";
 import { frozenRubricFromContext, secondOpinionMetadata } from "../reviewContext";
 import { createInitialDraft, serverDraftSnapshot } from "../gradingWorkbench.model";
 import { restoreDraftAIAdoption, submittedDraftAIAdoption } from "../aiAdoptionDraft";
@@ -208,10 +209,11 @@ export function RegionScoreEditor({ context, currentUserId, canGrade, draft, set
       const result = await submitHumanGrade(id, { comments: fields.comments, private_note: fields.private_note,
         student_feedback: fields.student_feedback, expected_revision: latest.context.expected_revision,
         ...(aiAdoption ? { ai_adoption: aiAdoption } : {}),
-        score_only: true, score: value.score, rubric_selections: [], reason: value.reason || "教师复核完成" });
+        score_only: true, score: value.score, rubric_selections: [], reason: value.reason || "教师复核完成" }, latest.context.task.tenant_id);
       if (generation.current !== version || !isCurrentScope()) return false;
-      update(id, { context: { ...latest.context, task: result.task, expected_revision: result.task.revision }, submittedScore: result.human_grade?.score ?? value.score, dirty: false, saved: true });
-      onSubmitted(result.task);
+      const task = submittedReviewTask(latest.context.task, result);
+      update(id, { context: { ...latest.context, task, expected_revision: task.revision }, submittedScore: result.human_grade?.score ?? value.score, dirty: false, saved: true });
+      onSubmitted(task);
       return true;
     } catch (cause) {
       // 切换范围后的失败仍要告知批量提交方，旧任务的错误提示不应进入当前页面。

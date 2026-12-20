@@ -7,7 +7,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const contractPath = path.join(root, "contracts", "authorization", "role-matrix.json");
 const requiredRoles = [
   "platform_admin", "tenant_admin", "school_admin", "teacher", "grader",
-  "arbitrator", "auditor", "student", "page_processing_worker", "subjective_grading_worker",
+  "arbitrator", "auditor", "student", "page_processing_worker", "ocr_worker", "image_quality_worker", "subjective_grading_worker",
 ];
 const scopes = new Set(["platform", "tenant", "school", "class", "exam_task", "self", "service"]);
 const compareNames = (left, right) => left.localeCompare(right);

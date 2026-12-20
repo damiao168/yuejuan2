@@ -1,6 +1,6 @@
 import { Button, type TableColumnsType } from "antd";
 import type { RosterEntry, SubmissionGrade } from "../../api/scores";
-import { StatusTag } from "../../components/StatusTag";
+import { StatusTag } from "../../components/common/StatusTag";
 import type { ScoreIdentityMaps } from "./hooks/useScoreWorkspaceData";
 import {
   formatScore, rosterResolutionLabels, rosterStatusLabels, rosterStatusTone,

@@ -1,12 +1,21 @@
+import json
+import multiprocessing
+import signal
 import ssl
+from http.client import HTTPConnection
+from io import BytesIO
+from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
 from math_verification_worker import server
+from math_verification_worker.process_pool import WarmProcessPool
 
 
 @pytest.fixture(autouse=True)
 def clean_listener_environment(monkeypatch) -> None:
+    # 默认只检查配置和监听器，验证进程回收的场景显式恢复真实池。
+    monkeypatch.setattr(server, "WarmProcessPool", MagicMock())
     for name in (
         "EDUGRADE_ENV",
         "EDUGRADE_MATH_VERIFY_PORT",
@@ -14,8 +23,55 @@ def clean_listener_environment(monkeypatch) -> None:
         "EDUGRADE_MATH_VERIFY_ALLOW_INSECURE_LOOPBACK_HTTP",
         "EDUGRADE_MATH_VERIFY_TLS_CERT_FILE",
         "EDUGRADE_MATH_VERIFY_TLS_KEY_FILE",
+        "EDUGRADE_MATH_VERIFY_TOKEN",
+        "EDUGRADE_MATH_VERIFY_TOKEN_FILE",
+        "EDUGRADE_MATH_VERIFY_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+def test_file_token_controls_request_authentication(monkeypatch, tmp_path) -> None:
+    token_file = tmp_path / "verifier-token"
+    token = "verifier-file-token" * 2
+    token_file.write_bytes(token.encode("utf-8") + b"\r\n")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("EDUGRADE_ENV", "development")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_HOST", "127.0.0.1")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_ALLOW_INSECURE_LOOPBACK_HTTP", "true")
+    listener = MagicMock()
+    monkeypatch.setattr(server, "ThreadingHTTPServer", MagicMock(return_value=listener))
+    server.main()
+
+    handler = server.Handler.__new__(server.Handler)
+    handler.server = listener
+    handler.path = "/internal/math/normalize"
+    handler._json = MagicMock()
+    handler.headers = {"X-EduGrade-Internal-Token": "incorrect-token"}
+    handler.do_POST()
+    handler._json.assert_called_once_with(401, {"error": "unauthorized"})
+    listener.worker_pool.run.assert_not_called()
+
+    handler._json.reset_mock()
+    body = b'{"latex":"2"}'
+    handler.rfile = BytesIO(body)
+    handler.headers = {"X-EduGrade-Internal-Token": token, "Content-Length": str(len(body))}
+    handler.do_POST()
+    listener.worker_pool.run.assert_called_once_with("normalize", {"latex": "2"}, 3)
+    handler._json.assert_called_once_with(200, listener.worker_pool.run.return_value)
+
+
+def test_math_token_source_conflict_is_rejected_before_bind(monkeypatch) -> None:
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TLS_CERT_FILE", "server.crt")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TLS_KEY_FILE", "server.key")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TOKEN", "inline-verifier-token")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TOKEN_FILE", "private-file")
+    listener_type = MagicMock()
+    monkeypatch.setattr(server, "ThreadingHTTPServer", listener_type)
+
+    with pytest.raises(ValueError, match="^set only one of EDUGRADE_MATH_VERIFY_TOKEN"):
+        server.main()
+
+    listener_type.assert_not_called()
 
 
 def test_production_requires_tls_certificate(monkeypatch) -> None:
@@ -52,7 +108,7 @@ def test_tls_wraps_listener_before_serving(monkeypatch) -> None:
     context_type.assert_called_once_with(ssl.PROTOCOL_TLS_SERVER)
     assert context.minimum_version == ssl.TLSVersion.TLSv1_2
     context.load_cert_chain.assert_called_once_with("server.crt", "server.key")
-    context.wrap_socket.assert_called_once_with(original_socket, server_side=True)
+    context.wrap_socket.assert_called_once_with(original_socket, server_side=True, do_handshake_on_connect=False)
     assert listener.socket is context.wrap_socket.return_value
     listener.serve_forever.assert_called_once_with()
     listener.server_close.assert_called_once_with()
@@ -251,3 +307,93 @@ def test_invalid_tls_certificate_closes_listener(monkeypatch) -> None:
 
     listener.serve_forever.assert_not_called()
     listener.server_close.assert_called_once_with()
+
+
+def test_stalled_tls_handshake_is_bounded_and_never_enters_http() -> None:
+    listener = server.ThreadingHTTPServer.__new__(server.ThreadingHTTPServer)
+    listener.RequestHandlerClass = MagicMock()
+    peer = MagicMock(spec=ssl.SSLSocket)
+    peer.do_handshake.side_effect = TimeoutError
+    listener.finish_request(peer, ("127.0.0.1", 0))
+    peer.settimeout.assert_called_once_with(server.TLS_HANDSHAKE_SECONDS)
+    peer.do_handshake.assert_called_once_with()
+    listener.RequestHandlerClass.assert_not_called()
+
+
+@pytest.fixture
+def local_listener(monkeypatch) -> None:
+    monkeypatch.setenv("EDUGRADE_ENV", "test")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_HOST", "127.0.0.1")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_PORT", "0")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_ALLOW_INSECURE_LOOPBACK_HTTP", "true")
+    monkeypatch.setenv("EDUGRADE_MATH_VERIFY_TOKEN", "t" * 32)
+
+
+@pytest.mark.usefixtures("local_listener")
+def test_sigterm_exits_idle_listener_and_reaps_warm_children(monkeypatch) -> None:
+    previous = signal.getsignal(signal.SIGTERM)
+    before = {child.pid for child in multiprocessing.active_children()}
+    listeners = []
+
+    class IdleListener(server.ThreadingHTTPServer):
+        def service_actions(self):
+            # 由轮询线程触发信号，避免依赖启动耗时；先核对处理器，防回归时误杀测试进程。
+            listeners.append(self)
+            assert {child.pid for child in multiprocessing.active_children()} - before
+            assert signal.getsignal(signal.SIGTERM) != previous
+            signal.raise_signal(signal.SIGTERM)
+            super().service_actions()
+            pytest.fail("收到 SIGTERM 后监听器仍在轮询")
+
+    monkeypatch.setattr(server, "WarmProcessPool", WarmProcessPool)
+    monkeypatch.setattr(server, "ThreadingHTTPServer", IdleListener)
+    server.main()
+    assert listeners[0].socket.fileno() == -1
+    assert {child.pid for child in multiprocessing.active_children()} == before
+    assert signal.getsignal(signal.SIGTERM) == previous
+
+
+@pytest.mark.usefixtures("local_listener")
+def test_shutdown_returns_inflight_result_before_closing_pool(monkeypatch) -> None:
+    previous = signal.getsignal(signal.SIGTERM)
+    running, draining = Event(), Event()
+    order = []
+    pool = server.WarmProcessPool.return_value
+
+    def run(_operation, _payload, _seconds):
+        running.set()
+        assert draining.wait(5)
+        return {"canonical": "2"}
+
+    pool.__enter__.return_value.run.side_effect = run
+    pool.__exit__.side_effect = lambda *_: order.append("pool")
+
+    class BusyListener(server.ThreadingHTTPServer):
+        def serve_forever(self):
+            # 请求已进入计算后才停机，直到停止监听才允许其返回。
+            connection = HTTPConnection(*self.server_address, timeout=5)
+            self.connection = connection
+            connection.request("POST", "/internal/math/normalize", body=b'{"latex":"2"}',
+                               headers={"X-EduGrade-Internal-Token": "t" * 32})
+            super().serve_forever()
+
+        def service_actions(self):
+            assert running.wait(5)
+            assert signal.getsignal(signal.SIGTERM) != previous
+            signal.raise_signal(signal.SIGTERM)
+            super().service_actions()
+            pytest.fail("停机后不应接收新请求")
+
+        def server_close(self):
+            draining.set()
+            super().server_close()
+            assert not self._active
+            with self.connection.getresponse() as response:
+                assert response.status == 200
+                assert json.load(response) == {"canonical": "2"}
+            self.connection.close()
+            order.append("response")
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", BusyListener)
+    server.main()
+    assert order == ["response", "pool"]

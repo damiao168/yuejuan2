@@ -46,7 +46,8 @@ func runRubricDraftPositionCase(t *testing.T, question QuestionCandidate, soluti
 	}))
 	defer server.Close()
 	client := NewHTTPDocumentParser(server.URL, strings.Repeat("x", 32), time.Second)
-	result, err := client.SuggestMathRubricDraft(context.Background(), question, nil, solution, nil)
+	model, _ := testRubricDraftModel(t.Context(), "tenant")
+	result, err := client.SuggestMathRubricDraft(context.Background(), question, nil, solution, model)
 	if testCase.wantError {
 		if err == nil || err.Error() != "math rubric draft evidence invalid" {
 			t.Fatalf("blank step accepted or wrong first error: %v", err)

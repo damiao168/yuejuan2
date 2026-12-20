@@ -4,11 +4,11 @@ import (
 	"net/http"
 )
 
-// 租户变更和组织数据都经过组织权限；创建租户等高影响操作额外要求近期认证。
+// 租户变更要求平台管理员和近期认证；租户内组织操作沿用各自权限和资源范围。
 func registerOrganizationRoutes(mux *http.ServeMux, ctx routerContext) {
-	mux.Handle("POST /api/v1/tenants", ctx.guards.requireRecentPermission("tenant:manage", ctx.modules.Identity.OrgHandler.CreateTenant))
+	mux.Handle("POST /api/v1/tenants", ctx.guards.requirePlatformTenantWrite(ctx.modules.Identity.OrgHandler.CreateTenant))
 	mux.Handle("GET /api/v1/tenants", ctx.guards.requireAuth(http.HandlerFunc(ctx.modules.Identity.OrgHandler.ListTenants)))
-	mux.Handle("PATCH /api/v1/tenants/{id}", ctx.guards.requireRecentPermission("tenant:manage", ctx.modules.Identity.OrgHandler.UpdateTenant))
+	mux.Handle("PATCH /api/v1/tenants/{id}", ctx.guards.requirePlatformTenantWrite(ctx.modules.Identity.OrgHandler.UpdateTenant))
 	mux.Handle("POST /api/v1/schools", ctx.guards.requireOrgManage(ctx.modules.Identity.OrgHandler.CreateSchool))
 	mux.Handle("GET /api/v1/schools", ctx.guards.requireOrgManage(ctx.modules.Identity.OrgHandler.ListSchools))
 	mux.Handle("GET /api/v1/academic-years", ctx.guards.requireOrgManage(ctx.modules.Identity.OrgHandler.ListAcademicYears))

@@ -28,6 +28,12 @@ func managedSchoolPostgresFixture(t *testing.T) (context.Context, *sql.DB) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL or YUEJUAN_BINDING_TEST_DATABASE_URL is required for PostgreSQL account management regression")
 	}
+	return authScopePostgresFixtureConfig(t, migratedAuthPostgresConfig(t, dsn))
+}
+
+// 登录测试需要完整 public 表上的策略和触发器。仅使用新建的随机库，避免改动共享夹具。
+func migratedAuthPostgresConfig(t *testing.T, dsn string) *pgx.ConnConfig {
+	t.Helper()
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +83,7 @@ func managedSchoolPostgresFixture(t *testing.T) (context.Context, *sql.DB) {
 			t.Fatal(err)
 		}
 	}
-	return authScopePostgresFixtureConfig(t, ownerConfig)
+	return ownerConfig
 }
 
 func TestPostgresManagedUserMutationsRequireManagedSchoolForMixedRoleActor(t *testing.T) {
@@ -85,7 +91,7 @@ func TestPostgresManagedUserMutationsRequireManagedSchoolForMixedRoleActor(t *te
 	for _, table := range []string{"tenant", "school", "auth_activation", "auth_recovery"} {
 		execAuthScopeFixture(t, ctx, db, "CREATE TABLE "+table+" (LIKE public."+table+" INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)")
 	}
-	tenant, schoolA, schoolB, classB := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	tenant, foreignTenant, schoolA, schoolB, classB := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	actor := User{ID: uuid.NewString(), TenantID: tenant, TenantCode: "synthetic", Roles: []string{"school_admin", "teacher"}, DataScope: map[string]any{
 		"school_admin": map[string]any{"scope": "school"},
 		"teacher":      map[string]any{"scope": "class"},
@@ -102,11 +108,39 @@ func TestPostgresManagedUserMutationsRequireManagedSchoolForMixedRoleActor(t *te
 		execAuthScopeFixture(t, ctx, db, `INSERT INTO role(id,tenant_id,code,name,scope_type) VALUES($1,$2,$3,$3,$4)`, id, tenant, code, RolePolicy(code).CanonicalScope)
 	}
 	store := NewPostgresStore(db)
-	// 历史跨校教师绑定保留在夹具中，确认它不再扩大管理员的实际管理范围。
+	// 可分配角色在同租户内按代码解析；外租户的一条有效角色也不能补齐本租户缺失的角色。
+	execAuthScopeFixture(t, ctx, db, `INSERT INTO role(tenant_id,code,name,scope_type) VALUES($1,'arbitrator','Foreign arbitrator','exam_task')`, foreignTenant)
+	execAuthScopeFixture(t, ctx, db, `INSERT INTO app_user(tenant_id,username,display_name,password_hash,status) VALUES($1,'synthetic-foreign','Foreign account','unused','active')`, foreignTenant)
+	users, err := store.ListManagedUsers(ctx, tenant, ManagedUserFilter{Query: "synthetic"})
+	if err != nil || len(users) != 1 || users[0].ID != actor.ID {
+		t.Fatalf("tenant account listing exposed or omitted accounts: %+v, %v", users, err)
+	}
 	scope, err := store.ResolveAccessScope(ctx, actor)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = store.CreateManagedUser(ctx, actor, scope, CreateManagedUserInput{
+		Username: "new-arbitrator", DisplayName: "Synthetic arbitrator", RoleCode: "arbitrator", SchoolID: schoolA, TeachingSubjects: []string{"mathematics"},
+	}, "unused")
+	if !errors.Is(err, ErrRoleNotFound) {
+		t.Fatalf("creation with a foreign-only role returned %v", err)
+	}
+	// 几百条历史角色优先排序，仍不能截断当前校管可分配的有限角色集合。
+	execAuthScopeFixture(t, ctx, db, `
+INSERT INTO role(tenant_id,code,name,scope_type)
+SELECT $1, 'historical-'||n, '0 invalid role '||n, 'exam_task' FROM generate_series(1,550) n
+`, tenant)
+	execAuthScopeFixture(t, ctx, db, `
+INSERT INTO role(tenant_id,code,name,scope_type) VALUES
+  ($1,'arbitrator','0 wrong scope','tenant'),
+  ($1,'auditor','0 tenant role','tenant'),
+  ($1,'school_admin','0 school management','school')
+`, tenant)
+	assignable, err := store.ListAssignableRoles(ctx, actor)
+	if err != nil || len(assignable) != 2 || assignable[0].Code != "grader" || assignable[1].Code != "teacher" {
+		t.Fatalf("role listing must filter actor policy before the limit: %+v, %v", assignable, err)
+	}
+	// 历史跨校教师绑定保留在夹具中，确认它不再扩大管理员的实际管理范围。
 	if scope.AllowsSchool(schoolB) || scope.managesSchool(schoolB) || !scope.managesSchool(schoolA) {
 		t.Fatalf("unexpected actual mixed school scope: %#v", scope)
 	}

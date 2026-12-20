@@ -2,6 +2,7 @@ import io
 
 import cv2
 import numpy as np
+from edugrade_worker_runtime import TaskLeaseContext
 from page_processing.config import Config
 from page_processing.runner import Runner
 from PIL import Image
@@ -27,10 +28,10 @@ class TemplateMatchClient:
         self.assets = assets
         self.completed: tuple[str, dict] | None = None
 
-    def download(self, path: str) -> bytes:
+    def download(self, path: str, *, lease: TaskLeaseContext) -> bytes:
         return self.assets[path]
 
-    def complete_template_match(self, run_id: str, payload: dict) -> None:
+    def complete_template_match(self, run_id: str, payload: dict, *, lease: TaskLeaseContext) -> None:
         self.completed = (run_id, payload)
 
 
@@ -56,7 +57,7 @@ def test_runner_matches_first_unbound_page_and_returns_ranked_evidence() -> None
         },
     }
 
-    runner._process_template_match(task)
+    runner._process_template_match(task, TaskLeaseContext(task["id"], task["lease_token"], "page-processing", "worker-1"))
 
     assert client.completed is not None
     run_id, result = client.completed
@@ -88,7 +89,7 @@ def test_runner_matches_single_png_to_second_page_of_same_locked_template() -> N
         },
     }
 
-    runner._process_template_match(task)
+    runner._process_template_match(task, TaskLeaseContext(task["id"], task["lease_token"], "page-processing", "worker-1"))
 
     assert client.completed is not None
     _, result = client.completed

@@ -140,8 +140,7 @@ func TestReadinessConfirmationRollsBackTemplateChangeObservedByFreezeTrigger(t *
 		paperBatch10Step{kind: "query", fragment: "FROM exam_candidate_snapshot candidate", columns: 2, rows: [][]driver.Value{{"student-1", "class-1"}}},
 	)
 	// 确认逻辑会再次读取题目来建立导入伴随快照。
-	questionReads := readinessReviewedConfigurationSteps(t)[4:12]
-	steps = append(steps, questionReads...)
+	steps = append(steps, readinessQuestionListStep(t))
 	var frozen readinessAssessmentFact
 	if err := json.Unmarshal(readinessFactJSON(t, `{"mode":"DUAL_HUMAN","require_evidence":true,"human_review_below_confidence":true}`), &frozen); err != nil {
 		t.Fatal(err)

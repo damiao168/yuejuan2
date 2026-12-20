@@ -1,5 +1,8 @@
 from io import BytesIO
+from unittest.mock import Mock
 
+import pytest
+from edugrade_worker_runtime.images import ImageDimensionsError
 from page_processing import barcode
 from PIL import Image
 
@@ -38,3 +41,15 @@ def test_detect_barcodes_returns_bounded_observation(monkeypatch):
         "polygon": [{"x": 1, "y": 2}, {"x": 10, "y": 2}, {"x": 10, "y": 12}, {"x": 1, "y": 12}],
         "orientation": 90,
     }]
+
+
+def test_barcode_uses_the_configured_page_pixel_limit(monkeypatch):
+    detector = Mock()
+    monkeypatch.setattr(barcode.zxingcpp, "read_barcodes", detector)
+    output = BytesIO()
+    with Image.new("RGB", (20, 20), "white") as image:
+        image.save(output, format="PNG")
+
+    with pytest.raises(ImageDimensionsError):
+        barcode.detect_barcodes(output.getvalue(), max_pixels=399)
+    detector.assert_not_called()

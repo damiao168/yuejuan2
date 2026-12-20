@@ -119,7 +119,7 @@ def main():
     assert raw_output["schema_version"] == "grading-agent-v1"
     assert raw_output["delivery"] == "teacher_suggestion"
     assert raw_output["capability_profile"] == "local-pilot-v1"
-    assert raw_output["telemetry"]["adapter"] == "local_llama_cpp"
+    assert raw_output["telemetry"]["adapter"] == "openai_compatible"
     assert 1 <= raw_output["telemetry"]["attempts"] <= 2
     assert "tenant_id" not in raw_output
     assert "student_id" not in raw_output

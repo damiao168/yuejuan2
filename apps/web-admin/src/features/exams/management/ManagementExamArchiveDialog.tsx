@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Modal, Space } from "antd";
 import { getUserErrorMessage } from "../../../api/client";
 import { archiveManagementExam, checkManagementExamArchive, getManagementExam, managementExamVersion, recoverManagementExamCommand, restoreManagementExam, type ExamArchiveBlocker, type ManagementExam } from "../../../api/exams";
-import { ErrorState, LoadingState } from "../../../components/PageState";
+import { ErrorState, LoadingState } from "../../../components/common/PageState";
 import { examSubjectLabel } from "../../../constants/examStatus";
 import { isManagementCommandUncertain, loadManagementCommand, managementCommandKey, type ManagementArchiveCommand } from "./managementCommand";
 

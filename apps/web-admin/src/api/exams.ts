@@ -1,106 +1,64 @@
+import {
+  EduGradeApi,
+  type CreateExamSessionRequest,
+  type ExamSession as GeneratedExamSession,
+  type ExamSessionSubjectRequest,
+  type ExamSessionChild,
+  type ExamSessionCommand,
+  type ManagementArchiveCommandResult,
+  type ManagementArchiveRequest,
+  type ManagementExam as GeneratedManagementExam,
+  type ManagementExamPage,
+  type ManagementProgress,
+  type ManagementUpdateRequest,
+  type SingleExamCreateRequest,
+  type SingleExamStatusRequest,
+  type SingleExamUpdateRequest,
+  type operations
+} from "@edugrade/sdk";
 import { apiClient } from "./client";
-import { buildQueryString } from "./query";
 
-export type ExamStatus = "draft" | "configured" | "ready" | "collecting" | "grading" | "reviewing" | "finalized" | "published" | "archived";
+const examApi = new EduGradeApi(apiClient);
 
-export type GradingMode = "auto_objective_only" | "ai_assisted" | "human_review_required" | "double_mark" | "blind_double_mark";
+export type ExamStatus = SingleExamStatusRequest["status"];
+export type GradingMode = SingleExamCreateRequest["grading_mode"];
+export type { CandidateRefreshResult } from "@edugrade/sdk";
 
-export interface Exam {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  exam_session_id?: string;
-  exam_session_name?: string;
-  exam_session_grade_id?: string;
-  name: string;
-  subject: string;
-  exam_type: string;
-  total_score: number;
-  // 响应允许服务端新增状态或模式，界面按已知值决定展示和操作入口。
-  status: string;
-  grading_mode: string;
-  appeal_enabled: boolean;
-  publish_policy: string;
-  created_by: string;
-  class_ids: string[];
-  revision: number;
-  created_at?: string;
-}
+// 旧列表允许缺少时间字段。响应的状态和模式仍为字符串，新增值不受写入枚举限制。
+export type Exam = Omit<ExamSessionChild, "created_at" | "updated_at"> & Partial<Pick<ExamSessionChild, "created_at" | "updated_at">>;
 
-export interface ExamListFilter {
-  status?: string;
-  school_id?: string;
-  limit?: number;
-  cursor?: string;
-}
+export type ExamListFilter = NonNullable<operations["listExams"]["args"]["query"]>;
 
-export interface ExamPayload {
-  school_id: string;
-  name: string;
-  subject: string;
-  // 仅兼容旧请求；新建入口不再采集或发送考试类型。
-  exam_type?: string;
-  total_score: number;
-  grading_mode: string;
-  appeal_enabled: boolean;
-  publish_policy: string;
-  class_ids: string[];
-}
+export type ExamPayload = SingleExamCreateRequest;
 
-export interface ExamSessionPayload {
-  creation_mode?: "materials"|"quick"|"template";
-  school_id: string;
-  grade_id: string;
-  template_id?: string;
-  name: string;
-  exam_type?: string;
-  grading_mode: string;
-  appeal_enabled: boolean;
-  publish_policy: string;
-  class_ids: string[];
-  subjects: Array<{
-    subject: string;
-    total_score: number;
-    duration_minutes: number;
-    candidate_rule: string;
-    class_ids: string[];
-    sections?: Array<{ title: string; question_type: string; question_count: number; score_per_question: number }>;
-  }>;
-}
+// 命令号在提交时绑定。表单必须显式提供场次和学科的班级范围。
+type SessionSubject = ExamSessionSubjectRequest & Required<Pick<ExamSessionSubjectRequest, "candidate_rule" | "class_ids">>;
+export type ExamSessionPayload = Omit<CreateExamSessionRequest, "command_id" | "subjects">
+  & Required<Pick<CreateExamSessionRequest, "appeal_enabled" | "class_ids">>
+  & { subjects: SessionSubject[] };
 
-export interface ExamSession {
-  id: string;
-  school_id: string;
-  grade_id: string;
-  template_id?: string;
-  template_version?: number;
-  name: string;
-  exam_type: string;
-  status: string;
-  exams: Exam[];
-}
+// 旧版回执只持有场次摘要，不能要求它补齐新版本的完整场次和学科时间字段。
+export type ExamSession = Pick<GeneratedExamSession,
+  "id" | "school_id" | "grade_id" | "template_id" | "template_version" | "name" | "exam_type" | "status"
+> & { exams: Exam[] };
 
-export interface CandidateRefreshResult {
-  before_count: number;
-  after_count: number;
-  added_count: number;
-  removed_count: number;
-}
-
-export async function listExams(filter: ExamListFilter = {}) {
-  return apiClient.request<{ exams: Exam[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/exams${buildQueryString(filter)}`);
+export async function listExams(filter: ExamListFilter = {}, signal?: AbortSignal): Promise<{ exams: Exam[]; next_cursor?: string; has_more?: boolean }> {
+  // 旧调用以 limit=0 表示使用网关默认分页，生成 SDK 会发送显式零值。
+  return examApi.listExams({ query: { ...filter, limit: filter.limit === 0 ? undefined : filter.limit }, ...(signal ? { signal } : {}) });
 }
 
 /**
  * 考试选择器需要读取全部分页，避免后续页的考试无法进入阅卷、发布或分析。
  * 任一页请求失败或游标异常都会拒绝；调用方不能把已读取的部分考试当作完整列表。
  */
-export async function listAllExams(filter: Omit<ExamListFilter, "limit" | "cursor"> = {}): Promise<{ exams: Exam[] }> {
+export async function listAllExams(filter: Omit<ExamListFilter, "limit" | "cursor"> = {}, signal?: AbortSignal): Promise<{ exams: Exam[] }> {
   const exams = new Map<string, Exam>();
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   while (true) {
-    const page = await listExams({ ...filter, limit: 100, cursor });
+    const page = await listExams({ ...filter, limit: 100, cursor }, signal);
+    // 切换授权后即使上一页已返回，也不能继续读取下一页或交付旧目录。
+    signal?.throwIfAborted();
     for (const exam of page.exams) exams.set(exam.id, exam);
     if (!page.has_more) break;
     // 服务端仍声明有下一页时，空或重复游标代表分页异常，不能静默返回半份列表或反复请求同一页。
@@ -111,142 +69,82 @@ export async function listAllExams(filter: Omit<ExamListFilter, "limit" | "curso
   return { exams: [...exams.values()] };
 }
 
-export async function getExam(id: string) {
-  return apiClient.request<{ exam: Exam }>(`/api/v1/exams/${encodeURIComponent(id)}`);
+export async function getExam(id: string, signal?: AbortSignal) {
+  return examApi.getExam({ path: { id }, ...(signal ? { signal } : {}) });
 }
 
 export async function createExam(payload: ExamPayload) {
-  return apiClient.request<{ exam: Exam }>("/api/v1/exams", {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+  // 旧组织向导的单科创建也经过生产幂等门禁，每次显式提交保留一个请求键。
+  return examApi.createExam({ headers: { "Idempotency-Key": crypto.randomUUID() }, body: payload });
 }
 
-export async function createExamSession(payload: ExamSessionPayload, commandId: string) {
-  return apiClient.request<{ exam_session: ExamSession }>("/api/v1/exam-sessions", {
-    method: "POST",
+export async function createExamSession(payload: ExamSessionPayload, commandId: string): Promise<{ exam_session: ExamSession }> {
+  // 重试沿用持久化的原命令和原正文，保留旧学科载荷中省略的分区字段。
+  return examApi.createExamSession({
     headers: { "Idempotency-Key": commandId },
-    body: JSON.stringify({ ...payload, command_id: commandId })
+    body: { ...payload, command_id: commandId }
   });
 }
 
-export interface ExamSessionCommandResult {
-  command_id: string;
-  status: "not_accepted" | "processing" | "succeeded" | "rejected" | "unknown";
-  http_status?: number;
-  error_code?: string;
-  exam_session?: ExamSession;
+export type ExamSessionCommandResult = Omit<ExamSessionCommand, "exam_session"> & { exam_session?: ExamSession };
+
+export async function recoverExamSessionCommand(commandId: string): Promise<{ command: ExamSessionCommandResult }> {
+  // 通过原命令 ID 读取回执，未决状态由创建页决定是否继续查询。
+  return examApi.recoverExamSessionCommand({ path: { commandId } });
 }
 
-export async function recoverExamSessionCommand(commandId: string) {
-  return apiClient.request<{ command: ExamSessionCommandResult }>(`/api/v1/exam-sessions/commands/${encodeURIComponent(commandId)}`);
+export async function updateExam(id: string, payload: SingleExamUpdateRequest) {
+  return examApi.updateExam({ path: { id }, body: payload });
 }
 
-export async function updateExam(id: string, payload: Partial<ExamPayload> & { expected_revision: number }) {
-  return apiClient.request<{ exam: Exam }>(`/api/v1/exams/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify(payload)
-  });
-}
-
-export async function updateExamStatus(id: string, status: string, expectedRevision: number) {
-  return apiClient.request<{ exam: Exam }>(`/api/v1/exams/${encodeURIComponent(id)}/status`, {
-    method: "POST",
-    body: JSON.stringify({ status, expected_revision: expectedRevision })
-  });
+export async function updateExamStatus(id: string, status: ExamStatus, expectedRevision: number) {
+  return examApi.updateExamStatus({ path: { id }, body: { status, expected_revision: expectedRevision } });
 }
 
 export async function refreshExamCandidates(id: string) {
-  return apiClient.request<{ candidate_refresh: CandidateRefreshResult }>(`/api/v1/exams/${encodeURIComponent(id)}/candidates/refresh`, {
-    method: "POST"
-  });
+  return examApi.refreshExamCandidates({ path: { examId: id } });
 }
 
+/** @deprecated 旧入口不执行归档。整场归档需先检查全部学科，不能用单科修订号自动重试。 */
 export async function archiveExam(id: string, expectedRevision: number) {
-  return apiClient.request<{ exam: Exam }>(`/api/v1/exams/${encodeURIComponent(id)}/archive`, {
-    method: "POST",
-    body: JSON.stringify({ expected_revision: expectedRevision })
-  });
+  return examApi.archiveExam({ path: { id }, body: { expected_revision: expectedRevision } });
 }
 
-export type ManagementExamKind = "session" | "standalone";
+export type ManagementExamKind = GeneratedManagementExam["kind"];
+export type { ManagementArchiveBlocker as ExamArchiveBlocker } from "@edugrade/sdk";
 
-export interface ExamArchiveBlocker {
-  code: string;
-  message: string;
-  exam_id?: string;
-  subject?: string;
-}
+type LegacyOptionalManagementFields = "created_at" | "updated_at" | "legacy_archived" | "archived_subject_ids";
 
-/** 整场查询保留完整学科范围；客户端筛选不能改变编辑或归档对象。 */
-export interface ManagementExam {
-  id: string;
-  kind: ManagementExamKind;
-  school_id: string;
-  grade_id: string;
-  name: string;
-  exam_type: string;
-  revision: number;
-  created_by: string;
-  created_at?: string;
-  updated_at?: string;
-  class_ids: string[];
-  default_class_ids: string[];
-  inherited_subject_ids: string[];
-  exams: Exam[];
-  progress: {
-    status: string;
-    label: string;
-    total_count: number;
-    ready_count: number;
-    published_count: number;
-    grading_complete_count?: number;
-    counts: Record<string, number>;
-    facts_available?: boolean;
+/**
+ * 整场查询保留完整学科范围。沿用旧响应的可选字段，新增进度由界面按已知状态处理。
+ */
+export type ManagementExam = Omit<GeneratedManagementExam, LegacyOptionalManagementFields | "exams" | "progress">
+  & Partial<Pick<GeneratedManagementExam, LegacyOptionalManagementFields>>
+  & {
+    exams: Exam[];
+    progress: Omit<ManagementProgress, "status" | "facts_available"> & { status: string; facts_available?: boolean };
   };
-  archived_at?: string;
-  archived_by?: string;
-  archive_reason?: string;
-  legacy_archived?: boolean;
-  archived_subject_ids?: string[];
-  scope_complete: boolean;
-  can_manage: boolean;
-  can_edit: boolean;
-  can_archive: boolean;
-  can_restore: boolean;
-  archive_blockers?: ExamArchiveBlocker[];
-}
 
-export interface ManagementExamFilter {
-  school_id?: string;
-  grade_id?: string;
-  search?: string;
-  status?: string;
-  archive?: "active" | "archived" | "all";
-  limit?: number;
-  cursor?: string;
-}
+export type ManagementExamFilter = Omit<NonNullable<operations["listManagementExams"]["args"]["query"]>, "exam_type">;
 
-export interface ManagementExamVersion {
-  expected_revision: number;
-  expected_subject_revisions: Record<string, number>;
-}
+export type ManagementExamVersion = Required<Pick<ManagementArchiveRequest, "expected_revision" | "expected_subject_revisions">>;
+export type ManagementExamUpdate = ManagementExamVersion & Pick<ManagementUpdateRequest, "name" | "class_ids">;
 
-export interface ManagementExamUpdate extends ManagementExamVersion {
-  name?: string;
-  class_ids?: string[];
-}
+type ManagementExamList = Partial<Pick<ManagementExamPage, "next_cursor" | "has_more">> & { exams: ManagementExam[] };
+type ManagementExamResult = { exam: ManagementExam };
+// 已有调用方保守处理未决回执，只有确认成功或网关未接收时才会推进操作。
+type ManagementExamCommand = Omit<ManagementArchiveCommandResult, "status" | "exam"> & {
+  status: ManagementArchiveCommandResult["status"] | "processing" | "rejected" | "unknown";
+  exam?: ManagementExam;
+};
 
 export function managementExamVersion(exam: ManagementExam): ManagementExamVersion {
   return { expected_revision: exam.revision, expected_subject_revisions: Object.fromEntries(exam.exams.map((subject) => [subject.id, subject.revision])) };
 }
 
-function managementExamPath(kind: ManagementExamKind, id: string) {
-  return `/api/v1/exam-management/${kind}/${encodeURIComponent(id)}`;
-}
-
-export async function listManagementExams(filter: ManagementExamFilter = {}) {
-  return apiClient.request<{ exams: ManagementExam[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/exam-management${buildQueryString(filter)}`);
+export async function listManagementExams(filter: ManagementExamFilter = {}): Promise<ManagementExamList> {
+  // 旧列表以 limit=0 表示使用网关默认分页，生成客户端会保留显式零值。
+  return examApi.listManagementExams({ query: { ...filter, limit: filter.limit === 0 ? undefined : filter.limit } });
 }
 
 export async function listAllManagementExams(filter: Omit<ManagementExamFilter, "limit" | "cursor"> = {}) {
@@ -265,32 +163,27 @@ export async function listAllManagementExams(filter: Omit<ManagementExamFilter, 
   return { exams: [...exams.values()] };
 }
 
-export async function getManagementExam(kind: ManagementExamKind, id: string) {
-  return apiClient.request<{ exam: ManagementExam }>(managementExamPath(kind, id));
+export async function getManagementExam(kind: ManagementExamKind, id: string): Promise<ManagementExamResult> {
+  return examApi.getManagementExam({ path: { kind, id } });
 }
 
-export async function updateManagementExam(exam: Pick<ManagementExam, "kind" | "id">, payload: ManagementExamUpdate, commandId: string) {
-  return apiClient.request<{ exam: ManagementExam }>(managementExamPath(exam.kind, exam.id), {
-    method: "PATCH", headers: { "Idempotency-Key": commandId }, body: JSON.stringify(payload)
-  });
+export async function updateManagementExam(exam: Pick<ManagementExam, "kind" | "id">, payload: ManagementExamUpdate, commandId: string): Promise<ManagementExamResult> {
+  return examApi.updateManagementExam({ path: exam, headers: { "Idempotency-Key": commandId }, body: payload });
 }
 
 export async function checkManagementExamArchive(exam: Pick<ManagementExam, "kind" | "id">) {
-  return apiClient.request<{ check: { allowed: boolean; blockers: ExamArchiveBlocker[] } }>(`${managementExamPath(exam.kind, exam.id)}/archive-check`);
+  return examApi.checkManagementArchive({ path: exam });
 }
 
-export async function archiveManagementExam(exam: Pick<ManagementExam, "kind" | "id">, version: ManagementExamVersion, commandId: string) {
-  return apiClient.request<{ exam: ManagementExam }>(`${managementExamPath(exam.kind, exam.id)}/archive`, {
-    method: "POST", headers: { "Idempotency-Key": commandId }, body: JSON.stringify({ ...version, command_id: commandId })
-  });
+// 归档和恢复的命令键同时用于网关幂等与业务回执，重试必须继续使用调用方保留的原键。
+export async function archiveManagementExam(exam: Pick<ManagementExam, "kind" | "id">, version: ManagementExamVersion, commandId: string): Promise<ManagementExamResult> {
+  return examApi.archiveManagementExam({ path: exam, headers: { "Idempotency-Key": commandId }, body: { ...version, command_id: commandId } });
 }
 
-export async function restoreManagementExam(exam: Pick<ManagementExam, "kind" | "id">, version: ManagementExamVersion, commandId: string) {
-  return apiClient.request<{ exam: ManagementExam }>(`${managementExamPath(exam.kind, exam.id)}/restore`, {
-    method: "POST", headers: { "Idempotency-Key": commandId }, body: JSON.stringify({ ...version, command_id: commandId })
-  });
+export async function restoreManagementExam(exam: Pick<ManagementExam, "kind" | "id">, version: ManagementExamVersion, commandId: string): Promise<ManagementExamResult> {
+  return examApi.restoreManagementExam({ path: exam, headers: { "Idempotency-Key": commandId }, body: { ...version, command_id: commandId } });
 }
 
-export async function recoverManagementExamCommand(commandId: string) {
-  return apiClient.request<{ command: { command_id: string; status: "not_accepted" | "processing" | "succeeded" | "rejected" | "unknown"; exam?: ManagementExam } }>(`/api/v1/exam-management/commands/${encodeURIComponent(commandId)}`);
+export async function recoverManagementExamCommand(commandId: string): Promise<{ command: ManagementExamCommand }> {
+  return examApi.recoverManagementArchiveCommand({ path: { commandID: commandId } });
 }

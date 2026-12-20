@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WorkbenchHeader, type WorkbenchHeaderProps } from "./WorkbenchHeader";
 
-vi.mock("../../../../components/BackmarkQueue", () => ({ BackmarkQueue: () => <span>退回队列</span> }));
-vi.mock("../../../../components/RegradeQueue", () => ({ RegradeQueue: () => <span>重评队列</span> }));
+vi.mock("./BackmarkQueue", () => ({ BackmarkQueue: () => <span>退回队列</span> }));
+vi.mock("./RegradeQueue", () => ({ RegradeQueue: () => <span>重评队列</span> }));
 
 const noop = async () => undefined;
 const baseProps: WorkbenchHeaderProps = {
@@ -45,12 +45,12 @@ describe("WorkbenchHeader status rendering", () => {
   ] as const)("shows only the notice for the %s draft state", (draftSaveStatus, message) => {
     const html = renderToStaticMarkup(<WorkbenchHeader {...baseProps} draftSaveStatus={draftSaveStatus} />);
     expect(html).toContain(message);
-    expect(html.match(/class="ant-alert-message"/g)).toHaveLength(1);
+    expect(html.match(/role="alert"/g)).toHaveLength(1);
   });
 
   it.each(["idle", "pending", "saving", "saved", "offline", "error"] as const)("keeps %s background draft recovery out of the grading UI", draftSaveStatus => {
     const html = renderToStaticMarkup(<WorkbenchHeader {...baseProps} draftSaveStatus={draftSaveStatus} />);
-    expect(html).not.toContain("ant-alert-message");
+    expect(html).not.toContain('role="alert"');
     expect(html).not.toContain("draft-save-status");
     expect(html).not.toContain("暂存");
   });

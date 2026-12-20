@@ -12,7 +12,7 @@ from .dashscope_native_contract import (
 )
 from .errors import AgentError
 from .managed_model import ManagedNativePaperAdapter
-from .model import LocalLlamaCppAdapter, _decode_structured_content
+from .model import OpenAICompatibleAdapter, _decode_structured_content
 from .template_analysis_diagnostics import capture_provider_response
 
 
@@ -27,7 +27,7 @@ def prepare_template_model(model):
     return model
 
 
-class CompatibleTemplateModel(LocalLlamaCppAdapter):
+class CompatibleTemplateModel(OpenAICompatibleAdapter):
     def __init__(self, model):
         self._provider_response = threading.local()
         super().__init__(model.settings, transport=partial(self._capture_transport, model.transport))

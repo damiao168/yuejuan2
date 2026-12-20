@@ -3,6 +3,7 @@ package subjective
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,13 +11,26 @@ import (
 )
 
 func TestHTTPAdapterV2SendsSanitizedEvidenceAndReturnsOnlyCandidates(t *testing.T) {
+	metadata := loadGradingAgentV2JSON(t, "contract.json")
+	route, ok := metadata["http_route"].(map[string]any)
+	if !ok || metadata["http_route_enabled"] != true {
+		t.Fatal("v2 HTTP route must be declared in the contract")
+	}
+	idempotencyHeader, ok := route["idempotency_header"].(string)
+	if !ok {
+		t.Fatal("v2 idempotency header must be declared in the contract")
+	}
 	var received map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/grading/grade-v2" {
-			t.Fatalf("unexpected route: %s", r.URL.Path)
+		if r.Method != route["method"] || r.URL.Path != route["path"] {
+			t.Errorf("unexpected route: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
 		}
-		if r.Header.Get("Authorization") != "Bearer "+adapterTestToken || r.Header.Get("Idempotency-Key") != "sg-test-request-0001" {
-			t.Fatalf("missing governed request headers: %#v", r.Header)
+		if r.Header.Get("Authorization") != "Bearer "+adapterTestToken || r.Header.Get(idempotencyHeader) != "sg-test-request-0001" {
+			t.Error("missing governed request headers")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Fatal(err)
@@ -43,6 +57,40 @@ func TestHTTPAdapterV2SendsSanitizedEvidenceAndReturnsOnlyCandidates(t *testing.
 	}
 	if output.Telemetry.Usage.InputTokens != 211 || output.Telemetry.Usage.OutputTokens != 34 || output.Telemetry.Usage.TotalTokens != 245 {
 		t.Fatalf("v2 provider usage was not mapped: %#v", output.Telemetry.Usage)
+	}
+}
+
+func TestHTTPAdapterV2ChecksConfiguredNativeProviderIdentity(t *testing.T) {
+	for _, responseAdapter := range []string{"dashscope_native", "openai_compatible"} {
+		t.Run(responseAdapter, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeMathAgentV2Success(t, w, map[string]any{"telemetry": map[string]any{
+					"adapter": responseAdapter, "provider": "aliyun", "deployment": "synthetic-dashscope-test",
+					"region": "cn", "attempts": 1, "repair_attempted": false, "prior_error_codes": []string{}, "elapsed_ms": 1,
+				}})
+			}))
+			defer server.Close()
+			adapter := testHTTPAdapterV2(server.URL)
+			adapter.base.adapterType = "dashscope_native"
+			adapter.base.providerKey = "aliyun"
+			adapter.base.deploymentKey = "synthetic-dashscope-test"
+			adapter.base.deploymentRegion = "cn"
+			input := validMathV2AdapterInput()
+			input.ActiveCrop = ptrResolvedActiveCrop(validResolvedActiveCrop(t))
+
+			// 供应商切换由部署配置生效，候选映射必须带回相同的适配器身份。
+			output, err := adapter.Grade(context.Background(), input)
+			if responseAdapter == adapter.base.adapterType {
+				if err != nil || output.Telemetry.Adapter != responseAdapter {
+					t.Fatalf("configured provider response was rejected: %v", err)
+				}
+				return
+			}
+			var failure *GradingAgentError
+			if !errors.As(err, &failure) || failure.Code != "agent_telemetry_invalid" {
+				t.Fatalf("mismatched provider identity was accepted: %v", err)
+			}
+		})
 	}
 }
 
@@ -82,7 +130,7 @@ func writeMathAgentV2Success(t *testing.T, w http.ResponseWriter, extra map[stri
 		"alternative_solution_candidate": false, "risk_flags": []string{"human_review_required"}, "needs_human_review": true,
 		"model_version": "Qwen/Qwen3-4B-GGUF:Q4_K_M", "prompt_version": "subjective-governed-cn-subject-routing-v6", "rubric_version": "rubric-v3",
 		"capability_profile": "local-pilot-v1", "mock": false,
-		"telemetry": map[string]any{"adapter": "local_llama_cpp", "provider": "local", "deployment": "local-qwen3-4b-q4-k-m", "region": "on_premise", "attempts": 1, "repair_attempted": false, "prior_error_codes": []string{}, "elapsed_ms": 1, "usage": map[string]any{"input_tokens": 211, "cached_input_tokens": 100, "output_tokens": 34, "reasoning_tokens": 5, "total_tokens": 245}},
+		"telemetry": map[string]any{"adapter": "openai_compatible", "provider": "openai_compatible", "deployment": "api-default", "region": "external", "attempts": 1, "repair_attempted": false, "prior_error_codes": []string{}, "elapsed_ms": 1, "usage": map[string]any{"input_tokens": 211, "cached_input_tokens": 100, "output_tokens": 34, "reasoning_tokens": 5, "total_tokens": 245}},
 	}
 	for key, value := range extra {
 		if value == nil {

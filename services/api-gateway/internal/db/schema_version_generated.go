@@ -2,4 +2,7 @@
 
 package db
 
-const RequiredSchemaVersion = "000233"
+const (
+	MinCompatibleSchemaVersion = "000321"
+	MaxSupportedSchemaVersion  = "000321"
+)

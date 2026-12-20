@@ -116,20 +116,22 @@ func TestAutoSubmitDoubleMarkStillWaitsForBothIndependentGrades(t *testing.T) {
 	}
 }
 
+const autoSubmitTaskID = "b985930c-f288-40bc-87de-d771d0a868b9"
+
 func autoSubmitTaskRow(status string) []driver.Value {
 	now := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
-	return []driver.Value{"task", "tenant", "exam", "question", "Q1", "segment", "submission", "ANON", "manual_sample", status, int64(0), "reviewer", "", "single", nil, int64(1), "reviewer", now, now, ""}
+	return []driver.Value{autoSubmitTaskID, "tenant", "exam", "question", "Q1", "segment", "submission", "ANON", "manual_sample", status, int64(0), "reviewer", "", "single", nil, int64(1), "reviewer", now, now, ""}
 }
 
 func TestPostgresAutoSubmitChecksBookmarkAfterParentAndTaskLocks(t *testing.T) {
 	steps := []reviewBatch34Step{
-		{name: "parent identity", fragment: "SELECT scoring_run_id::text FROM review_task", columns: 1, args: []any{"tenant", "task"}, rows: [][]driver.Value{{"run"}}},
+		{name: "parent identity", fragment: "SELECT scoring_run_id::text FROM review_task", columns: 1, args: []any{"tenant", autoSubmitTaskID}, rows: [][]driver.Value{{"run"}}},
 		{name: "parent lock", fragment: "FROM scoring_run", lock: true, columns: 1, args: []any{"tenant", "run"}, rows: [][]driver.Value{{"needs_review"}}},
-		{name: "task lock", fragment: "FROM review_task", lock: true, columns: 20, args: []any{"tenant", "task"}, rows: [][]driver.Value{autoSubmitTaskRow("assigned")}},
-		{name: "active personal mark", fragment: "FROM review_bookmark WHERE tenant_id=$1::uuid AND owner_id=$2::uuid AND review_task_id=$3::uuid AND deleted_at IS NULL", columns: 1, args: []any{"tenant", "reviewer", "task"}, rows: [][]driver.Value{{true}}},
+		{name: "task lock", fragment: "FROM review_task", lock: true, columns: 20, args: []any{"tenant", autoSubmitTaskID}, rows: [][]driver.Value{autoSubmitTaskRow("assigned")}},
+		{name: "active personal mark", fragment: "FROM review_bookmark WHERE tenant_id=$1::uuid AND owner_id=$2::uuid AND review_task_id=$3::uuid AND deleted_at IS NULL", columns: 1, args: []any{"tenant", "reviewer", autoSubmitTaskID}, rows: [][]driver.Value{{true}}},
 	}
 	store, script := openReviewBatch34Store(t, steps)
-	_, err := store.SubmitGrade(context.Background(), "tenant", "task", "reviewer", SubmitGradeInput{AutoSubmit: true, Score: 0, ExpectedRevision: 1})
+	_, err := store.SubmitGrade(context.Background(), "tenant", autoSubmitTaskID, "reviewer", SubmitGradeInput{AutoSubmit: true, Score: 0, ExpectedRevision: 1})
 	if !errors.Is(err, ErrTaskMarked) {
 		t.Fatalf("marked transaction proceeded to grading: %v", err)
 	}
@@ -138,13 +140,13 @@ func TestPostgresAutoSubmitChecksBookmarkAfterParentAndTaskLocks(t *testing.T) {
 
 func TestPostgresAutoSubmitReadsActualSubmittedScoreWithoutGradeWrites(t *testing.T) {
 	steps := []reviewBatch34Step{
-		{name: "parent identity", fragment: "SELECT scoring_run_id::text FROM review_task", columns: 1, args: []any{"tenant", "task"}, rows: [][]driver.Value{{"run"}}},
+		{name: "parent identity", fragment: "SELECT scoring_run_id::text FROM review_task", columns: 1, args: []any{"tenant", autoSubmitTaskID}, rows: [][]driver.Value{{"run"}}},
 		{name: "completed parent lock", fragment: "FROM scoring_run", lock: true, columns: 1, args: []any{"tenant", "run"}, rows: [][]driver.Value{{"completed"}}},
-		{name: "submitted task lock", fragment: "FROM review_task", lock: true, columns: 20, args: []any{"tenant", "task"}, rows: [][]driver.Value{autoSubmitTaskRow("submitted")}},
-		{name: "actual own grade", fragment: "FROM human_grade WHERE tenant_id=$1::uuid AND review_task_id=$2::uuid AND reviewer_id=$3::uuid", columns: 15, args: []any{"tenant", "task", "reviewer"}, rows: [][]driver.Value{{"original-grade", "tenant", "task", "segment", "reviewer", float64(0), float64(5), []byte(`[]`), "", "", "", "", "single", "", time.Now().UTC()}}},
+		{name: "submitted task lock", fragment: "FROM review_task", lock: true, columns: 20, args: []any{"tenant", autoSubmitTaskID}, rows: [][]driver.Value{autoSubmitTaskRow("submitted")}},
+		{name: "actual own grade", fragment: "FROM human_grade WHERE tenant_id=$1::uuid AND review_task_id=$2::uuid AND reviewer_id=$3::uuid", columns: 15, args: []any{"tenant", autoSubmitTaskID, "reviewer"}, rows: [][]driver.Value{{"original-grade", "tenant", autoSubmitTaskID, "segment", "reviewer", float64(0), float64(5), []byte(`[]`), "", "", "", "", "single", "", time.Now().UTC()}}},
 	}
 	store, script := openReviewBatch34Store(t, steps)
-	result, err := store.SubmitGrade(context.Background(), "tenant", "task", "reviewer", SubmitGradeInput{AutoSubmit: true, Score: 5, ExpectedRevision: 99})
+	result, err := store.SubmitGrade(context.Background(), "tenant", autoSubmitTaskID, "reviewer", SubmitGradeInput{AutoSubmit: true, Score: 5, ExpectedRevision: 99})
 	if err != nil || result.Grade.ID != "original-grade" || result.Grade.Score != 0 || result.Task.Status != "submitted" {
 		t.Fatalf("readback accepted new input as a score change: %#v %v", result, err)
 	}

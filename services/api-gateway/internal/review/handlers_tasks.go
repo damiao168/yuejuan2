@@ -166,10 +166,8 @@ func (h *Handler) BatchAssignTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 集合路径没有对象 ID；先核完全部任务，不能在混入外校任务时先分派本校部分。
-	for _, taskID := range input.TaskIDs {
-		if !h.authorizeManagedBodyResource(w, r, "review_task", taskID) {
-			return
-		}
+	if !h.authorizeManagedReviewTasks(w, r, input.TaskIDs) {
+		return
 	}
 	if !h.authorizeReviewAssignee(w, r, user.TenantID, input.AssignedTo) {
 		return

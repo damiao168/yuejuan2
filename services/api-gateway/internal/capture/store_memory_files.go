@@ -2,9 +2,11 @@ package capture
 
 import (
 	"context"
-	"github.com/google/uuid"
 	"sort"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+	"github.com/google/uuid"
 )
 
 // 同一批次内按幂等键复用注册结果，活动文件的哈希重复则标为 duplicate；失败文件可再次上传。
@@ -58,15 +60,37 @@ func (s *MemoryStore) registeredFileStatusLocked(tenantID, batchID, sha256 strin
 }
 
 func (s *MemoryStore) ListFiles(_ context.Context, tenantID, batchID string) ([]File, error) {
+	return s.listFiles(tenantID, batchID, pagination.Cursor{}, 0, false)
+}
+
+func (s *MemoryStore) ListFilesAfter(_ context.Context, tenantID, batchID string, after pagination.Cursor, requestedLimit int, failedOnly bool) ([]File, error) {
+	return s.listFiles(tenantID, batchID, after, min(max(requestedLimit, 1), capturePageMaxLimit+1), failedOnly)
+}
+
+func (s *MemoryStore) listFiles(tenantID, batchID string, after pagination.Cursor, limit int, failedOnly bool) ([]File, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []File{}
 	for _, x := range s.files {
 		if x.TenantID == tenantID && x.CaptureBatchID == batchID && x.Status != memoryExcludedFile {
+			if failedOnly && x.Status != "failed" {
+				continue
+			}
+			if after.ID != "" && (x.CreatedAt.Before(after.CreatedAt) || (x.CreatedAt.Equal(after.CreatedAt) && x.ID <= after.ID)) {
+				continue
+			}
 			out = append(out, x)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 

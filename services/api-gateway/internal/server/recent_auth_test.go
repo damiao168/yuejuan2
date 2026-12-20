@@ -35,7 +35,11 @@ func (s *recentAuthTestStore) FindUserBySession(ctx context.Context, tokenHash s
 		user.Permissions = nil
 	}
 	if s.platformRole {
+		// 平台身份同时绑定保留租户；合成资源范围用于隔离认证时效检查，不代替生产对象授权。
+		user.TenantID = auth.PlatformTenantID
+		user.TenantCode = "platform"
 		user.Roles = []string{"platform_admin"}
+		user.DataScope = map[string]any{"scope": "platform", "synthetic": true}
 	}
 	return user, err
 }

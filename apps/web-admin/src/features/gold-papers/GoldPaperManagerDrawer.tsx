@@ -5,7 +5,7 @@ import { Alert, App, Button, Descriptions, Drawer, Empty, Input, InputNumber, Li
 import type { GoldPaper, GoldPaperVersion } from "@edugrade/sdk";
 import { approveGoldPaperVersion, createGoldPaperVersion, getGoldCoverage, listGoldPapers, retireGoldPaper } from "../../api/goldPapers";
 import { apiClient, getUserErrorMessage } from "../../api/client";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { DeferredMathMarkdown as MathMarkdown } from "../../components/common/DeferredMathMarkdown";
 import { goldCoverageGapLabel, rubricPointsFromSnapshot } from "./goldPaperPresentation";
 
 const statusLabels = { pending_approval: "待审批", active: "已启用", retired: "已退役" } as const;

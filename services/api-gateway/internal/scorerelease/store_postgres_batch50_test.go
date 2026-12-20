@@ -133,6 +133,36 @@ func TestBatch50StudentResultKeepsFrozenReleaseAndHiddenReadBoundary(t *testing.
 	}
 }
 
+func TestStudentPaperPresentationLeavesInvalidGeometryOffPage(t *testing.T) {
+	store := studentBatch50Store(t, []studentBatch50Step{{
+		fragment: "SELECT DISTINCT ON(seg.question_id)",
+		args:     []any{"tenant", "submission"},
+		columns:  4,
+		rows: [][]driver.Value{
+			{"question-1", int64(1), "page-1", []byte(`{"x":"invalid","y":0.2,"width":0.3,"height":0.4}`)},
+			{"question-2", int64(2), "page-2", []byte(`{"x":0.1,"y":0.2,"width":0.3,"height":0.4}`)},
+			{"question-3", int64(3), "page-3", []byte(`null`)},
+			{"question-4", int64(4), "page-4", []byte(`{"width":0.3,"height":0}`)},
+		},
+	}})
+	got, pages, err := store.studentPaperPresentation(t.Context(), "tenant", "submission")
+	want := map[string]studentQuestionPresentation{
+		"question-1": {PageNo: 1, SubmissionPageID: "page-1"},
+		"question-2": {PageNo: 2, SubmissionPageID: "page-2", Geometry: &StudentImageGeometry{X: 0.1, Y: 0.2, Width: 0.3, Height: 0.4}},
+		"question-3": {PageNo: 3, SubmissionPageID: "page-3"},
+		"question-4": {PageNo: 4, SubmissionPageID: "page-4"},
+	}
+	wantPages := []StudentPaperPage{
+		{PageNo: 1, QuestionID: "question-1", SubmissionPageID: "page-1"},
+		{PageNo: 2, QuestionID: "question-2", SubmissionPageID: "page-2"},
+		{PageNo: 3, QuestionID: "question-3", SubmissionPageID: "page-3"},
+		{PageNo: 4, QuestionID: "question-4", SubmissionPageID: "page-4"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(pages, wantPages) {
+		t.Fatalf("student paper presentation=%+v pages=%+v error=%v", got, pages, err)
+	}
+}
+
 func TestBatch50StudentResultKeepsMissingStudentAndMetadataFailures(t *testing.T) {
 	steps := studentBatch50ReadSteps(t, false)[:3]
 	steps[2].rows = nil

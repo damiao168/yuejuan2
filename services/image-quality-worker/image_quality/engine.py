@@ -3,6 +3,11 @@ from __future__ import annotations
 import io
 
 import numpy as np
+from edugrade_worker_runtime.images import (
+    ImageDimensionsError,
+    ImageHeaderError,
+    open_safe_image,
+)
 from PIL import Image, ImageOps
 
 from image_quality.errors import ImageQualityError
@@ -36,21 +41,13 @@ from image_quality.report import (
 )
 from image_quality.schemas import QualityAnalysisResult
 
-MAX_IMAGE_PIXELS = 50_000_000
 LANDSCAPE_ROTATION_RATIO = 1.05
 
 
 def analyze_and_normalize(data: bytes) -> QualityAnalysisResult:
     try:
-        with Image.open(io.BytesIO(data)) as source:
-            if (
-                source.width <= 0
-                or source.height <= 0
-                or source.width * source.height > MAX_IMAGE_PIXELS
-            ):
-                raise ImageQualityError("image_dimensions_out_of_range")
-            # 在完整像素解码前拦截超大尺寸，压缩文件大小不能代表解码后的内存占用。
-            source.load()
+        # WebP 可能在 Pillow 打开时就分配画布，尺寸必须在这之前检查。
+        with open_safe_image(data) as source:
             source_width, source_height = source.size
             source_format = source.format or "unknown"
             source_dpi = _source_dpi(source)
@@ -60,7 +57,10 @@ def analyze_and_normalize(data: bytes) -> QualityAnalysisResult:
                 exif_orientation, source_width, source_height
             )
             normalized_image = ImageOps.exif_transpose(source).convert("RGB")
-    except (OSError, Image.DecompressionBombError) as exc:
+    # 输入错误走现有终止状态，后续质量计算失败仍由 Runner 判断是否重试。
+    except ImageDimensionsError as exc:
+        raise ImageQualityError("image_dimensions_out_of_range") from exc
+    except (OSError, ImageHeaderError, Image.DecompressionBombError) as exc:
         raise ImageQualityError("unreadable_image") from exc
 
     try:

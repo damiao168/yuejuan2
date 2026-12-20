@@ -3,8 +3,8 @@ import { act, lazy, StrictMode, useEffect, useState, type ComponentType, type Re
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteContent } from "./RouteContent";
-import { LoadingState, ErrorState } from "../components/PageState";
-import { usePageLoading, usePageVisible } from "../components/pageReadiness";
+import { LoadingState, ErrorState } from "../components/common/PageState";
+import { usePageLoading, usePageVisible } from "../components/common/pageReadiness";
 
 vi.mock("antd", async () => {
   const { createElement } = await import("react");
@@ -48,6 +48,29 @@ describe("route content loading continuity", () => {
     await act(async () => root.render(<RouteContent locationKey={locationKey} title={title} scopeKey={scopeKey}>{children}</RouteContent>));
     await settle();
   }
+
+  it("已显示的草稿立即导航并返回时保留原节点，无需等待下一轮计时器", async () => {
+    // 冻结计时器，让输入和导航都发生在首次提交后、下一轮任务前。
+    vi.useFakeTimers();
+    const next = controlledPage("尚未到达的目标页");
+    const show = (path: string, page: ReactNode) => act(async () => {
+      root.render(<RouteContent locationKey={path} title="栏目" scopeKey="school:user">{page}</RouteContent>);
+    });
+    try {
+      await show("/edit", <input defaultValue="初始值" />);
+      const editor = host.querySelector("input")!;
+      editor.value = "尚未保存";
+      await show("/next", <next.Page />);
+      expect(editor.isConnected).toBe(true);
+      expect(editor.closest(".route-content-stage")?.hasAttribute("inert")).toBe(true);
+      await show("/edit", <input defaultValue="初始值" />);
+      expect(host.querySelector("input")).toBe(editor);
+      expect(editor.value).toBe("尚未保存");
+    } finally {
+      vi.useRealTimers();
+      await act(async () => next.resolve());
+    }
+  });
 
   it("保留旧页面节点和编辑内容直到新页面就绪，等待期间禁止操作旧页面", async () => {
     const next = controlledPage("新页面");

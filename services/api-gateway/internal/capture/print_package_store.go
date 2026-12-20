@@ -15,6 +15,15 @@ type printPackagePageLayout struct {
 	marks, identity, groups []PrintPackageRegion
 }
 
+const studentPrintBatchJoin = `
+FROM answer_sheet_print_batch b
+JOIN exam e
+  ON e.tenant_id=b.tenant_id AND e.id=b.exam_id AND e.deleted_at IS NULL
+JOIN answer_sheet_template t
+  ON t.tenant_id=b.tenant_id AND t.id=b.template_id AND t.exam_id=b.exam_id
+  AND t.content_hash=b.template_content_hash AND t.status='locked' AND t.deleted_at IS NULL
+`
+
 func (s *PostgresStore) GetStudentPrintPackage(ctx context.Context, tenantID, printBatchID string) (StudentPrintPackage, error) {
 	var out StudentPrintPackage
 	var layoutRaw, printLayoutRaw []byte
@@ -23,12 +32,7 @@ func (s *PostgresStore) GetStudentPrintPackage(ctx context.Context, tenantID, pr
 SELECT
   b.id::text,b.exam_id::text,e.name,b.template_id::text,
   b.template_content_hash,b.key_id,b.issued_at,b.sheet_count,b.page_count,t.layout,b.print_layout
-FROM answer_sheet_print_batch b
-JOIN exam e
-  ON e.tenant_id=b.tenant_id AND e.id=b.exam_id AND e.deleted_at IS NULL
-JOIN answer_sheet_template t
-  ON t.tenant_id=b.tenant_id AND t.id=b.template_id AND t.exam_id=b.exam_id
-  AND t.content_hash=b.template_content_hash AND t.status='locked' AND t.deleted_at IS NULL
+`+studentPrintBatchJoin+`
 WHERE b.tenant_id=$1 AND b.id=$2::uuid
 `, tenantID, printBatchID).Scan(
 		&out.PrintBatchID, &out.ExamID, &out.ExamName, &out.TemplateID,
@@ -110,8 +114,8 @@ ORDER BY sh.ordinal,p.page_no
 
 // 台账数量和模板页数必须先通过边界校验，后面才允许逐页组装可下载包。
 func printPackagePages(layoutRaw []byte, sheetCount, pageCount int) (map[int]printPackagePageLayout, error) {
-	if sheetCount <= 0 || pageCount <= 0 || sheetCount > maxPrintPackagePages/pageCount {
-		return nil, printPackageInputError{fmt.Sprintf("每批最多打印 %d 页，请减少学生人数后分批签发。", maxPrintPackagePages)}
+	if err := validatePrintPackagePageCount(sheetCount, pageCount); err != nil {
+		return nil, err
 	}
 	var layout paper.TemplateLayout
 	if err := json.Unmarshal(layoutRaw, &layout); err != nil || len(layout.Pages) == 0 || len(layout.Pages) != pageCount {
@@ -135,6 +139,13 @@ func printPackagePages(layoutRaw []byte, sheetCount, pageCount int) (map[int]pri
 	return pagesByNumber, nil
 }
 
+func validatePrintPackagePageCount(sheetCount, pageCount int) error {
+	if sheetCount <= 0 || pageCount <= 0 || sheetCount > maxPrintPackagePages/pageCount {
+		return printPackageInputError{fmt.Sprintf("每批最多打印 %d 页，请减少学生人数后分批签发。", maxPrintPackagePages)}
+	}
+	return nil
+}
+
 type printPackageInputError struct{ message string }
 
 func (err printPackageInputError) Error() string { return err.message }
@@ -154,7 +165,7 @@ func (s *PostgresStore) prepareStudentPrintPackageTx(ctx context.Context, tx *sq
 		return nil, err
 	}
 	// 用和下载相同的背景与页面几何做签发预检。失败时整笔签发或补打尚未入账。
-	if err := validatePrintPackageBackgroundAndGeometry(pages, background, layout); err != nil {
+	if err := validatePrintPackageBackgroundAndGeometry(ctx, pages, background, layout); err != nil {
 		return nil, err
 	}
 	return layout, nil

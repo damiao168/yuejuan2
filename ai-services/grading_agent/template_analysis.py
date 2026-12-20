@@ -121,9 +121,10 @@ _REGION_CONFLICT_VERSION = "visible-regions-after-exclusion-v2"
 
 
 class TemplateAnalyzer:
-    def __init__(self, model=None, content_evidence_factory=LocalContentEvidence, *, prompt_variant=None):
+    def __init__(self, model=None, content_evidence_factory=LocalContentEvidence, *, prompt_variant=None, api_ocr_only=False):
         self.model = model
-        self.content_evidence_factory = content_evidence_factory
+        self.api_ocr_only = api_ocr_only
+        self.content_evidence_factory = _geometry_evidence if api_ocr_only else content_evidence_factory
         # 默认使用带内容观察的多模态识别；历史版本仅供部署回退，页面资料不能切换版本。
         self.prompt_variant = (os.getenv("EDUGRADE_TEMPLATE_ANALYSIS_PROMPT_VARIANT", "v7-evidence")
                                if prompt_variant is None else prompt_variant)
@@ -282,7 +283,8 @@ class TemplateAnalyzer:
                             reader = getattr(content_evidence, "static_tokens", None)
                             trace.metadata["omr_layout"] = populate_objective_items(
                                 output["candidates"], image, payload,
-                                tokens=reader() if callable(reader) else (), frames=frames, deadline=started + 58)
+                                tokens=reader() if callable(reader) else (), frames=frames, deadline=started + 58,
+                                label_reader=_no_local_text if self.api_ocr_only else None)
                             measured_ids = set()
                             measured_refs = {}
                             for index in trace.metadata["omr_layout"]["completed_indices"]:
@@ -331,7 +333,8 @@ class TemplateAnalyzer:
             if self.prompt_variant == "v8-layout":
                 reader = getattr(content_evidence, "static_tokens", None)
                 aligned = align_initial_identity_fields(normalized, image, page,
-                    tokens=reader() if callable(reader) else (), deadline=started + 58)
+                    tokens=reader() if callable(reader) else (), deadline=started + 58,
+                    label_reader=_no_local_text if self.api_ocr_only else None)
                 for index in aligned["aligned_indices"]:
                     _reason(normalized[index], "LOCAL_IDENTITY_FIELD_STRUCTURE_ALIGNED")
                     normalized[index]["evidence_refs"].append(
@@ -346,11 +349,12 @@ class TemplateAnalyzer:
                 # 避免对已经有独立证据的同一合题框重复花一次调用。
                 fill_labels = [label for label in payload.get("fill_blank_question_labels", [])
                                if label in payload["question_labels"] and label not in payload.get("objective_question_labels", [])]
-                local, recovery_reasons = discover_fill_regions(
-                    image, page, frames, fill_labels,
-                    observed_fill_labels={label for row in normalized for label in row.get("_fill_parent_labels", [])})
-                reason_codes.extend(recovery_reasons)
-                _merge_local_fill_regions(normalized, local, page)
+                if not self.api_ocr_only:
+                    local, recovery_reasons = discover_fill_regions(
+                        image, page, frames, fill_labels,
+                        observed_fill_labels={label for row in normalized for label in row.get("_fill_parent_labels", [])})
+                    reason_codes.extend(recovery_reasons)
+                    _merge_local_fill_regions(normalized, local, page)
                 hints, hint_reasons = discover_barcode_regions(
                     image, page, frames, ocr=lambda _image: (content_evidence.static_tokens(), None))
                 aligned_codes = _align_existing_discovered_barcodes(hints, normalized)
@@ -368,19 +372,19 @@ class TemplateAnalyzer:
                 trace.metadata["request_count"] = int(attempted) + attempted_count
                 trace.metadata["local_repair"]["applications"] = _apply_repair_batches(
                     normalized, repaired["batches"], payload, frames, page, content_evidence,
-                    barcode_hints=hints, deadline=started + 58)
+                    barcode_hints=hints, deadline=started + 58, api_ocr_only=self.api_ocr_only)
                 # 码定位只是补漏线索；未通过模型复判的线索不变成教师必须处理的区域，无条码页也不报缺失。
                 normalized[:] = [row for row in normalized if not row.get("_barcode_discovery_hint")]
                 reason_codes.extend(repaired["metadata"].get("reason_codes", []))
         if semantic_status == "completed" and review_synthetic_page_partition(normalized, payload["question_labels"], frames):
             reason_codes.append(SYNTHETIC_PARTITION_REASON)
-        if semantic_status == "completed":
+        if semantic_status == "completed" and not self.api_ocr_only:
             # 主校验先撤回错误类别；仅真实字框证据完整的小型禁区才改为说明区，混合作答大框仍保留。
             reason_codes.extend(review_forbidden_regions(image, page, normalized, payload))
         # 本地核验才能排除的说明牌，在精修时仍可能是未知框；排除后再计算空间冲突，避免留下伪冲突。
         # 不清除模型自报或其他校验产生的原因，仍有重叠的实际作答区须继续纠错。
         _review_region_conflicts(normalized, page, semantic_completed=semantic_status == "completed")
-        if semantic_status == "completed" and self.prompt_variant != "v8-layout":
+        if semantic_status == "completed" and self.prompt_variant != "v8-layout" and not self.api_ocr_only:
             # 局部横线 ROI 没有四边闭合框，须在吸附之后追加，避免被重新放大到含禁区的整栏。
             fill_labels = [label for label in payload.get("fill_blank_question_labels", [])
                            if label in payload["question_labels"] and label not in payload.get("objective_question_labels", [])]
@@ -413,7 +417,7 @@ class TemplateAnalyzer:
                 trace.metadata["coverage_repair"] = final_repair["metadata"]
                 trace.metadata["coverage_repair"]["applications"] = _apply_repair_batches(
                     normalized, final_repair["batches"], payload, frames, page, content_evidence,
-                    barcode_hints=hints, deadline=started + 82)
+                    barcode_hints=hints, deadline=started + 82, api_ocr_only=self.api_ocr_only)
                 reason_codes.extend(final_repair["metadata"].get("reason_codes", []))
             _review_region_conflicts(normalized, page, semantic_completed=True)
         _review_question_association_conflicts(normalized)
@@ -443,6 +447,19 @@ class TemplateAnalyzer:
         }
 
 
-def _apply_repair_batches(*args, **kwargs):
+def _no_local_text(_image, *, timeout=None):
+    # 学校模型的观察不能充当独立 OCR 证据。缺少独立文字证据时，观察一致且通过校验的候选仍可自动对应。
+    return [], None
+
+
+def _geometry_evidence(image, page):
+    return LocalContentEvidence(image, page, ocr=_no_local_text)
+
+
+def _align_api_ocr_identity(*args, **kwargs):
+    return align_identity_fields(*args, label_reader=_no_local_text, **kwargs)
+
+
+def _apply_repair_batches(*args, api_ocr_only=False, **kwargs):
     # 保留入口的依赖替换边界；每次调用读取当前校准器，不缓存测试或部署替换前的对象。
-    return _merge_repair_batches(*args, identity_aligner=align_identity_fields, **kwargs)
+    return _merge_repair_batches(*args, identity_aligner=_align_api_ocr_identity if api_ocr_only else align_identity_fields, **kwargs)

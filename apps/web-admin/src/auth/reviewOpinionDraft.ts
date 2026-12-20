@@ -4,10 +4,7 @@ import { loadReviewDraftFallback, removeReviewDraftFallback, saveReviewDraftFall
 
 type OpinionDraft<T> = { revision: number; values: T };
 export type PrivateOpinionDraftKind = "question-appeal" | "legacy-appeal" | "arbitration";
-export function privateOpinionDraftPath(kind: PrivateOpinionDraftKind, recordId: string) {
-  const resources = { "question-appeal": "question-appeals", "legacy-appeal": "appeals", arbitration: "arbitration-tasks" };
-  return `/api/v1/${resources[kind]}/${encodeURIComponent(recordId)}/private-draft`;
-}
+
 function identity(kind: string, recordId: string, source: string) {
   const session = getBusinessCommandSession();
   return session.scope ? { owner: `${session.scope}:${session.generation}`, key: `opinion:${kind}:${recordId}:${source}` } : null;

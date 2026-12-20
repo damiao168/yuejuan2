@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/assessment"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
@@ -98,9 +99,16 @@ type Context struct {
 	Answer             SegmentAnswer
 }
 
+type GradeListFilter struct {
+	// Limit 为零时读取完整历史，供还未请求分页的旧客户端使用。
+	Limit            int
+	After            pagination.Cursor
+	ScoringRunItemID string
+}
+
 type Store interface {
 	RecordAnswer(ctx context.Context, tenantID string, segmentID string, actorID string, input RecordAnswerInput) (SegmentAnswer, error)
 	LoadContext(ctx context.Context, tenantID string, segmentID string) (Context, error)
 	CreateGrade(ctx context.Context, tenantID string, actorID string, grade Grade) (Grade, error)
-	ListGrades(ctx context.Context, tenantID string, segmentID string) ([]Grade, error)
+	ListGrades(ctx context.Context, tenantID string, segmentID string, filter GradeListFilter) ([]Grade, error)
 }

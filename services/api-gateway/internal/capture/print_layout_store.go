@@ -29,11 +29,11 @@ WHERE b.tenant_id=$1 AND b.id=$2::uuid FOR UPDATE OF b NOWAIT`, tenantID, printB
 	if err != nil {
 		return StudentPrintLayout{}, printLayoutWriteError(err)
 	}
+	defer rows.Close()
 	count, allIssued := 0, true
 	for rows.Next() {
 		var status string
 		if err = rows.Scan(&status); err != nil {
-			rows.Close()
 			return StudentPrintLayout{}, printLayoutWriteError(err)
 		}
 		count++

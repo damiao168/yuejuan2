@@ -90,7 +90,7 @@ python -m pytest tests/test_choice_grid.py tests/test_template_analysis.py tests
 
 | 核对内容 | 源码（仓库相对路径） |
 | --- | --- |
-| 工作台入口、未保存提示 | `apps/web-admin/src/pages/AnswerSheetTemplatePage.tsx` |
+| 工作台入口、未保存提示 | `apps/web-admin/src/features/answer-sheet-template/AnswerSheetTemplatePage.tsx` |
 | 上传去重、危险删除与实际页序重排 | `apps/web-admin/src/features/answer-sheet-template/editor/useAnswerSheetSourceUpload.ts`、`useAnswerSheetSourceDelete.ts`、`mergeAnswerSheetSources.ts`、`orderAnswerSheetSourcePages.ts`（同目录） |
 | 身份区识别、保存及独立编辑 | `apps/web-admin/src/features/answer-sheet-template/editor/analyzeTemplatePage.ts`、`useRegionSuggestion.ts`、`templateLayoutReducer.ts`、`identityRegionFields.ts`（同目录），`view/IdentityRegionPanel.tsx`（同 feature 下） |
 | 工具、快捷键、属性与手工编辑 | `apps/web-admin/src/features/answer-sheet-template/view/TemplateWorkspaceView.tsx`、`editor/useRegionEditor.ts`（同 feature 下） |

@@ -37,7 +37,13 @@ func TestEarlyRejectionMetricsDoNotRetainClientPathsOrMethods(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "private-student-") || strings.Contains(rec.Body.String(), "CUSTOM") {
 		t.Fatal("client identifiers leaked into metric labels")
 	}
-	if len(registry.requests) != 3 || len(registry.durations) != 3 || len(registry.errors) > 3 {
-		t.Fatalf("unbounded metric maps: requests=%d durations=%d errors=%d", len(registry.requests), len(registry.durations), len(registry.errors))
+	for prefix, expected := range map[string]int{
+		"\nedugrade_http_requests_total{":                 3,
+		"\nedugrade_http_request_duration_seconds_count{": 3,
+		"\nedugrade_http_errors_total{":                   2,
+	} {
+		if got := strings.Count(rec.Body.String(), prefix); got != expected {
+			t.Errorf("%s series=%d, want %d", strings.TrimSpace(prefix), got, expected)
+		}
 	}
 }

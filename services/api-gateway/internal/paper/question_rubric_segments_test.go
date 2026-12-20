@@ -112,6 +112,7 @@ func TestQuestionRubricDraftUsesTeacherPartitionWithoutChangingSavedSolution(t *
 	})
 	defer server.Close()
 	service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("t", 32), time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	result, err := suggestQuestionMathRubricDraft(context.Background(), store, service, "tenant", "exam", question.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &question, SolutionSegments: segments})
 	if err != nil || result.SuggestedRubricCandidates[0].Points[0].EvidenceStepIDs[0] != "step-1" {
 		t.Fatalf("suggestion did not use newly numbered partition: %#v %v", result, err)
@@ -142,6 +143,7 @@ func TestQuestionRubricDraftPartitionsRawFallbackFormulaWithStableSourceIDs(t *t
 	})
 	defer server.Close()
 	service := &DocumentImportService{parser: NewHTTPDocumentParser(server.URL, strings.Repeat("t", 32), time.Second)}
+	service.WithModelResolver(testRubricDraftModel)
 	if _, err := suggestQuestionMathRubricDraft(context.Background(), store, service, "tenant", "exam", question.ID, QuestionMathRubricDraftInput{ExpectedQuestion: &question, SolutionSegments: segments}); err != nil {
 		t.Fatalf("raw fallback formula partition failed: %v", err)
 	}

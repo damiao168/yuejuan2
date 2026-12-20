@@ -1,5 +1,5 @@
 import { applyReadingSize, readReadingSize } from "@edugrade/design-tokens";
-import { subscribeBeforeUnload } from "@edugrade/sdk";
+import { subscribeBeforeUnload } from "@edugrade/auth-client";
 import { BookOpenCheck, CloudUpload, FileUp, ListChecks, LogIn, ScrollText, Stethoscope } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getUserErrorMessage } from "./api/userError";
@@ -56,6 +56,8 @@ export function useDesktopApp() {
   const [readingSize, setReadingSize] = useState(readReadingSize);
   useEffect(() => { applyReadingSize(readingSize); }, [readingSize]);
   const [workspace, setWorkspace] = useState<WorkspaceKey>("connect");
+  const expiredWorkspace = useRef<{ workspace: WorkspaceKey; account: string } | null>(null);
+  const lastOnlineAccount = useRef("");
   const [offlineTaskId, setOfflineTaskId] = useState("");
   const [offlineDrafts, setOfflineDrafts] = useState<OfflineDraftEnvelope[]>([]);
   const [offlineQueueError, setOfflineQueueError] = useState<string | null>(null);
@@ -92,11 +94,37 @@ export function useDesktopApp() {
   const {
     client, serverUrl, setServerUrl, confirmServerUrl, tenantCode, setTenantCode, username, setUsername,
     password, setPassword, rememberLogin, setRememberLogin, credentialStoreMessage,
-    credentialStoreReady, token, expiresAt, user, authError, isLoggingIn, isLoggingOut, durableScopeKey,
+    credentialStoreReady, token, expiresAt, user, authError, sessionExpired, isLoggingIn, isLoggingOut, durableScopeKey,
     handleLogin, handleLogout, handleForgetStoredLogin, handleCheckSession,
     enableOfflineAccess, setEnableOfflineAccess, offlineAccess, offlineAccessMessage, offlineUnlocked, handleUnlockOffline,
+    rememberedAccounts, selectedAccount, selectRememberedAccount, handleSavedLogin,
     handleRenewOfflineAccess, editorAccountKey = durableScopeKey
   } = useDesktopSession(defaultServer, logEvent);
+  useEffect(() => {
+    // 只保留工作区入口。新租约重新加载数据，其他账号从任务列表开始。
+    if (sessionExpired && !expiredWorkspace.current) {
+      expiredWorkspace.current = { workspace, account: lastOnlineAccount.current };
+      setWorkspace("connect");
+      return;
+    }
+    if (!token) return;
+    lastOnlineAccount.current = editorAccountKey;
+    const pending = expiredWorkspace.current;
+    if (!pending) return;
+    expiredWorkspace.current = null;
+    // 用户也可能先解锁本机草稿，再从该工作区续期。续期继续停留在编辑器。
+    if (workspace === "connect") {
+      setWorkspace(pending.account === editorAccountKey && pending.workspace !== "connect" ? pending.workspace : "tasks");
+    }
+  }, [editorAccountKey, sessionExpired, token, workspace]);
+
+  async function loginToWorkspace(login: () => Promise<boolean>) {
+    // 按点击时的恢复状态选定导航来源，等待凭据写入期间恢复 effect 可能已经消费了入口。
+    const restoring = expiredWorkspace.current !== null;
+    const success = await login();
+    if (success && !restoring) setWorkspace("tasks");
+    return success;
+  }
   const {
     capabilities, diagnostics, localCacheSecurity, serviceStatus, isCheckingServiceStatus,
     diagnosticError, setDiagnosticError, refreshCapabilities, saveServerForSession,
@@ -187,9 +215,10 @@ export function useDesktopApp() {
     setUsername, password, setPassword, rememberLogin,
     setRememberLogin, credentialStoreMessage, credentialStoreReady, token,
     expiresAt, user, authError, isLoggingIn,
-    isLoggingOut, durableScopeKey, handleLogin, handleLogout,
+    isLoggingOut, durableScopeKey, handleLogin: () => loginToWorkspace(handleLogin), handleLogout,
     handleForgetStoredLogin, handleCheckSession, enableOfflineAccess, setEnableOfflineAccess,
     offlineAccess, offlineAccessMessage, offlineUnlocked, handleUnlockOffline,
+    rememberedAccounts, selectedAccount, selectRememberedAccount, handleSavedLogin: () => loginToWorkspace(handleSavedLogin),
     handleRenewOfflineAccess, editorAccountKey, capabilities, diagnostics,
     localCacheSecurity, serviceStatus, isCheckingServiceStatus, diagnosticError,
     setDiagnosticError, refreshCapabilities, saveServerForSession, handleHealthCheck,

@@ -1,6 +1,6 @@
 import { Button, Drawer, Input } from 'antd';
 import { Trash2 } from 'lucide-react';
-import { StatusTag } from '../../../components/StatusTag';
+import { StatusTag } from '../../../components/common/StatusTag';
 import { CalibrationPanel, OMRProfilePanel } from './OMRCalibrationView';
 import { StudentPrintPanel } from './StudentPrintingView';
 import { normalizeIdentityRegionLabel } from '../editor/identityRegionFields';

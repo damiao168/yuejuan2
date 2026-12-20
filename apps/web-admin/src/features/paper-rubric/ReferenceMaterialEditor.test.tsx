@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setBusinessCommandScope } from "../../api/businessCommand";
 import * as api from "../../api/referenceMaterials";
-import { ProtectedReferenceImage, ReferenceMaterialEditor, orderReferenceItems, validReferenceBox, validReferenceSelection } from "./ReferenceMaterialEditor";
+import { ProtectedReferenceImage } from "../shared/ProtectedReferenceImage";
+import { ReferenceMaterialEditor, orderReferenceItems, validReferenceBox, validReferenceSelection } from "./ReferenceMaterialEditor";
 import type { QuestionSaveParticipant, RegisterQuestionSaveParticipant } from "./questionSaveParticipant";
 
 vi.mock("../../api/referenceMaterials", () => ({

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { installApiMocks } from "../fixtures/apiMocks";
+import { selectModelSupplier } from "./platform-model-config.helpers";
 
 test("未保存草稿超过两分钟后自动清除", async ({ page }) => {
   await installApiMocks(page, { role: "platform_admin", initiallyAuthenticated: true });
@@ -11,8 +12,7 @@ test("未保存草稿超过两分钟后自动清除", async ({ page }) => {
   await page.clock.install();
 
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "DeepSeek" }).click();
+  await selectModelSupplier(page.getByRole("dialog"), "DeepSeek");
   await page.getByLabel("API Key").fill("expiring-draft-secret-at-least-16");
   await page.getByLabel("模型名称").fill("expiring-draft-model");
   await page.getByRole("button", { name: "关闭", exact: true }).click();
@@ -38,13 +38,12 @@ test("新建草稿按学校隔离且页面重新加载后清除密钥", async ({
   await page.goto("/#/platform/model-config");
 
   await page.getByRole("button", { name: "添加模型" }).click();
-  await page.getByLabel("供应商").click();
-  await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "DeepSeek" }).click();
+  await selectModelSupplier(page.getByRole("dialog"), "DeepSeek");
   await page.getByLabel("API Key").fill("school-a-draft-secret-at-least-16");
   await page.getByLabel("模型名称").fill("school-a-draft-model");
   await page.getByRole("button", { name: "关闭", exact: true }).click();
 
-  const schoolSelect = page.locator(".platform-model-school-select .ant-select-selector");
+  const schoolSelect = page.getByRole("combobox", { name: "配置学校", exact: true });
   await schoolSelect.click();
   await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content", { hasText: "乙学校 · B" }).click();
   await page.getByRole("button", { name: "添加模型" }).click();

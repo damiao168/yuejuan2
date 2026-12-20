@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Input, InputNumber, Space } from "antd";
 import type { Question, RubricDraftJob, RubricPoint } from "../../api/papers";
 import { getUserErrorMessage } from "../../api/client";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { rubricSolutionSources, type RubricSolutionLine, type RubricSolutionSource } from "./rubricSolutionLines";
 import { lineFromSpans, proposedSolutionGroups, reindexSolutionLines } from "./rubricSegmentation";
 import { rubricJobActive, rubricJobLabel, rubricJobMatches, usePaperRubricJobs } from "./PaperRubricJobs";

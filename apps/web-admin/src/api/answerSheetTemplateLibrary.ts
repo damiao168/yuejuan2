@@ -1,58 +1,38 @@
+import {
+  EduGradeApi, type AnswerSheetTemplateLibraryInstance, type AnswerSheetTemplateLibraryResolution,
+  type AnswerSheetTemplateLibraryVersion, type PublishAnswerSheetTemplateRequest
+} from "@edugrade/sdk";
 import { apiClient } from "./client";
-import type { AnswerSheetTemplate, TemplateLayout } from "./configuration";
+import type { AnswerSheetTemplate } from "./configuration";
 import type { PaperVersion } from "./papers";
 
-export interface AnswerSheetTemplateLibrary {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  name: string;
-  version_no: number;
-  page_count: number;
-  layout: Omit<TemplateLayout, "pages"> & { pages: Array<Omit<TemplateLayout["pages"][number], "question_regions"> & {
-    question_regions: Array<Omit<TemplateLayout["pages"][number]["question_regions"][number], "question_id"> & { question_no: string; question_type?: string }>;
-  }> };
-  source_sha256: string;
-  content_hash: string;
-  reviewed_by: string;
-  reviewed_at: string;
+const generatedApi = new EduGradeApi(apiClient);
+
+export type AnswerSheetTemplateLibrary = AnswerSheetTemplateLibraryVersion;
+
+// 旧模板实例沿用编辑器的模板和试卷类型，允许缺少纸张用途和底图存储位置。
+export type TemplateLibraryInstance = Pick<AnswerSheetTemplateLibraryInstance, "reused">
+  & { template: AnswerSheetTemplate; paper: PaperVersion };
+export type TemplateLibraryResolution = Omit<AnswerSheetTemplateLibraryResolution, "instance">
+  & { instance?: TemplateLibraryInstance };
+
+export function listAnswerSheetTemplateLibrary(examId: string, signal?: AbortSignal): Promise<{ libraries: AnswerSheetTemplateLibrary[] }> {
+  return generatedApi.listAnswerSheetTemplateLibrary({ path: { examId }, signal });
 }
 
-export interface TemplateLibraryInstance {
-  template: AnswerSheetTemplate;
-  paper: PaperVersion;
-  reused: boolean;
-}
-
-export interface TemplateLibraryResolution {
-  status: "matched" | "unknown" | "ambiguous";
-  candidates: AnswerSheetTemplateLibrary[];
-  instance?: TemplateLibraryInstance;
-}
-
-export function listAnswerSheetTemplateLibrary(examId: string, signal?: AbortSignal) {
-  return apiClient.request<{ libraries: AnswerSheetTemplateLibrary[] }>(`/api/v1/exams/${encodeURIComponent(examId)}/answer-sheet-template-library`, { signal });
-}
-
-export function publishAnswerSheetTemplate(templateId: string, payload: {
-  name: string;
-  expected_revision: number;
-  confirmed_blank_reference: boolean;
-  confirmed_reusable_layout: boolean;
-}, idempotencyKey: string) {
-  return apiClient.request<{ library: AnswerSheetTemplateLibrary }>(`/api/v1/answer-sheet-templates/${encodeURIComponent(templateId)}/library`, {
-    method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload)
+export function publishAnswerSheetTemplate(templateId: string, payload: PublishAnswerSheetTemplateRequest, idempotencyKey: string): Promise<{ library: AnswerSheetTemplateLibrary }> {
+  // 收录超时后，调用方会用原键重试同一模板快照，以便网关重放响应。
+  return generatedApi.publishAnswerSheetTemplateToLibrary({
+    path: { id: templateId }, headers: { "Idempotency-Key": idempotencyKey }, body: payload
   });
 }
 
-export function instantiateAnswerSheetTemplate(examId: string, libraryId: string) {
-  return apiClient.request<TemplateLibraryInstance>(`/api/v1/exams/${encodeURIComponent(examId)}/answer-sheet-template-library/${encodeURIComponent(libraryId)}/instantiate`, {
-    method: "POST", body: "{}"
-  });
+export function instantiateAnswerSheetTemplate(examId: string, libraryId: string): Promise<TemplateLibraryInstance> {
+  // 中间件以请求体计算幂等指纹，实例化继续发送原有空对象。
+  return generatedApi.instantiateAnswerSheetTemplateLibrary({ path: { examId, libraryId }, body: {} }) as Promise<TemplateLibraryInstance>;
 }
 
-export function resolveAnswerSheetTemplate(examId: string, paperId: string) {
-  return apiClient.request<TemplateLibraryResolution>(`/api/v1/exams/${encodeURIComponent(examId)}/answer-sheet-template-library/resolve`, {
-    method: "POST", body: JSON.stringify({ exam_paper_id: paperId })
-  });
+export function resolveAnswerSheetTemplate(examId: string, paperId: string): Promise<TemplateLibraryResolution> {
+  // 命中时返回同一种考试模板。编辑器沿用现有版面类型，包括 SDK 用开放对象描述的 OMR 配置。
+  return generatedApi.resolveAnswerSheetTemplateLibrary({ path: { examId }, body: { exam_paper_id: paperId } }) as Promise<TemplateLibraryResolution>;
 }

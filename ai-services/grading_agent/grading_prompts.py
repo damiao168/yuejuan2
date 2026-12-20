@@ -9,19 +9,8 @@ from pathlib import Path
 from typing import ClassVar
 
 from .errors import AgentError
+from .grading_taxonomy_generated import MODEL_RISK_FLAG_MAP
 from .question_context import QUESTION_CONTEXT_MANIFEST, QUESTION_CONTEXT_PROMPT_VERSION
-
-MODEL_RISK_FLAGS = [
-    "OCR_LOW_CONFIDENCE",
-    "OCR_TEXT_EMPTY_REVIEW_REQUIRED",
-    "AMBIGUOUS_ANSWER",
-    "INSUFFICIENT_EVIDENCE",
-    "POSSIBLE_OFF_TOPIC",
-    "SCORE_NEEDS_REVIEW",
-    "SCHEMA_REPAIRED",
-    "PROMPT_INJECTION_SUSPECTED",
-    "HUMAN_REVIEW_REQUIRED",
-]
 
 
 def grading_output_schema(grading_request):
@@ -107,7 +96,7 @@ def grading_output_schema(grading_request):
             "risk_flags": {
                 "type": "array",
                 "uniqueItems": True,
-                "items": {"type": "string", "enum": MODEL_RISK_FLAGS},
+                "items": {"type": "string", "enum": list(MODEL_RISK_FLAG_MAP)},
             },
             "needs_human_review": {"type": "boolean"},
             "student_feedback": {"type": "string", "minLength": 1},

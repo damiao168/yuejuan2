@@ -3,6 +3,8 @@ package score
 import (
 	"context"
 	"database/sql"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/score/autoprep"
 )
 
@@ -42,44 +44,56 @@ func (s *PostgresStore) qualityReportTx(ctx context.Context, tx *sql.Tx, tenantI
 // 准备成功后会确认全部待确认总分，所以不报 grades_not_confirmed。准备做不到的事实仍照常报告。
 func (s *PostgresStore) qualityReportModeTx(ctx context.Context, tx *sql.Tx, tenantID string, examID string, requirePendingPublish bool, prepared bool) (QualityReport, error) {
 	issues := []QualityIssue{}
+	// 原来的文本等值检查遇到非规范 UUID 应零匹配，改用 NULL 保留这一点。
+	// 收卷和名册原来按 UUID 比较，仍使用原参数。
+	var examFilter any
+	if db.IsCanonicalUUID(examID) {
+		examFilter = examID
+	}
 	// 取消评分会保留任务历史；只统计仍可处理的状态，不能把已取消任务重新算作发布待办。
 	checks := []struct {
 		code    string
 		message string
 		query   string
+		examArg any
 	}{
 		{
 			code:    "capture_collection_incomplete",
 			message: "finish collecting answer sheets and verify absentees before publishing",
 			query:   autoprep.CollectionIncompleteQuery,
+			examArg: examID,
 		},
 		{
 			code:    "unfinished_review_tasks",
 			message: "there are unfinished review tasks",
 			query: `SELECT COUNT(*) FROM review_task
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL AND status IN ('pending', 'assigned', 'in_progress', 'returned')`,
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL AND status IN ('pending', 'assigned', 'in_progress', 'returned')`,
+			examArg: examFilter,
 		},
 		{
 			code:    "unfinished_arbitration_tasks",
 			message: "there are unfinished arbitration tasks",
 			query: `SELECT COUNT(*) FROM arbitration_task
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL AND status IN ('pending', 'assigned')`,
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL AND status IN ('pending', 'assigned')`,
+			examArg: examFilter,
 		},
 		{
 			code:    "ocr_failed_unhandled",
 			message: "there are failed OCR tasks",
 			query: `SELECT COUNT(*) FROM ocr_task ot
 JOIN submission sub ON sub.tenant_id = ot.tenant_id AND sub.id = ot.submission_id AND sub.deleted_at IS NULL
-WHERE ot.tenant_id = $1 AND sub.exam_id::text = $2 AND ot.deleted_at IS NULL AND ot.status = 'failed'`,
+WHERE ot.tenant_id = $1 AND sub.exam_id = $2::uuid AND ot.deleted_at IS NULL AND ot.status = 'failed'`,
+			examArg: examFilter,
 		},
 		{
 			code:    "missing_final_grades",
 			message: "there are answer segments without final grades",
 			query:   missingFinalGradesQuery(prepared),
+			examArg: examFilter,
 		},
 	}
 	for _, check := range checks {
-		count, err := scalarCountTx(ctx, tx, check.query, tenantID, examID)
+		count, err := scalarCountTx(ctx, tx, check.query, tenantID, check.examArg)
 		if err != nil {
 			return QualityReport{}, err
 		}
@@ -181,7 +195,7 @@ WHERE sub.tenant_id = $1::uuid AND sub.exam_id = $2::uuid AND sub.deleted_at IS 
 		}
 		if !prepared {
 			unconfirmed, err := scalarCountTx(ctx, tx, `SELECT COUNT(*) FROM submission_grade
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL AND status NOT IN ('confirmed', 'pending_publish', 'published', 'locked')`, tenantID, examID)
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL AND status NOT IN ('confirmed', 'pending_publish', 'published', 'locked')`, tenantID, examFilter)
 			if err != nil {
 				return QualityReport{}, err
 			}
@@ -197,7 +211,7 @@ WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL AND status NO
 func missingFinalGradesQuery(prepared bool) string {
 	const strict = `SELECT COUNT(*) FROM answer_segment seg
 WHERE seg.tenant_id = $1 AND EXISTS (
-  SELECT 1 FROM submission sub WHERE sub.tenant_id = seg.tenant_id AND sub.id = seg.submission_id AND sub.exam_id::text = $2 AND sub.deleted_at IS NULL
+  SELECT 1 FROM submission sub WHERE sub.tenant_id = seg.tenant_id AND sub.id = seg.submission_id AND sub.exam_id = $2::uuid AND sub.deleted_at IS NULL
 )
 AND seg.deleted_at IS NULL
 AND NOT EXISTS (

@@ -84,7 +84,6 @@ const expectedCommands = new Set([
   "begin_spool_local_asset",
   "bind_durable_session",
   "authorize_offline_access",
-  "read_offline_access",
   "unlock_offline_access",
   "revoke_offline_access",
   "capability_statuses",
@@ -95,6 +94,7 @@ const expectedCommands = new Set([
   "delete_desktop_credentials",
   "delete_scanner_profile",
   "list_durable_drafts",
+  "list_desktop_accounts",
   "list_durable_scan_queue",
   "list_scanner_devices",
   "list_scanner_profiles",
@@ -124,6 +124,10 @@ async function inspectSources(directory) {
     }
     if (!/\.(?:ts|tsx)$/.test(entry.name)) continue;
     const source = await readFile(path, "utf8");
+    if (path !== join(appRoot, "src", "lib", "nativeInvoke.ts") && !/\.test\.(?:ts|tsx)$/.test(entry.name)
+        && /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)["']@tauri-apps\/api\/core["']/.test(source)) {
+      fail(`${path} imports the Tauri core directly; use the generated IPC signatures`);
+    }
     for (const match of source.matchAll(/\b(?:invoke|invokeOptional|invokeScoped)(?:<[^>]+>)?\(\s*["']([^"']+)["']/g)) {
       invokedCommands.add(match[1]);
     }

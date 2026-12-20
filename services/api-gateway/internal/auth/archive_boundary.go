@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
@@ -33,11 +35,17 @@ func checkExamArchiveBoundary(resolver ResourceBoundaryResolver, w http.Response
 		return true
 	}
 	archived, err := archiveResolver.IsExamArchived(r.Context(), scope.TenantID, boundary.ExamID)
+	// 退役入口仍要求学校管理权限。归档考试可查看退役提示，已删除的考试无法提供迁移链接。
+	retiredSegmentWrite := r.Pattern == "POST /api/v1/submissions/{id}/segment-answers"
+	if retiredSegmentWrite && errors.Is(err, sql.ErrNoRows) {
+		httpx.Error(w, r, http.StatusNotFound, "resource_not_found", "resource not found")
+		return false
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "exam_archive_lookup_failed", "暂无法确认考试归档状态，请稍后重试")
 		return false
 	}
-	if archived {
+	if archived && !retiredSegmentWrite {
 		httpx.Error(w, r, http.StatusConflict, "exam_archived", "考试已归档，当前业务内容只读；请到考试管理查看恢复条件")
 		return false
 	}

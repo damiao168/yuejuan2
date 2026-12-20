@@ -11,6 +11,29 @@ import { buildRouteCoverage } from "../update-api-route-coverage.mjs";
 import { schemaToType } from "../lib/openapi-sdk.mjs";
 import { changedGenerated } from "./check-generated-contracts.mjs";
 
+test("production image default target cannot include the STORY-060 fixture runner", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const dockerfile = fs.readFileSync(path.join(root, "services/api-gateway/Dockerfile"), "utf8");
+  const stages = [...dockerfile.matchAll(/^FROM (\S+) AS ([\w-]+)\s*$/gm)];
+  const stageNames = new Set(stages.map((stage) => stage[2]));
+  const dependencies = new Map(stages.map((stage, index) => {
+    const body = dockerfile.slice(stage.index, stages[index + 1]?.index);
+    return [stage[2], [stage[1], ...[...body.matchAll(/^COPY --from=([\w-]+)/gm)].map((copy) => copy[1])].filter((name) => stageNames.has(name))];
+  }));
+  assert.equal(stages.at(-1)?.[2], "runtime", "ordinary builds and releases must keep the production target as default");
+  const reachable = new Set();
+  const visit = (name) => {
+    if (reachable.has(name)) return;
+    reachable.add(name);
+    for (const dependency of dependencies.get(name) ?? []) visit(dependency);
+  };
+  visit("runtime");
+  assert.ok(!reachable.has("story060-provision") && !reachable.has("story060-builder"), "production stage must not depend on fixture stages");
+  assert.ok(stageNames.has("story060-provision"), "isolated E2E builds need an explicit fixture target");
+  const productionMain = fs.readFileSync(path.join(root, "services/api-gateway/cmd/api-gateway/main.go"), "utf8");
+  assert.doesNotMatch(productionMain, /Story060|story060/);
+});
+
 test("exam grading AI plan routes contract their scoped reads, admin writes and probe failures", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const spec = JSON.parse(fs.readFileSync(path.join(root, "services/api-gateway/openapi/edugrade-api.openapi.json"), "utf8"));
@@ -254,4 +277,77 @@ test("route coverage preserves exact approvals, duplicate checks and stale appro
   fs.writeFileSync(exceptionsPath, JSON.stringify({ policies: [policy] }));
   fs.writeFileSync(path.join(gatewayRoot, "duplicate.go"), 'package gateway\nfunc other() { mux.Handle("GET /contracted", handler) }\n');
   assert.throws(() => buildRouteCoverage(options), /duplicate registered routes: GET \/contracted/);
+});
+
+test("HandleFunc registrations use the same OpenAPI, exact approval and duplicate rules", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "edugrade-handlefunc-coverage-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const gatewayRoot = path.join(root, "gateway");
+  const openapiPath = path.join(root, "openapi.json");
+  const exceptionsPath = path.join(root, "exceptions.json");
+  fs.mkdirSync(gatewayRoot);
+  fs.writeFileSync(path.join(gatewayRoot, "routes.go"), `package gateway
+func register() {
+  // mux.HandleFunc("GET /comment-only", handler)
+  arbitraryReceiver.HandleFunc(
+    \`POST /signed-callback\`, callback)
+  metricsMux . HandleFunc ( "GET /health", health)
+}
+`);
+  fs.writeFileSync(path.join(gatewayRoot, "routes_test.go"), 'package gateway\nfunc fixture() { mux.Handle("GET /test-only", handler) }\n');
+  fs.writeFileSync(openapiPath, JSON.stringify({ paths: { "/signed-callback": { post: { operationId: "recordFact" } } } }));
+  fs.writeFileSync(exceptionsPath, JSON.stringify({ policies: [] }));
+  const options = { root, gatewayRoot, openapiPath, exceptionsPath };
+  assert.throws(() => buildRouteCoverage(options), /unapproved registered route without OpenAPI contract: GET \/health/);
+  const policy = {
+    id: "reviewed-health", interface_category: "operational", contract_carrier: "health tests",
+    exception_scope: "exact health fixture", owner: "test", review_after: "2026-12-31",
+    reason: "reviewed health fixture", routes: ["GET /health"],
+  };
+  fs.writeFileSync(exceptionsPath, JSON.stringify({ policies: [policy] }));
+  const coverage = buildRouteCoverage(options);
+  assert.deepEqual(coverage.counts, { registered: 2, openapi: 1, registered_gaps: 1 });
+  assert.equal(coverage.routes.find((route) => route.path === "/signed-callback").operation_id, "recordFact");
+  assert.equal(coverage.routes.find((route) => route.path === "/health").exception_policy, "reviewed-health");
+  fs.writeFileSync(path.join(gatewayRoot, "duplicate.go"), 'package gateway\nfunc duplicate() { mux.Handle("GET /health", handler) }\n');
+  assert.throws(() => buildRouteCoverage(options), /duplicate registered routes: GET \/health/);
+  fs.unlinkSync(path.join(gatewayRoot, "duplicate.go"));
+  fs.writeFileSync(path.join(gatewayRoot, "routes.go"), "package gateway\nfunc register() { mux.HandleFunc(dynamicPattern, callback) }\n");
+  assert.throws(() => buildRouteCoverage(options), /Go route inventory failed: gateway\/routes\.go: dynamic route pattern/);
+  fs.writeFileSync(path.join(gatewayRoot, "routes.go"), 'package gateway\nfunc register() { mux.HandleFunc("POST /signed-callback", callback) }\n');
+  assert.throws(() => buildRouteCoverage(options), /stale registered-gap approvals.*GET \/health/);
+});
+
+test("health probes and signed material callbacks retain their actual contract owners", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const coverage = buildRouteCoverage({
+    root,
+    gatewayRoot: path.join(root, "services/api-gateway/internal"),
+    openapiPath: path.join(root, "services/api-gateway/openapi/edugrade-api.openapi.json"),
+    exceptionsPath: path.join(root, "contracts/openapi/registered-route-exceptions.json"),
+  });
+  const callback = coverage.routes.find((route) => route.path === "/api/v1/internal/subjective-grading/runs/{runId}/material-permits/{permitId}/record");
+  assert.equal(callback?.coverage, "openapi");
+  assert.equal(callback.operation_id, "recordMaterialExecutionFact");
+  assert.equal(callback.exception_policy, undefined);
+  // 桌面端在登录前检查服务地址。此入口需有匿名 JSON 契约，不能继承默认会话认证。
+  const health = coverage.routes.find((entry) => entry.path === "/health" && entry.method === "GET");
+  assert.equal(health?.coverage, "openapi");
+  assert.equal(health.operation_id, "getGatewayHealth");
+  assert.equal(health.exception_policy, undefined);
+  const spec = JSON.parse(fs.readFileSync(path.join(root, "services/api-gateway/openapi/edugrade-api.openapi.json"), "utf8"));
+  const operation = spec.paths["/health"].get;
+  assert.deepEqual(operation.security, []);
+  assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/GatewayHealthResponse");
+  const schema = spec.components.schemas.GatewayHealthResponse;
+  assert.deepEqual(new Set(schema.required), new Set(["status", "health", "service"]));
+  assert.equal(schema.properties.status.const, "ok");
+  assert.equal(schema.properties.health.const, "healthy");
+  assert.equal(schema.properties.service.type, "string");
+  for (const probe of ["/health/live", "/health/ready", "/ready", "/metrics"]) {
+    const route = coverage.routes.find((entry) => entry.path === probe && entry.method === "GET");
+    assert.equal(route?.coverage, "registered-gap");
+    assert.equal(route.interface_category, "operational");
+    assert.equal(route.exception_policy, "ops-endpoints-v1");
+  }
 });

@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { ReviewAnnotationCanvasControls } from "../../../../components/features/review-annotation";
+import type { ReviewAnnotationCanvasControls } from "../../../review-annotation";
 
 type Point = { x: number; y: number };
 interface Props {

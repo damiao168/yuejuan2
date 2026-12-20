@@ -23,12 +23,23 @@ jobs:
         with:
           node-version: 24
       - run: npm run ci:workflow-lint
+      - run: node scripts/ci/check-go-toolchain.mjs
       - run: node scripts/ci/check-python-test-coverage.mjs
       - run: node scripts/sync-prompt-injection-rules.mjs --check
+      - run: node scripts/sync-grading-contracts.mjs --check
+      - run: node scripts/check-grading-agent-contract.mjs
       - run: node --test scripts/ci/postgres-test-gate.test.mjs
+      - run: node scripts/ci/check-repository-artifacts.mjs
+      - run: node --test scripts/ci/repository-artifacts.test.mjs packages/auth-client/browserLifecycle.test.mjs packages/auth-client/sessionExpiry.test.mjs packages/auth-client/transport.test.mjs
       - name: Verify migration upgrade ordering and failure recovery
         shell: pwsh
         run: ./scripts/test-migration-upgrade.ps1
+      - name: Verify local worker provisioning and replica recovery
+        shell: pwsh
+        run: ./infra/docker-compose/scripts/tests/local-workers.tests.ps1
+      - name: Verify subjective grading deployment smoke behavior
+        shell: pwsh
+        run: ./infra/docker-compose/scripts/tests/subjective-smoke.tests.ps1
 
   web-static:
     runs-on: ubuntu-latest
@@ -39,6 +50,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # OpenAPI 覆盖生成器在网关模块中运行 Go 路由扫描器，只使用标准库。
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: services/api-gateway/go.mod
+          cache: false
       - run: npm ci
       - name: Verify generated SDK, registered route coverage, and schema compatibility
         run: npm run ci:contracts
@@ -114,40 +130,6 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm --prefix lab audit --audit-level=high
 
-  story-gates:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - story: '049'
-            command: npm run check:story049
-          - story: '052'
-            command: npm run check:story052
-          - story: '053'
-            command: npm run check:story053
-          - story: '057'
-            command: npm run check:story057
-          - story: '061'
-            command: npm run check:story061
-          - story: '063'
-            command: npm run check:story063
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: ${{ matrix.command }}
-      - name: Compose deployment regressions
-        if: matrix.story == '052'
-        shell: pwsh
-        run: |
-          ./scripts/test-compose-deployment.ps1
-          ./infra/docker-compose/scripts/tests/recovery.tests.ps1
-
   web-e2e-mocked:
     runs-on: ubuntu-latest
     # 完整浏览器回归包含 120 份连续阅卷；为安装、全量场景及诊断上传留出总时限，各用例的超时仍由 Playwright 单独约束。
@@ -163,6 +145,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:e2e
+      - run: npm run test:e2e:student
       # 失败时保留断言、页面和 trace，避免作业超时后只剩进度日志。
       - name: Preserve mocked browser diagnostics
         if: always()
@@ -173,6 +156,8 @@ jobs:
           path: |
             output/playwright/test-results
             output/playwright/report
+            output/playwright/student-test-results
+            output/playwright/student-report
           if-no-files-found: ignore
 
   lab:
@@ -203,6 +188,9 @@ jobs:
       - run: cargo check --locked --manifest-path apps/desktop-client/src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path apps/desktop-client/src-tauri/Cargo.toml
       - run: cargo clippy --locked --manifest-path apps/desktop-client/src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+      - name: Verify Windows launcher model API settings
+        shell: pwsh
+        run: ./scripts/test-launch-local-settings.ps1
       - name: Validate recovery PowerShell syntax
         shell: pwsh
         run: |
@@ -224,7 +212,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
       - run: go mod verify
       - run: go mod tidy -diff
@@ -238,6 +226,17 @@ jobs:
           fi
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.7.0 ./...
+      - name: Check Go SQL and HTTP resource lifecycles
+        run: |
+          version=2.15.0
+          release="golangci-lint-${version}-linux-amd64"
+          archive="${RUNNER_TEMP}/${release}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/golangci/golangci-lint/releases/download/v${version}/${release}.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' '9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "${RUNNER_TEMP}/${release}/golangci-lint" run --config .golangci.yml ./...
 
   go-unit:
     runs-on: ubuntu-latest
@@ -249,7 +248,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
       - run: go test ./... -count=1
 
@@ -263,7 +262,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
       - name: Race-test concurrent state machines
         run: >-
           go test -race
@@ -298,7 +297,7 @@ jobs:
       - id: coverage-go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
           architecture: x64
           cache-dependency-path: services/api-gateway/go.sum
       - run: npm run test:go-coverage
@@ -321,7 +320,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
 
   go-postgres:
@@ -366,15 +365,22 @@ jobs:
         working-directory: .
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: '1.26.11'
+          go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
       - name: All PostgreSQL tests must execute
         env:
           EDUGRADE_E2E_DATABASE_URL: postgres://edugrade@127.0.0.1:5432/edugrade_e2e_backend_test?sslmode=disable
           EDUGRADE_REDIS_TEST_ADDRESS: 127.0.0.1:6379
         working-directory: .
-        # 单一入口建立随机迁移库，兼容旧夹具变量，并解析测试事件拒绝任何数据库用例跳过。
-        run: node scripts/ci/run-postgres-tests.mjs
+        # 私有 TLS 对象存储只随此步骤存活。原 PostgreSQL 门禁仍拒绝任何必测用例跳过。
+        run: bash scripts/ci/run-postgres-with-minio.sh
+      - name: Preserve native MinIO fixture status
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: postgres-native-minio-status
+          path: ${{ runner.temp }}/postgres-native-minio.log
+          if-no-files-found: ignore
 
       - name: Recovery bucket remapping against PostgreSQL
         shell: pwsh
@@ -393,6 +399,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: services/api-gateway/go.mod
+          cache-dependency-path: services/api-gateway/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
@@ -409,8 +419,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
       - run: node scripts/check-architecture-boundaries.mjs
-      - run: node --test scripts/ci/architecture-boundaries.test.mjs
+      - run: node scripts/check-sdk-bypass.mjs
+      - run: node --test scripts/ci/architecture-boundaries.test.mjs scripts/ci/sdk-bypass.test.mjs
 
   python-static:
     runs-on: ubuntu-latest
@@ -427,13 +440,19 @@ jobs:
             services/ocr-worker/pyproject.toml
             services/image-quality-worker/pyproject.toml
             services/page-processing-worker/pyproject.toml
-            services/subjective-grading-worker/pyproject.toml
             services/math-verification-worker/pyproject.toml
       # 与 Python 包构建后端和 worker 镜像保持同版，避免隔离构建重新引入有漏洞的 setuptools。
       - run: python -m pip install --upgrade pip==26.2.2 setuptools==84.1.0
-      - run: python -m pip install ruff==0.16.0 -r ai-services/requirements.txt -e packages/worker-runtime-python -e services/ocr-worker -e services/image-quality-worker -e services/page-processing-worker -e services/subjective-grading-worker -e services/math-verification-worker
+      - run: python -m pip install ruff==0.16.0 -r ai-services/requirements.txt -e packages/worker-runtime-python -e services/ocr-worker -e services/image-quality-worker -e services/page-processing-worker -e services/math-verification-worker
       - run: python -m pip check
-      - run: ruff check ai-services packages/worker-runtime-python services/image-quality-worker services/ocr-worker services/page-processing-worker services/subjective-grading-worker services/math-verification-worker lab/evals/math-recognition scripts/evals/check_template_analysis_prompt_manifest.py scripts/evals/test_template_analysis_prompt_manifest.py scripts/evals/replay_template_analysis_v7.py scripts/evals/test_replay_template_analysis_v7.py
+      - run: ruff check ai-services packages/worker-runtime-python services/image-quality-worker services/ocr-worker services/page-processing-worker services/math-verification-worker lab/evals/math-recognition lab/evals/template_analysis/check_template_analysis_prompt_manifest.py lab/evals/template_analysis/test_template_analysis_prompt_manifest.py lab/evals/template_analysis/replay_template_analysis_v7.py lab/evals/template_analysis/test_replay_template_analysis_v7.py
+      # 生产服务从共享入口取得格式校验和像素上限；测试和离线基准仍可直接制作夹具。
+      - name: Enforce the shared Pillow image decoder
+        run: >-
+          ruff check --select TID251
+          --config 'lint.flake8-tidy-imports.banned-api = {"PIL.Image.open" = {msg = "Use the bounded shared image decoder"}}'
+          --exclude '**/tests/**,**/benchmarks/**,packages/worker-runtime-python/edugrade_worker_runtime/images.py'
+          ai-services packages/worker-runtime-python services
 
   python-security:
     runs-on: ubuntu-latest
@@ -453,7 +472,6 @@ jobs:
           -e services/ocr-worker
           -e services/image-quality-worker
           -e services/page-processing-worker
-          -e services/subjective-grading-worker
           -e services/math-verification-worker
       - name: Audit installed third-party Python packages
         run: |
@@ -481,13 +499,9 @@ jobs:
             package: services/page-processing-worker
             install: python -m pip install -e packages/worker-runtime-python -e services/page-processing-worker
             command: python -m pytest -q services/page-processing-worker/tests
-          - name: subjective-grading
-            package: services/subjective-grading-worker
-            install: python -m pip install -e packages/worker-runtime-python -e services/subjective-grading-worker
-            command: python -m pytest -q services/subjective-grading-worker/tests
           - name: math-verification
             package: services/math-verification-worker
-            install: python -m pip install -e services/math-verification-worker
+            install: python -m pip install -e packages/worker-runtime-python -e services/math-verification-worker
             command: python -m pytest -q services/math-verification-worker/tests
           - name: math-bench
             package: ''
@@ -501,11 +515,11 @@ jobs:
             package: ''
             install: python -m pip install -e packages/worker-runtime-python
             # 回放测试导入阅卷服务和 worker runtime，在同一环境检查固定响应及提示词登记。
-            command: python -m pytest -q ai-services/tests scripts/evals
+            command: python -m pytest -q ai-services/tests lab/evals/template_analysis
           - name: ai-evaluation
             package: ''
             install: echo "No editable package required"
-            command: python -m pytest -q tests/ai-evaluation
+            command: python -m pytest -q lab/evals/subjective
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -526,19 +540,40 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Validate main Compose profiles
-        run: >-
-          docker compose
-          --env-file infra/docker-compose/.env.example
-          -f infra/docker-compose/docker-compose.yml
-          --profile tools
-          --profile ocr
-          --profile quality
-          --profile processing
-          --profile subjective-grading
-          --profile math
-          --profile observability
-          config -q
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: python -m pip install PyYAML==6.0.3
+      - name: Validate main Compose and release image coverage
+        run: python scripts/ci/check-release-matrix.py
+      - name: Verify OCR worker deployment profile
+        run: node scripts/check-ocr-worker-capability.mjs
+      - name: Verify native subjective grading deployment
+        run: node scripts/check-subjective-worker-capability.mjs
+      - name: Verify production deployment configuration
+        run: node scripts/check-production-deployment.mjs
+      - name: Verify deployment preflight and recovery behavior
+        shell: pwsh
+        run: |
+          ./scripts/test-compose-deployment.ps1
+          ./infra/docker-compose/scripts/tests/recovery.tests.ps1
+      - name: Verify portable deployment preflight
+        run: |
+          python -B infra/docker-compose/scripts/test_portable_preflight.py
+          python -B infra/docker-compose/scripts/check_application_secret_overlays.py
+      - name: Verify portable backup artifacts
+        run: python -B infra/docker-compose/scripts/test_portable_backup.py
+      - name: Verify portable restore behavior
+        run: python -B infra/docker-compose/scripts/test_portable_restore.py
+      - name: Verify private metrics and Worker alert rules
+        run: |
+          python infra/docker-compose/scripts/test_metrics_isolation.py
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/infra/docker-compose/prometheus:/rules:ro" -w /rules \
+            prom/prometheus:v3.4.2 test rules worker-alerts.test.yml
       - name: Generate STORY-056 disposable credentials
         run: |
           echo "EDUGRADE_STORY056_POSTGRES_PASSWORD=ci-story056-postgres-$RANDOM-$RANDOM" >> "$GITHUB_ENV"
@@ -558,7 +593,6 @@ jobs:
           EDUGRADE_E2E_TLS_DIR: /tmp/story060-config-only-tls
           EDUGRADE_E2E_ADMIN_PASSWORD: ci-story060-admin
           EDUGRADE_E2E_SCHOOL_ADMIN_PASSWORD: ci-story060-school-admin
-          EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD: ci-story060-subjective-worker
           EDUGRADE_E2E_GRADING_TOKEN: ci-story060-grading-token-at-least-32-characters
           EDUGRADE_E2E_MODEL_API_KEY: ci-story060-model-key
         run: docker compose -f infra/docker-compose/docker-compose.story060-e2e.yml --profile e2e config -q
@@ -568,17 +602,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Build subjective grading worker image
-        run: docker compose --env-file infra/docker-compose/.env.example -f infra/docker-compose/docker-compose.yml --profile subjective-grading build subjective-grading-worker
-      - name: Validate subjective grading worker image
-        run: >-
-          docker run --rm --entrypoint python
-          -e EDUGRADE_API_BASE_URL=http://api-gateway:8080
-          -e EDUGRADE_SUBJECTIVE_WORKER_TENANT_CODE=ci
-          -e EDUGRADE_SUBJECTIVE_WORKER_USERNAME=ci-worker
-          -e EDUGRADE_SUBJECTIVE_WORKER_PASSWORD=ci-only-placeholder
-          edugrade/subjective-grading-worker:local
-          -c "from subjective_grading_worker.config import load_settings; load_settings()"
+      - name: Build shared API and Go Worker image
+        run: docker compose --env-file infra/docker-compose/.env.example -f infra/docker-compose/docker-compose.yml build api-gateway
+      - name: Verify Go Worker cutover capability in the production image
+        # 离线探针无需数据库和模型，确认发布镜像包含启动脚本要求的 Worker 入口。
+        run: docker run --rm --pull never --network none --entrypoint edugrade-worker edugrade/api-gateway:local --check-subjective-worker-cutover
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -647,7 +675,6 @@ jobs:
       COMPOSE_PROJECT_NAME: story060-${{ github.run_id }}-${{ github.run_attempt }}
       EDUGRADE_E2E_ADMIN_PASSWORD: Ci-Story060-Admin!2026
       EDUGRADE_E2E_SCHOOL_ADMIN_PASSWORD: Ci-Story060-School!2026
-      EDUGRADE_E2E_SUBJECTIVE_WORKER_PASSWORD: Ci-Story060-Worker!2026
       EDUGRADE_E2E_GRADING_TOKEN: ci-story060-grading-token-at-least-32-characters
       EDUGRADE_E2E_MODEL_API_KEY: ci-story060-model-protocol-key
     steps:
@@ -688,7 +715,7 @@ jobs:
             fi
           done <<< "$images"
       - name: Start real isolated system stack
-        run: docker compose -f infra/docker-compose/docker-compose.story060-e2e.yml up -d --build --wait --wait-timeout 300 browser-gateway subjective-grading-worker
+        run: docker compose -f infra/docker-compose/docker-compose.story060-e2e.yml up -d --build --wait --wait-timeout 300 browser-gateway
       - name: Verify real grading-agent and PostgreSQL persistence
         run: |
           docker compose -f infra/docker-compose/docker-compose.story060-e2e.yml run --rm --no-deps e2e-runner
@@ -732,7 +759,6 @@ jobs:
       - web-unit
       - web-build
       - node-security
-      - story-gates
       - web-e2e-mocked
       - lab
       - go-static

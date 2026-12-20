@@ -112,7 +112,13 @@ func taskRequest(task Task, resourceID string) *http.Request {
 	req.Header.Set(TaskLeaseHeader, task.LeaseToken)
 	req.Header.Set(WorkerServiceHeader, task.WorkerService)
 	req.Header.Set(WorkerInstanceIDHeader, task.WorkerInstanceID)
+	role := auth.RolePageProcessingWorker
+	if task.QueueName == "ocr" {
+		role = auth.RoleOCRWorker
+	} else if task.QueueName == "image-quality" {
+		role = auth.RoleImageQualityWorker
+	}
 	return req.WithContext(auth.WithUser(req.Context(), auth.User{
-		ID: auth.PlatformTenantID, TenantID: auth.PlatformTenantID, Roles: []string{"page_processing_worker"},
+		ID: auth.PlatformTenantID, TenantID: auth.PlatformTenantID, Roles: []string{role},
 	}))
 }

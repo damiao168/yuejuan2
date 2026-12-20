@@ -62,6 +62,16 @@ WHERE tenant_id=$1 AND task_id=$2::uuid AND attempt_no=$3 AND completed_at IS NU
 			return false, err
 		}
 	}
+	// 用已锁定的公式任务写入失败回执，仅结束当前代次尚未完成的公式输入，保留已有终态及证据。
+	if _, err := tx.ExecContext(ctx, `UPDATE paper_import_formula_input f
+SET status='failed',result=jsonb_build_object('error_code',t.error_code,'error_detail',t.error_detail),completed_at=now()
+FROM agent_worker_task t
+WHERE f.tenant_id=$1 AND f.paper_import_id=$2::uuid AND f.run_id=$3::uuid AND f.status IN ('pending','running')
+ AND t.tenant_id=f.tenant_id AND t.id=$4::uuid AND t.paper_import_run_id=f.run_id AND t.paper_import_generation=f.generation
+ AND t.task_type='paper_formula' AND t.queue_name='paper-formula' AND t.source_type='paper_import_job' AND t.source_id=f.paper_import_id`,
+		tenantID, importID, runID, taskID); err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE paper_import_job SET status='failed',error_code='paper_import_attempts_exhausted',issues='["处理执行者失联且重试次数已耗尽，请重新运行"]'::jsonb,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, importID); err != nil {
 		return false, err
 	}

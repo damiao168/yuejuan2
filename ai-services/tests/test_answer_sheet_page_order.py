@@ -36,7 +36,8 @@ def payload(count=2):
 
 class PageOrderModel:
     def __init__(self, count=2, transform=None):
-        self.settings = settings(model_name="vision-fixture", model_version="fixture-v1", provider_key="fixture")
+        self.settings = settings(adapter_type="fixture", model_name="vision-fixture",
+                                 model_version="fixture-v1", provider_key="fixture")
         self.calls = []
         self.count = count
         self.transform = transform
@@ -205,6 +206,6 @@ def test_internal_page_order_endpoint_authenticates_and_uses_managed_vision(http
     def select(_app, value):
         value.pop("managed_model")
         return model
-    with patch("grading_agent.server.paper_model", side_effect=select), urlrequest.urlopen(request, timeout=3) as response:
+    with patch("grading_agent.document_ai_service.paper_model", side_effect=select), urlrequest.urlopen(request, timeout=3) as response:
         result = json.loads(response.read())
     assert result["status"] == "ordered" and result["page_order"] == ["p1", "p2"]

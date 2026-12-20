@@ -1,6 +1,6 @@
 # Local Model Runtime Baseline
 
-Status: Story H accepted after actual model integrity and measured benchmark review.
+Historical record of Story H and its measured benchmark. Local runtime preparation and execution have since been retired.
 
 ## Spec v2 Decision
 
@@ -16,14 +16,6 @@ The original `Qwen3-4B-Instruct-2507` preference is not used for this baseline b
 - Preparation fails on a size or hash mismatch.
 - The baseline does not claim GPU acceleration.
 - Benchmark results must record machine, runtime, model, arguments, and raw runs.
-
-## Commands
-
-```powershell
-npm.cmd run runtime:prepare
-npm.cmd run runtime:check
-npm.cmd run benchmark:local
-```
 
 ## Acceptance
 

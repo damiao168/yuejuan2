@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SchoolChatModel } from "../../api/schoolAiChat";
 import { conversationModelStatus } from "./conversationPresentation";
+import styles from "./school-ai-chat.module.css";
 
 interface ModelOption {
   value: string;
@@ -83,7 +84,8 @@ export function ConversationModelSelector({ models, model, value, loading, pendi
     {options.length > 1 ? <Select<string, ModelOption>
       aria-label="切换对话模型"
       className="school-chat-model-selector"
-      classNames={{ popup: { root: "school-chat-model-menu" } }}
+      classNames={{ popup: { root: `school-chat-model-menu ${styles.modelMenu}` } }}
+      styles={{ root: { paddingInline: "0 17px", borderRadius: 6 }, content: { marginInlineEnd: 0 }, suffix: { insetInlineEnd: 0 } }}
       variant="borderless"
       size="small"
       placement="topLeft"

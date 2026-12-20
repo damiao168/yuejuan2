@@ -127,30 +127,7 @@ func (s *MemoryStore) CreateFromRegrade(_ context.Context, tenantID, examID, act
 	source.VisibilityPolicy.ShowHighScorePaper = false
 	// 修正以来源发布快照为基础；被改题目的旧反馈和讲评不能沿用。
 	facts := s.snapshotFactsLocked(source.ID)
-	changes := map[string]RegradeChange{}
-	for _, change := range input.Changes {
-		changes[change.SubmissionID+"\x00"+change.QuestionID] = change
-	}
-	matched := 0
-	for factIndex := range facts {
-		fact := &facts[factIndex]
-		for questionIndex := range fact.Questions {
-			question := &fact.Questions[questionIndex]
-			change, found := changes[fact.SubmissionID+"\x00"+question.QuestionID]
-			if !found {
-				continue
-			}
-			if question.QuestionID != input.QuestionID || question.MaxScore != change.MaxScore {
-				return Release{}, ErrInvalidInput
-			}
-			question.Score, question.SourceType, question.SourceID = change.Score, "single_review", change.ReviewedGradeID
-			question.Explanation.Feedback = ""
-			question.Explanation.RubricSummary = nil
-			matched++
-		}
-		fact.TotalScore = sumQuestionScores(fact.Questions)
-	}
-	if matched != len(changes) {
+	if !applyRegradeChanges(facts, input) {
 		return Release{}, ErrInvalidInput
 	}
 	if strings.HasPrefix(input.IdempotencyKey, "regrade-job:") {
@@ -660,13 +637,6 @@ func snapshotHash(value SubmissionFact) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func sumQuestionScores(questions []QuestionFact) float64 {
-	var total float64
-	for _, question := range questions {
-		total += question.Score
-	}
-	return total
-}
 func indexItems(items []ReleaseItem) map[string]ReleaseItem {
 	out := map[string]ReleaseItem{}
 	for _, item := range items {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
@@ -87,6 +88,100 @@ func TestReportRoutesRequirePermission(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("student report without report permission expected 403, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStudentReportRouteChecksStaffExamAndStudentScopes(t *testing.T) {
+	const examID, studentID, schoolID = "exam-1", "student-1", "current-school"
+	authStore := reportAuthStoreWithPermissions(t, []string{"student:report:read"}, map[string]any{"scope": "self", "student_id": studentID})
+	hash, err := auth.HashPassword("ChangeMe123!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authStore.AddUser(auth.UserWithPassword{User: auth.User{
+		ID: reportTeacherID, TenantID: reportTenantID, TenantCode: "demo", Username: "report_admin",
+		DisplayName: "Report Admin", Status: "active", Roles: []string{"school_admin"},
+		Permissions: []string{"report:read"}, DataScope: map[string]any{"scope": "school", "school_id": schoolID},
+	}, PasswordHash: hash})
+	router := reportRouter(authStore, seededRouteReportStore())
+	adminToken := reportLogin(t, router, "report_admin")
+	studentToken := reportLogin(t, router, "report_student")
+	path := "/api/v1/students/" + studentID + "/reports/" + examID
+	readReport := func(token string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, reportAuthedRequest(http.MethodGet, path, "", token))
+		return response
+	}
+	assertReport := func(response *httptest.ResponseRecorder, wantStatus int) {
+		t.Helper()
+		hasScore := strings.Contains(response.Body.String(), `"total_score":85`)
+		if response.Code != wantStatus || hasScore != (wantStatus == http.StatusOK) {
+			t.Fatalf("expected status %d with matching report visibility, got %d %s", wantStatus, response.Code, response.Body.String())
+		}
+	}
+
+	// 学生转入本校后，学校管理员仍不能读取原学校考试的报告。
+	studentBoundary := auth.ResourceBoundary{TenantID: reportTenantID, SchoolID: schoolID, StudentID: studentID}
+	examBoundary := auth.ResourceBoundary{TenantID: reportTenantID, SchoolID: "other-school", ExamID: examID}
+	authStore.AddResourceBoundary("student", studentID, studentBoundary)
+	authStore.AddResourceBoundary("exam", examID, examBoundary)
+	assertReport(readReport(adminToken), http.StatusForbidden)
+	assertReport(readReport(studentToken), http.StatusOK)
+
+	examBoundary.SchoolID = schoolID
+	authStore.AddResourceBoundary("exam", examID, examBoundary)
+	assertReport(readReport(adminToken), http.StatusOK)
+
+	studentBoundary.SchoolID = "other-school"
+	authStore.AddResourceBoundary("student", studentID, studentBoundary)
+	assertReport(readReport(adminToken), http.StatusForbidden)
+}
+
+func TestReportRecoveryRouteChecksCurrentSchoolManagement(t *testing.T) {
+	const examID = "exam-1"
+	const commandID = "report-school-move-command"
+	const login = "report_admin"
+	authStore := auth.NewMemoryStore()
+	hash, err := auth.HashPassword("ChangeMe123!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := auth.UserWithPassword{User: auth.User{
+		ID: reportTeacherID, TenantID: reportTenantID, TenantCode: "demo", Username: login,
+		DisplayName: "Report Admin", Status: "active", Roles: []string{"school_admin"},
+		Permissions: []string{"report:export"}, DataScope: map[string]any{"scope": "school", "school_id": "original-school"},
+	}, PasswordHash: hash}
+	authStore.AddUser(admin)
+	authStore.AddResourceBoundary("exam", examID, auth.ResourceBoundary{TenantID: reportTenantID, SchoolID: "original-school", ExamID: examID})
+	router := reportRouter(authStore, seededRouteReportStore())
+	token := reportLogin(t, router, login)
+	request := reportAuthedRequest(http.MethodPost, "/api/v1/exams/"+examID+"/reports/export", "", token)
+	request.Header.Set("Idempotency-Key", commandID)
+	exported := httptest.NewRecorder()
+	router.ServeHTTP(exported, request)
+	if exported.Code != http.StatusOK || exported.Body.Len() == 0 {
+		t.Fatalf("expected original CSV, got %d %s", exported.Code, exported.Body.String())
+	}
+
+	recover := func(token string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, reportAuthedRequest(http.MethodGet, "/api/v1/report-commands/"+commandID, "", token))
+		return response
+	}
+	recovered := recover(token)
+	var receipt commandreceipt.Receipt
+	var artifact reportpkg.ExportResult
+	if recovered.Code != http.StatusOK || json.Unmarshal(recovered.Body.Bytes(), &receipt) != nil ||
+		receipt.TargetID != examID || json.Unmarshal(receipt.Result, &artifact) != nil || !bytes.Equal(artifact.Content, exported.Body.Bytes()) {
+		t.Fatalf("expected replay of the original report, got %d %s", recovered.Code, recovered.Body.String())
+	}
+
+	// 学校变更后仍保留同一角色和导出权限，仅撤掉对回执原考试的管理范围。
+	admin.DataScope = map[string]any{"scope": "school", "school_id": "other-school"}
+	authStore.AddUser(admin)
+	revoked := recover(reportLogin(t, router, login))
+	if revoked.Code != http.StatusForbidden || strings.Contains(revoked.Body.String(), artifact.ReportID) {
+		t.Fatalf("old report leaked after losing the original school scope: %d %s", revoked.Code, revoked.Body.String())
 	}
 }
 

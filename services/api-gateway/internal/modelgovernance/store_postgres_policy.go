@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) GetPolicy(ctx context.Context, tenantID string) (TenantPolicy, error) {
@@ -32,7 +34,7 @@ func (s *PostgresStore) policyModelConfigIDs(ctx context.Context, tenantID, poli
 	rows, err := s.db.QueryContext(ctx, `
 SELECT managed_model_api_config_id::text
 FROM tenant_model_policy_model
-WHERE tenant_id = $1 AND policy_id::text = $2 AND enabled
+WHERE tenant_id = $1 AND policy_id = $2::uuid AND enabled
 ORDER BY managed_model_api_config_id
 `, tenantID, policyID)
 	if err != nil {
@@ -99,15 +101,19 @@ RETURNING id::text, tenant_id::text, policy_key, display_name, mode,
 	if err != nil {
 		return TenantPolicy{}, mapStoreError(err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_model_policy_model WHERE tenant_id = $1 AND policy_id::text = $2`, tenantID, item.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_model_policy_model WHERE tenant_id = $1 AND policy_id = $2::uuid`, tenantID, item.ID); err != nil {
 		return TenantPolicy{}, mapStoreError(err)
 	}
 	for _, id := range input.AllowedModelConfigIDs {
+		// 先核对策略版本。非规范配置 ID 沿用无匹配的错误，事务回滚保留原授权。
+		if !db.IsCanonicalUUID(id) {
+			return TenantPolicy{}, ErrInvalidPolicy
+		}
 		result, err := tx.ExecContext(ctx, `
 INSERT INTO tenant_model_policy_model (tenant_id, policy_id, managed_model_api_config_id)
 SELECT $1::uuid, $2::uuid, config.id
 FROM managed_model_api_config config
-WHERE config.tenant_id = $1::uuid AND config.id::text = $3
+WHERE config.tenant_id = $1::uuid AND config.id = $3::uuid
   AND config.deleted_at IS NULL AND config.status = 'active'
   AND config.last_capability_status = 'success'
   AND config.last_capability_probe_version = 'structured-json-v4'

@@ -118,11 +118,13 @@
 }
 ```
 
-成功后状态进入 `confirmed`。发布接口会接受 `confirmed` 或 `pending_publish` 状态的成绩并执行发布锁定。
+成功后状态进入 `confirmed`。正式发布会在确认成绩后再次校验本次发布的质量门禁。
 
 ## POST /api/v1/exams/{examId}/publish
 
-发布成绩。要求 `score:manage`。
+旧版兼容入口，已标记为弃用。要求 `score:manage` 和近期身份验证。
+
+新接入先调用 `POST /api/v1/exams/{examId}/score-releases` 创建发布草稿，再预览并确认快照，最后调用 `POST /api/v1/score-releases/{id}/publish`。旧入口仍调用同一个发布协调器和质量门禁。请求结果不确定时，旧客户端以原操作者、`Idempotency-Key` 和原请求重试。已完成的命令返回原有回执。
 
 发布前质量检查：
 
@@ -134,12 +136,7 @@
 
 任一阻断项存在时返回 `409 Conflict`。
 
-成功发布后：
-
-- `submission_grade.status=published`。
-- `submission_grade.locked=true`。
-- `final_grade.status=locked`。
-- `final_grade.locked=true`。
+成功发布后，正式成绩由不可变的发布快照提供。考试已有正式发布版本时，旧入口沿用当前版本。逐版本预览、发布与回滚使用成绩发布接口。
 
 ## GET /api/v1/students/{studentId}/exams/{examId}/grade
 
@@ -165,5 +162,5 @@ submission_id,student_id,anonymous_code,total_score,max_score,status,locked,expo
 
 - `score.finalized`
 - `score.confirmed`
-- `score.published`
+- `score_release.published`
 - `score.exported`

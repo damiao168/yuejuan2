@@ -237,6 +237,7 @@ func lockObjectiveConfirmationRulesTx(ctx context.Context, tx *sql.Tx, tenantID,
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 		}
 		err = rows.Err()

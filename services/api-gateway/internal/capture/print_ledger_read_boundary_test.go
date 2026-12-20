@@ -53,6 +53,12 @@ func (*printLedgerConnection) Close() error { return nil }
 func (*printLedgerConnection) Begin() (driver.Tx, error) {
 	return nil, errors.New("unexpected write transaction")
 }
+func (*printLedgerConnection) CheckNamedValue(value *driver.NamedValue) error {
+	if _, ok := value.Value.([]string); ok {
+		return nil
+	}
+	return driver.ErrSkip
+}
 func (c *printLedgerConnection) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.connector.next >= len(c.connector.queries) {
 		return nil, errors.New("unexpected ledger query")

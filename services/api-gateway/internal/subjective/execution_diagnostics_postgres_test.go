@@ -23,6 +23,12 @@ import (
 // 固定租户与单连接让会话故障开关可控，不把超级用户连接当作运行权限验证。
 func diagnosticsPostgresDB(t *testing.T) (*sql.DB, *sql.DB, string) {
 	t.Helper()
+	owner, runtime, tenantID, _ := diagnosticsPostgresRuntime(t)
+	return owner, runtime, tenantID
+}
+
+func diagnosticsPostgresRuntime(t *testing.T) (*sql.DB, *sql.DB, string, *pgx.ConnConfig) {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("EDUGRADE_E2E_DATABASE_URL"))
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for execution diagnostics PostgreSQL integration")
@@ -100,7 +106,7 @@ func diagnosticsPostgresDB(t *testing.T) (*sql.DB, *sql.DB, string) {
 		t.Fatalf("restricted diagnostics login mismatch: db=%s role=%s superuser=%v bypass=%v err=%v", actualDB, actualRole, superuser, bypass, err)
 	}
 	t.Logf("applied %d migrations through %s; runtime login is NOSUPERUSER NOBYPASSRLS", len(files), filepath.Base(files[len(files)-1]))
-	return owner, runtime, tenantID
+	return owner, runtime, tenantID, runtimeCfg
 }
 
 func TestPostgresExecutionDiagnosticsWorkerFailureAtomic(t *testing.T) {
@@ -284,6 +290,11 @@ func TestPostgresBatchDiagnosticsOnlyAuthorizedActiveFailures(t *testing.T) {
 	wrong.TenantID = uuid.NewString()
 	if got, err := store.LoadBatchFailureSummaries(ctx, tenantID, []GradingBatch{wrong}); err != nil || len(got) != 0 {
 		t.Fatalf("cross tenant batch was queried: %#v %v", got, err)
+	}
+	noncanonical := batch
+	noncanonical.ID = "{" + batch.ID + "}"
+	if got, err := store.LoadBatchFailureSummaries(ctx, tenantID, []GradingBatch{noncanonical}); err != nil || len(got) != 0 {
+		t.Fatalf("noncanonical batch matched existing diagnostic data: %#v %v", got, err)
 	}
 	if _, err := db.Exec(`UPDATE subjective_grading_run SET deleted_at=now() WHERE id=$1::uuid`, prepared.Run.ID); err != nil {
 		t.Fatal(err)

@@ -278,7 +278,7 @@ EXIF 只能应用一次；PDF 渲染需核对 rotation、crop box 与浏览器�
 
 ### 10.2 布局评测
 
-现有 `tests/ai-evaluation` 比较评分记录，`lab/src/evaluators` 也主要评估评分 schema/证据，均不能直接证明 ROI 质量。新增独立布局 Gold、预测契约和 evaluator，复用数据来源、版本/hash、盲标与裁决方法，不把 ROI 硬塞入 grading schema。
+现有 `lab/evals/subjective` 比较评分记录，`lab/src/evaluators` 也主要评估评分 schema/证据，均不能直接证明 ROI 质量。新增独立布局 Gold、预测契约和 evaluator，复用数据来源、版本/hash、盲标与裁决方法，不把 ROI 硬塞入 grading schema。
 
 Gold 分两层：可复用的印刷模板作答区，以及本张学生页必须保留的实际答案范围。双人独立标注，分歧裁决；无法判断归属允许 `ambiguous`。按 `template_family_id` 隔离开发/验证/测试，同版空白、不同学生、扫描增强及跨页全部同组。
 

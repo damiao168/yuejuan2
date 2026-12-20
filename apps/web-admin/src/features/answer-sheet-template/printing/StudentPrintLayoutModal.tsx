@@ -5,7 +5,7 @@ import type { PaperVersion } from "../../../api/papers";
 import type { StudentPrintContext, StudentPrintLayout, StudentPrintQRPage } from "../../../api/printing";
 import { downloadStudentPrintSource } from "../../../api/printing";
 import { useTemplatePreview } from "../editor/useTemplatePreview";
-import "./student-print-layout.css";
+import styles from "./student-print-layout.module.css";
 
 type Placement = StudentPrintQRPage & { confirmed: boolean };
 
@@ -81,7 +81,7 @@ export function StudentPrintLayoutModal({ template, context, busy, error, onCanc
     {preview.loading ? <Spin tip="正在读取答题卡原页"><div style={{ minHeight: 120 }} /></Spin> : null}
     {preview.error ? <Alert type="error" showIcon message={preview.error} /> : null}
     {oversized ? <Alert type="error" message="本页尺寸不足以放置二维码，请核对答题卡纸张尺寸。" /> : null}
-    {preview.imageUrl && placement ? <div className="student-print-layout-page" style={{ aspectRatio: `${preview.width} / ${preview.height}` }}
+    {preview.imageUrl && placement ? <div className={styles.page} style={{ aspectRatio: `${preview.width} / ${preview.height}` }}
       role="button" tabIndex={0} aria-label="在原页选择二维码位置" aria-disabled={!ready || busy}
       onKeyDown={event => {
         const moves: Record<string, readonly [number, number]> = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] };
@@ -95,7 +95,7 @@ export function StudentPrintLayoutModal({ template, context, busy, error, onCanc
           (event.clientY - bounds.top) / bounds.height - placement.height / 2);
       }}>
       <img src={preview.imageUrl} alt={`第 ${selected} 页答题卡原页`} draggable={false} />
-      {ready ? <div className="student-print-layout-box" aria-label="二维码将覆盖的区域" style={{ left: `${placement.x * 100}%`, top: `${placement.y * 100}%`,
+      {ready ? <div className={styles.box} aria-label="二维码将覆盖的区域" style={{ left: `${placement.x * 100}%`, top: `${placement.y * 100}%`,
         width: `${placement.width * 100}%`, height: `${placement.height * 100}%` }}>二维码</div> : null}
     </div> : null}
     <Checkbox checked={Boolean(placements[selected]?.confirmed)} disabled={!ready || busy} onChange={event => update({ confirmed: event.target.checked })}>

@@ -113,7 +113,8 @@ func RecalculableTotalPredicate(alias string) string {
         AND newer.status='pending_confirmation'
         AND NOT EXISTS (SELECT 1 FROM final_grade latest
           WHERE latest.tenant_id=newer.tenant_id AND latest.answer_segment_id=newer.answer_segment_id
-            AND latest.deleted_at IS NULL AND ROW(latest.created_at,latest.id)>ROW(newer.created_at,newer.id)))
+            AND latest.deleted_at IS NULL
+            AND ROW(latest.grade_sequence,latest.created_at,latest.id)>ROW(newer.grade_sequence,newer.created_at,newer.id)))
   )
 ))`)
 }

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/goldpaper"
 )
 
 var (
@@ -163,17 +165,8 @@ type Metrics struct {
 	PostAuditEvidenceStatus string   `json:"post_audit_evidence_status"`
 }
 
-// TeacherReferenceCase 只取自启用且经人工批准的 Gold Paper；它不是对原始学生答案的近邻搜索结果，也不暴露来源成绩或复核者身份。
-type TeacherReferenceCase struct {
-	GoldPaperID    string         `json:"gold_paper_id"`
-	SubmissionID   string         `json:"submission_id"`
-	Version        int            `json:"version"`
-	ReferenceScore float64        `json:"reference_score"`
-	MaxScore       float64        `json:"max_score"`
-	Explanation    string         `json:"explanation"`
-	TraitScores    map[string]any `json:"trait_scores"`
-	ErrorTags      []string       `json:"error_tags"`
-}
+// TeacherReferenceCase 取自生效的人工审批版本。相似答案仍由归组逻辑计算。
+type TeacherReferenceCase = goldpaper.TeacherReferenceCase
 
 type BuildInput struct {
 	AlgorithmVersion string `json:"algorithm_version,omitempty"`
@@ -202,6 +195,7 @@ type RollbackInput struct {
 type Store interface {
 	Build(context.Context, string, string, string, string, BuildInput) ([]Group, error)
 	List(context.Context, string, string, string) ([]Group, error)
+	ListSummaries(context.Context, string, string, string, SummaryCursor, int) ([]GroupSummary, error)
 	Get(context.Context, string, string) (Group, error)
 	ReviewSample(context.Context, string, string, string, string, SampleReviewInput) (Group, error)
 	PutDecision(context.Context, string, string, string, DecisionInput) (Group, error)
@@ -258,12 +252,18 @@ func refreshReadiness(group *Group) {
 		}
 	}
 	group.ReviewedSampleCount = reviewed
-	group.CanConfirm = group.MemberCount > 1 && reviewed >= group.MinimumSample && allRequiredOutliersReviewed && !rejected && group.Decision != nil && group.Decision.ConfirmedAt == nil
-	if group.CanConfirm {
-		group.Status = StatusReady
-	} else if group.Status != StatusConfirmed && group.Status != StatusRolledBack {
-		group.Status = StatusSampling
+	group.Status, group.CanConfirm = groupReadiness(group.Status, group.MemberCount, group.MinimumSample, reviewed,
+		!allRequiredOutliersReviewed, rejected, group.Decision != nil && group.Decision.ConfirmedAt == nil)
+}
+
+func groupReadiness(status string, count, minimum, reviewed int, pendingOutlier, rejected, pendingDecision bool) (string, bool) {
+	if count > 1 && reviewed >= minimum && !pendingOutlier && !rejected && pendingDecision {
+		return StatusReady, true
 	}
+	if status != StatusConfirmed && status != StatusRolledBack {
+		return StatusSampling, false
+	}
+	return status, false
 }
 
 func cloneMap(value map[string]any) map[string]any {

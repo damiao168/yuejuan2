@@ -28,6 +28,7 @@ func TestInitialPasswordSessionOnlyAllowsPasswordCompletion(t *testing.T) {
 	}{
 		{"GET", "/api/v1/auth/me", 204}, {"POST", "/api/v1/auth/password", 204}, {"POST", "/api/v1/auth/logout", 204},
 		{"GET", "/api/v1/students", 403}, {"GET", "/api/v1/auth/profile", 403}, {"POST", "/api/v1/users", 403}, {"GET", "/api/v1/auth/password", 403},
+		{"PATCH", "/api/v1/auth/profile", 403},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		r.Header.Set("Authorization", "Bearer initial-session")

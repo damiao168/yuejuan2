@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/middleware"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -77,9 +79,16 @@ func TestWechatCallbackAuthorizesAndPollCreatesOneBrowserSession(t *testing.T) {
 	})}
 	callback := httptest.NewRequest(http.MethodGet, "/api/v1/auth/wechat/callback?code=valid-code&state="+state, nil)
 	callbackResponse := httptest.NewRecorder()
-	handler.WechatCallback(callbackResponse, callback)
+	middleware.SecurityHeaders()(http.HandlerFunc(handler.WechatCallback)).ServeHTTP(callbackResponse, callback)
 	if callbackResponse.Code != http.StatusOK {
 		t.Fatalf("callback expected 200, got %d: %s", callbackResponse.Code, callbackResponse.Body.String())
+	}
+	markup := callbackResponse.Body.String()
+	if policy := callbackResponse.Header().Get("Content-Security-Policy"); policy != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("unexpected policy on callback: %q", policy)
+	}
+	if !strings.Contains(markup, "<h1>授权成功</h1>") || strings.Contains(markup, "<style") || strings.Contains(markup, " style=") {
+		t.Fatalf("callback must render without inline styles under the API CSP: %s", markup)
 	}
 
 	pollBody := `{"challenge_id":"` + challengeID + `","poll_token":"` + pollToken + `"}`

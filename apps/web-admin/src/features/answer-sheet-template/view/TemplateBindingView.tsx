@@ -1,6 +1,6 @@
 import { Button } from 'antd';
 import { CheckCircle2 } from 'lucide-react';
-import { StatusTag } from '../../../components/StatusTag';
+import { StatusTag } from '../../../components/common/StatusTag';
 import type { TemplateBindingView } from './templateViewTypes';
 import { templateConfirmationState, bindingDescription } from './templateViewRules';
 

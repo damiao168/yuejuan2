@@ -156,19 +156,24 @@ func readinessReviewedConfigurationSteps(t *testing.T) []paperBatch10Step {
 		{kind: "query", fragment: "FOR UPDATE", columns: 1, rows: [][]driver.Value{{"configured"}}},
 		{kind: "query", fragment: "SELECT e.total_score", columns: 4, rows: [][]driver.Value{{float64(1), "configured", []byte(`["class-1","class-2"]`), []byte(`["student-1"]`)}}},
 		{kind: "query", fragment: "FROM exam_paper p", columns: 13, rows: [][]driver.Value{{"paper-1", "tenant-1", "exam-1", "file-1", int64(1), "ready", PaperPurposeQuestion, "paper.pdf", "application/pdf", int64(1), "sha-1", "private", "paper.pdf"}}},
-		{kind: "query", fragment: "FROM question", columns: 12, rows: [][]driver.Value{{"question-1", "tenant-1", "exam-1", "paper-1", "1", "single_choice", float64(1), "Choose", []byte(`[]`), []byte(`null`), int64(1), "active"}}},
-		{kind: "query", fragment: "SELECT source_type", columns: 9, rows: [][]driver.Value{{"manual", "", "", "", nil, "", "", []byte(`[]`), "manual"}}},
-		{kind: "query", fragment: "SELECT COALESCE(paper_import_id", columns: 3, rows: [][]driver.Value{{"", "", []byte(`[]`)}}},
-		{kind: "query", fragment: "SELECT COALESCE((SELECT archetype_code", columns: 1, rows: [][]driver.Value{{"selected_response"}}},
-		{kind: "query", fragment: "FROM question_answer_key", columns: 9, rows: [][]driver.Value{{"answer-1", "question-1", "v1", []byte(`"A"`), []byte(`[]`), []byte(`null`), "", "", []byte(`[]`)}}},
-		{kind: "query", fragment: "FROM question_rubric", columns: 11},
-		{kind: "query", fragment: "FROM question_solution", columns: 8},
-		{kind: "query", fragment: "FROM question_reference_manifest", columns: 8},
+		readinessQuestionListStep(t),
 		{kind: "query", fragment: "FROM answer_sheet_template", columns: 16, rows: [][]driver.Value{{"template-1", "tenant-1", "exam-1", "paper-1", int64(1), int64(1), "template", "locked", int64(1), layout, "content-hash", "admin-1", "admin-1", now, now, now}}},
 		{kind: "query", fragment: "FROM paper_import_job", columns: 4},
 		{kind: "query", fragment: "config.scoring_policy_json", columns: 2, rows: [][]driver.Value{{"question-1", readinessFactJSON(t, `{"mode":"DUAL_HUMAN","require_evidence":true,"human_review_below_confidence":true}`)}}},
 		{kind: "query", fragment: "FROM exam_class ec", columns: 2, rows: [][]driver.Value{{"student-1", "class-1"}}},
 	}
+}
+
+func readinessQuestionListStep(t *testing.T) paperBatch10Step {
+	t.Helper()
+	row := questionListFixtureRow(t, Question{
+		ID: "question-1", TenantID: "tenant-1", ExamID: "exam-1", ExamPaperID: "paper-1", QuestionNo: "1", QuestionType: "single_choice",
+		Score: 1, Stem: "Choose", KnowledgePoints: []string{}, SortOrder: 1, Status: "active", SourceType: "manual", ScoreSource: "manual",
+		Options: []string{}, PaperImportSourceRefs: []PaperImportSourceRef{}, AssessmentArchetype: "selected_response",
+		AnswerKey: &AnswerKey{ID: "answer-1", QuestionID: "question-1", AnswerVersion: "v1", StandardAnswer: "A",
+			EquivalentAnswers: []any{}, PaperImportSourceRefs: []PaperImportSourceRef{}},
+	})
+	return paperBatch10Step{kind: "query", fragment: questionListFixtureOrderSQL, columns: len(row), rows: [][]driver.Value{row}}
 }
 
 func boolPointer(value bool) *bool { return &value }

@@ -4,6 +4,9 @@
 .platform-model-school-select { display: grid; gap: 7px; min-width: min(420px, 100%); }
 .platform-model-school-select label { color: #334155; font-size: var(--eg-font-body); font-weight: 650; }
 .platform-model-school-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; color: #64748b; font-size: var(--eg-font-body); }
+.platform-model-school-summary > button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; font: inherit; color: #475569; cursor: pointer; border: 1px solid #e2e8f0; border-radius: 5px; background: #fff; }
+.platform-model-school-summary > button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.platform-model-school-summary > button:disabled { opacity: .6; cursor: not-allowed; }
 .platform-model-conversation-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .platform-model-school-summary span, .platform-model-secret { display: inline-flex; align-items: center; gap: 7px; }
 .platform-model-security-note { border-color: #bae6fd; background: #f7fcff; }

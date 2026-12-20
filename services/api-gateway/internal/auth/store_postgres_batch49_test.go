@@ -19,6 +19,7 @@ type authBatch49Step struct {
 	columns                int
 	rows                   [][]driver.Value
 	err, rowsErr, closeErr error
+	beforeTransaction      bool
 }
 
 // SQL 脚本核对参数、执行顺序和事务所属连接，不代替真实数据库的并发锁测试。
@@ -112,7 +113,12 @@ func (c *authBatch49Conn) ExecContext(_ context.Context, query string, args []dr
 	return driver.RowsAffected(1), err
 }
 func (c *authBatch49Conn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if err := c.checkTransaction(); err != nil {
+	// 登录前可显式声明定位租户的只读步骤。该查询必须发生在开事务前，后续锁和写入仍校验事务连接。
+	if c.script.next < len(c.script.steps) && c.script.steps[c.script.next].beforeTransaction {
+		if c.script.transactionOwner != nil {
+			return nil, c.rejectTransaction("pre-transaction query executed inside a transaction")
+		}
+	} else if err := c.checkTransaction(); err != nil {
 		return nil, err
 	}
 	step, err := c.script.take("query", query, args)

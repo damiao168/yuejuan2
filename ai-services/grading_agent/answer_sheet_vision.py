@@ -5,12 +5,11 @@
 """
 
 import hashlib
-import io
 import math
-import warnings
 
 import cv2
 import numpy as np
+from edugrade_worker_runtime.images import open_image_header
 from PIL import Image
 
 ALGORITHM_VERSION = "answer-sheet-printed-frames-v2"
@@ -26,21 +25,18 @@ class VisionInputError(ValueError):
 def decode_display_page(raw, page):
     """调用方须先渲染 EXIF/PDF 方向；拒绝再次旋转以防坐标被应用两次。"""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw)) as image:
-                formats = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
-                if (image.format != formats.get(page["media_type"])
-                        or image.size != (page["width"], page["height"])
-                        or image.width * image.height > MAX_PIXELS
-                        or image.getexif().get(274, 1) != 1
-                        or getattr(image, "n_frames", 1) != 1):
-                    raise VisionInputError("page display metadata is invalid")
-                image.load()
-                rgba = image.convert("RGBA")
-                background = Image.new("RGBA", rgba.size, "white")
-                return np.asarray(Image.alpha_composite(background, rgba).convert("RGB")).copy()
-    except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        with open_image_header(raw, max_pixels=MAX_PIXELS) as image:
+            formats = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+            if (image.format != formats.get(page["media_type"])
+                    or image.size != (page["width"], page["height"])
+                    or image.getexif().get(274, 1) != 1
+                    or getattr(image, "n_frames", 1) != 1):
+                raise VisionInputError("page display metadata is invalid")
+            image.load()
+            rgba = image.convert("RGBA")
+            background = Image.new("RGBA", rgba.size, "white")
+            return np.asarray(Image.alpha_composite(background, rgba).convert("RGB")).copy()
+    except (OSError, ValueError) as exc:
         raise VisionInputError("page display data is invalid") from exc
 
 

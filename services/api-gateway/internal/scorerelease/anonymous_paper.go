@@ -88,11 +88,11 @@ SELECT submission_id::text FROM selected_papers ORDER BY total_score DESC,submis
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	submissionIDs := []string{}
 	for rows.Next() {
 		var submissionID string
 		if err := rows.Scan(&submissionID); err != nil {
-			rows.Close()
 			return err
 		}
 		submissionIDs = append(submissionIDs, submissionID)

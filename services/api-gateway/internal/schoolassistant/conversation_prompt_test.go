@@ -28,11 +28,12 @@ func TestConversationPromptKeepsClockAndAuthorizedContextOutOfStaticPrefix(t *te
 }
 
 func TestPublicSearchActionKeepsClockOutOfStableInstructions(t *testing.T) {
-	messages, err := publicSearchActionMessages(preparedConversation{}, publicSearchLoopState{Question: "公开问题"})
+	p := preparedConversation{publicSearchClock: "当前服务器时间（UTC）：2026-03-01T00:00:00Z"}
+	messages, err := publicSearchActionMessages(p, publicSearchLoopState{Question: "公开问题"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(messages[0].Content, "当前服务器时间") || !strings.Contains(messages[1].Content, "当前服务器时间") || messages[len(messages)-1].Role != "user" {
+	if strings.Contains(messages[0].Content, "当前服务器时间") || messages[1].Role != "system" || messages[1].Content != p.publicSearchClock || messages[len(messages)-1].Role != "user" {
 		t.Fatal("public search must preserve a stable instruction prefix and a separate dynamic clock")
 	}
 }

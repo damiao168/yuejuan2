@@ -2,7 +2,7 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { Alert, Drawer } from "antd";
 import type { AiGrade } from "../../../../api/review";
 import { getSafeUserText } from "../../../../api/client";
-import { EmptyState, ErrorState, LoadingState } from "../../../../components/PageState";
+import { EmptyState, ErrorState, LoadingState } from "../../../../components/common/PageState";
 import { sourceDescriptions, sourceLabels } from "../gradingWorkbench.model";
 import type { WorkbenchContext } from "../gradingWorkbench.types";
 import { choiceReviewReason, isChoiceReview, requiresExplicitSecondOpinion } from "../reviewContext";

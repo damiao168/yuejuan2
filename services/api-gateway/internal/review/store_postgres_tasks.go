@@ -3,10 +3,13 @@ package review
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
 	"errors"
 	"sort"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
+	"github.com/google/uuid"
 )
 
 type PostgresStore struct {
@@ -43,6 +46,9 @@ func (s *PostgresStore) CreateTask(ctx context.Context, tenantID string, actorID
 }
 
 func (s *PostgresStore) ListTasks(ctx context.Context, tenantID string, filter ListFilter) ([]ReviewTask, error) {
+	if !validOptionalReviewIDs(filter.ExamID, filter.QuestionID, filter.AssignedTo) {
+		return []ReviewTask{}, nil
+	}
 	scopeMode := filter.ScopeMode
 	if scopeMode == "" {
 		scopeMode = "tenant" // 兼容旧版的存储调用方受租户作用域限制。
@@ -54,9 +60,9 @@ WHERE tenant_id = $1
   AND deleted_at IS NULL
   AND ($2 = '' OR status = $2 OR ($2 = 'active' AND status IN ('pending','assigned','in_progress','returned'))
     OR ($2 = 'reviewed' AND status IN ('submitted','completed')))
-  AND ($3 = '' OR assigned_to::text = $3)
-  AND ($4 = '' OR exam_id::text = $4)
-  AND ($14 = '' OR question_id::text = $14)
+  AND (NULLIF($3, '')::uuid IS NULL OR assigned_to = NULLIF($3, '')::uuid)
+  AND (NULLIF($4, '')::uuid IS NULL OR exam_id = NULLIF($4, '')::uuid)
+  AND (NULLIF($14, '')::uuid IS NULL OR question_id = NULLIF($14, '')::uuid)
   AND (NOT $15 OR assigned_to IS NULL)
   AND ($17 = '' OR EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id=review_task.tenant_id AND e.id=review_task.exam_id AND e.subject=$17))
   AND ($16 = '' OR strpos(lower(concat_ws(' ',id::text,submission_id::text,anonymous_code,question_no,source,
@@ -99,6 +105,10 @@ LIMIT NULLIF($8, 0)
 }
 
 func (s *PostgresStore) AggregateTasks(ctx context.Context, tenantID string, filter ListFilter) (TaskAggregate, error) {
+	aggregate := TaskAggregate{StatusCounts: map[string]int{}, Reviewers: []ReviewerTaskAggregate{}}
+	if !validOptionalReviewIDs(filter.ExamID, filter.QuestionID, filter.AssignedTo) {
+		return aggregate, nil
+	}
 	scopeMode := filter.ScopeMode
 	if scopeMode == "" {
 		scopeMode = "tenant"
@@ -110,9 +120,9 @@ WHERE tenant_id = $1
   AND deleted_at IS NULL
   AND ($2 = '' OR status = $2 OR ($2 = 'active' AND status IN ('pending','assigned','in_progress','returned'))
     OR ($2 = 'reviewed' AND status IN ('submitted','completed')))
-  AND ($3 = '' OR assigned_to::text = $3)
-  AND ($4 = '' OR exam_id::text = $4)
-  AND ($10 = '' OR question_id::text = $10)
+  AND (NULLIF($3, '')::uuid IS NULL OR assigned_to = NULLIF($3, '')::uuid)
+  AND (NULLIF($4, '')::uuid IS NULL OR exam_id = NULLIF($4, '')::uuid)
+  AND (NULLIF($10, '')::uuid IS NULL OR question_id = NULLIF($10, '')::uuid)
   AND (NOT $11 OR assigned_to IS NULL)
   AND ($13 = '' OR EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id=review_task.tenant_id AND e.id=review_task.exam_id AND e.subject=$13))
   AND ($12 = '' OR strpos(lower(concat_ws(' ',id::text,anonymous_code,question_no,source,
@@ -132,7 +142,6 @@ GROUP BY status, assigned_to
 	}
 	defer rows.Close()
 
-	aggregate := TaskAggregate{StatusCounts: map[string]int{}, Reviewers: []ReviewerTaskAggregate{}}
 	reviewers := map[string]*ReviewerTaskAggregate{}
 	for rows.Next() {
 		var status, reviewerID string
@@ -204,10 +213,13 @@ SELECT EXISTS (
 }
 
 func (s *PostgresStore) GetTask(ctx context.Context, tenantID string, id string) (ReviewTask, error) {
+	if !canonicalReviewID(id) {
+		return ReviewTask{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT `+reviewTaskColumns+`
 FROM review_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id)
 	task, err := scanTask(row)
 	if err != nil {
@@ -230,7 +242,8 @@ func (s *PostgresStore) hydrateTaskDisplayLabels(ctx context.Context, tenantID s
 	for _, task := range tasks {
 		ids = append(ids, task.ExamID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id::text,name,subject FROM exam WHERE tenant_id=$1 AND id::text=ANY(string_to_array($2,',')) AND deleted_at IS NULL`, tenantID, strings.Join(ids, ","))
+	// 无效考试编号在旧文本列表中没有对应标签，绑定 UUID 数组前先略过。
+	rows, err := s.db.QueryContext(ctx, `SELECT id::text,name,subject FROM exam WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND deleted_at IS NULL`, tenantID, db.CanonicalUUIDFilters(ids))
 	if err != nil {
 		return err
 	}
@@ -259,6 +272,9 @@ func (s *PostgresStore) AssignTask(ctx context.Context, tenantID string, id stri
 	if input.AssignedTo == "" || input.ExpectedRevision <= 0 {
 		return ReviewTask{}, ErrInvalidInput
 	}
+	if !canonicalReviewID(id) {
+		return ReviewTask{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ReviewTask{}, err
@@ -270,7 +286,7 @@ func (s *PostgresStore) AssignTask(ctx context.Context, tenantID string, id stri
 	row := tx.QueryRowContext(ctx, `
 UPDATE review_task
 SET assigned_to = $3::uuid, status = 'assigned', return_reason = '', revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL AND status NOT IN ('submitted', 'completed', 'cancelled')
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4 AND deleted_at IS NULL AND status NOT IN ('submitted', 'completed', 'cancelled')
   AND (source <> 'double_mark_required' OR assigned_to=$3::uuid)
   AND (scoring_run_id IS NULL OR EXISTS (
     SELECT 1 FROM scoring_run sr WHERE sr.tenant_id=review_task.tenant_id AND sr.id=review_task.scoring_run_id
@@ -303,42 +319,34 @@ func (s *PostgresStore) BatchAssignTasks(ctx context.Context, tenantID string, _
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// 批量分配是一次事务；任一任务不存在、版本过期或状态不允许，前面的分配也不生效。
-	out := make([]ReviewTask, 0, len(input.TaskIDs))
+	taskIDs := make([]string, 0, len(input.TaskIDs))
 	for _, id := range input.TaskIDs {
-		if stringsTrim(id) == "" {
-			return nil, ErrInvalidInput
+		if canonicalReviewID(id) && input.ExpectedRevisions[id] > 0 {
+			taskIDs = append(taskIDs, id)
 		}
-		expected := input.ExpectedRevisions[id]
-		if expected <= 0 {
-			return nil, ErrRevisionConflict
-		}
-		if err := validateTaskAssigneeTx(ctx, tx, tenantID, id, input.AssignedTo); err != nil {
+	}
+	current, exams, err := lockBatchAssignableTasks(ctx, tx, tenantID, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	eligible, err := workflowactors.ReviewAssigneeEligibleExams(ctx, tx, tenantID, exams, input.AssignedTo, "review:work")
+	if err != nil {
+		return nil, err
+	}
+	assigneeID := strings.ToLower(strings.Trim(input.AssignedTo, "{}"))
+	assigneeID = strings.ReplaceAll(assigneeID, "-", "")
+	for _, id := range input.TaskIDs {
+		if err := checkBatchAssignmentTask(id, input.ExpectedRevisions[id], assigneeID, current[id], eligible); err != nil {
 			return nil, err
 		}
-		task, err := scanTask(tx.QueryRowContext(ctx, `
-UPDATE review_task
-SET assigned_to = $3::uuid, status = 'assigned', return_reason = '', revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL AND status NOT IN ('submitted', 'completed', 'cancelled')
-  AND (source <> 'double_mark_required' OR assigned_to=$3::uuid)
-  AND (scoring_run_id IS NULL OR EXISTS (
-    SELECT 1 FROM scoring_run sr WHERE sr.tenant_id=review_task.tenant_id AND sr.id=review_task.scoring_run_id
-      AND sr.status IN ('queued','processing','needs_review','failed') AND sr.deleted_at IS NULL
-  ))
-RETURNING `+reviewTaskColumns+`
-`, tenantID, id, input.AssignedTo, expected))
-		if errors.Is(err, ErrNotFound) {
-			if current, getErr := s.GetTask(ctx, tenantID, id); getErr == nil {
-				if current.Revision != expected {
-					return nil, ErrRevisionConflict
-				}
-				return nil, ErrInvalidTransition
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, task)
+		// 同一任务第二次出现在请求中时，仍按第一次分派后版本已递增处理。
+		task := current[id]
+		task.revision++
+		current[id] = task
+	}
+	out, err := updateBatchAssignments(ctx, tx, tenantID, input.AssignedTo, taskIDs)
+	if err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -346,11 +354,111 @@ RETURNING `+reviewTaskColumns+`
 	return out, nil
 }
 
+type batchAssignableTask struct {
+	examID, source, assignedTo string
+	revision                   int64
+	assignable                 bool
+}
+
+const batchAssignmentState = `status NOT IN ('submitted','completed','cancelled')
+  AND (scoring_run_id IS NULL OR EXISTS (
+    SELECT 1 FROM scoring_run sr WHERE sr.tenant_id=review_task.tenant_id AND sr.id=review_task.scoring_run_id
+      AND sr.status IN ('queued','processing','needs_review','failed') AND sr.deleted_at IS NULL
+  ))`
+
+func lockBatchAssignableTasks(ctx context.Context, tx *sql.Tx, tenantID string, ids []string) (map[string]batchAssignableTask, []string, error) {
+	current := make(map[string]batchAssignableTask, len(ids))
+	if len(ids) == 0 {
+		return current, nil, nil
+	}
+	// 不同请求可能带着相反的任务顺序。先按 UUID 加锁，再读取收件人和检查原请求顺序。
+	rows, err := tx.QueryContext(ctx, `
+SELECT id::text,exam_id::text,source,COALESCE(assigned_to::text,''),revision,`+batchAssignmentState+`
+FROM review_task
+WHERE tenant_id=$1::uuid AND id=ANY($2::uuid[]) AND deleted_at IS NULL
+ORDER BY id FOR UPDATE
+`, tenantID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	exams := make([]string, 0, len(ids))
+	seenExams := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		var task batchAssignableTask
+		if err := rows.Scan(&id, &task.examID, &task.source, &task.assignedTo, &task.revision, &task.assignable); err != nil {
+			return nil, nil, err
+		}
+		current[id] = task
+		if !seenExams[task.examID] {
+			exams = append(exams, task.examID)
+			seenExams[task.examID] = true
+		}
+	}
+	return current, exams, rows.Err()
+}
+
+func checkBatchAssignmentTask(id string, expected int64, assigneeID string, task batchAssignableTask, eligible map[string]bool) error {
+	switch {
+	case stringsTrim(id) == "":
+		return ErrInvalidInput
+	case expected <= 0:
+		return ErrRevisionConflict
+	case task.examID == "":
+		return ErrNotFound
+	case !eligible[task.examID]:
+		return errors.Join(ErrForbidden, workflowactors.ErrAssigneeIneligible)
+	case task.revision != expected:
+		return ErrRevisionConflict
+	case !task.assignable || task.source == "double_mark_required" && strings.ReplaceAll(task.assignedTo, "-", "") != assigneeID:
+		return ErrInvalidTransition
+	default:
+		return nil
+	}
+}
+
+func updateBatchAssignments(ctx context.Context, tx *sql.Tx, tenantID, assigneeID string, ids []string) ([]ReviewTask, error) {
+	// 任务已加锁。评分轮次可能已独立结算，更新时仍检查其状态。任何遗漏都回滚整个请求。
+	rows, err := tx.QueryContext(ctx, `
+UPDATE review_task
+SET assigned_to=$3::uuid,status='assigned',return_reason='',revision=revision+1,updated_at=now()
+WHERE tenant_id=$1::uuid AND id=ANY($2::uuid[]) AND deleted_at IS NULL
+  AND (source<>'double_mark_required' OR assigned_to=$3::uuid)
+  AND `+batchAssignmentState+`
+RETURNING `+reviewTaskColumns, tenantID, ids, assigneeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	updated := make(map[string]ReviewTask, len(ids))
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		updated[task.ID] = task
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(updated) != len(ids) {
+		return nil, ErrInvalidTransition
+	}
+	out := make([]ReviewTask, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, updated[id])
+	}
+	return out, nil
+}
+
 // 先在事务内锁住任务并取其真实考试，不能信任客户端声称的考试或之前打开过的候选列表。
-// 批量分派逐项复核；任一考试学科不匹配时，整个批次回滚。
 func validateTaskAssigneeTx(ctx context.Context, tx *sql.Tx, tenantID, taskID, assigneeID string) error {
+	if !canonicalReviewID(taskID) {
+		return ErrNotFound
+	}
 	var examID string
-	err := tx.QueryRowContext(ctx, `SELECT exam_id::text FROM review_task WHERE tenant_id=$1::uuid AND id::text=$2 AND deleted_at IS NULL FOR UPDATE`, tenantID, taskID).Scan(&examID)
+	err := tx.QueryRowContext(ctx, `SELECT exam_id::text FROM review_task WHERE tenant_id=$1::uuid AND id = $2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, taskID).Scan(&examID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -373,6 +481,9 @@ func (s *PostgresStore) ReturnTask(ctx context.Context, tenantID string, id stri
 	if input.Reason == "" || input.ExpectedRevision <= 0 {
 		return ReviewTask{}, ErrInvalidInput
 	}
+	if !canonicalReviewID(id) {
+		return ReviewTask{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ReviewTask{}, err
@@ -381,7 +492,7 @@ func (s *PostgresStore) ReturnTask(ctx context.Context, tenantID string, id stri
 	task, err := scanTask(tx.QueryRowContext(ctx, `
 	SELECT `+reviewTaskColumns+`
 FROM review_task
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -396,7 +507,7 @@ FOR UPDATE
 	updateQuery := `
 UPDATE review_task
 SET status = 'returned', return_reason = $3, revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4 AND deleted_at IS NULL
 	`
 	args := []any{tenantID, id, input.Reason, input.ExpectedRevision}
 	// 普通阅卷人的有效租约须在写入时再检查，不能只依赖 HTTP 层稍早读到的结果。
@@ -416,4 +527,19 @@ WHERE tenant_id = $1 AND id::text = $2 AND revision = $4 AND deleted_at IS NULL
 		return ReviewTask{}, err
 	}
 	return task, nil
+}
+
+// 列表的空过滤值表示不限。非空 UUID 继续沿用原先文本匹配的规范格式。
+func validOptionalReviewIDs(ids ...string) bool {
+	for _, id := range ids {
+		if id != "" && !canonicalReviewID(id) {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalReviewID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
 }

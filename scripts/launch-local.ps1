@@ -1,15 +1,16 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$Build,
-    [switch]$SkipLocalModel,
-    [ValidateSet('Auto', 'Manual', 'External', 'Local')][string]$ModelMode = 'Auto',
+    [ValidateSet('Auto', 'Manual', 'External')][string]$ModelMode = 'Auto',
     [ValidateSet('Auto', 'Enabled', 'Disabled')][string]$ProcessingMode = 'Auto',
-    [ValidateRange(1,3650)][int]$LocalCertificateDays = 365,
+    [ValidateRange(1,3650)][int]$LocalCertificateDays,
     [switch]$RotateLocalCertificate,
     [switch]$SkipBootstrap,
     [switch]$EnableOcr,
     [switch]$EnableQuality,
     [switch]$EnableProcessing,
+    [switch]$EnableSubjectiveGrading,
+    [switch]$EnableMathVerification,
     [switch]$EnableObservability,
     [switch]$NoBrowser,
     [switch]$DryRun
@@ -24,7 +25,7 @@ $composeFile = Join-Path $composeDirectory "docker-compose.yml"
 $envExampleFile = Join-Path $composeDirectory ".env.example"
 $envFile = Join-Path $composeDirectory ".env"
 $installMarker = Join-Path $composeDirectory ".env.local-install-complete"
-$modelModeFile = Join-Path $composeDirectory ".env.local-model-mode"
+$modelModeFile = Join-Path $composeDirectory '.env.model-mode'
 $processingModeFile = Join-Path $composeDirectory '.env.local-processing-mode'
 $buildVersionFile = Join-Path $composeDirectory '.env.local-build-version.json'
 . (Join-Path $PSScriptRoot 'application-source-version.ps1')
@@ -35,10 +36,6 @@ if ($ProcessingMode -eq 'Disabled' -and ($EnableOcr -or $EnableQuality -or $Enab
 $initScript = Join-Path $composeDirectory "scripts\init.ps1"
 $prepareTlsScript = Join-Path $composeDirectory "scripts\prepare-internal-tls.ps1"
 $smokeScript = Join-Path $composeDirectory "scripts\smoke-test.ps1"
-$syncModelKeyScript = Join-Path $composeDirectory "scripts\sync-local-grading-model-key.ps1"
-$prepareModelScript = Join-Path $repositoryRoot "lab\scripts\prepare-local-runtime.ps1"
-$startModelScript = Join-Path $repositoryRoot "lab\scripts\start-local-server.ps1"
-$modelManifestFile = Join-Path $repositoryRoot "lab\config\local-runtime.json"
 
 function Write-Step([string]$Message) {
     Write-Host ""
@@ -95,7 +92,6 @@ function Initialize-DeploymentEnv([string]$Path) {
     Set-EnvValue $Path "EDUGRADE_REDIS_PASSWORD" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_MINIO_ROOT_PASSWORD" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_MINIO_APP_SECRET_KEY" (New-HexSecret)
-    Set-EnvValue $Path "EDUGRADE_QDRANT_API_KEY" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_BARCODE_HMAC_KEYS" "local-v1:$(New-HexSecret)"
@@ -105,7 +101,6 @@ function Initialize-DeploymentEnv([string]$Path) {
     Set-EnvValue $Path "EDUGRADE_OCR_WORKER_PASSWORD" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_IMAGE_QUALITY_PASSWORD" (New-HexSecret)
     Set-EnvValue $Path "EDUGRADE_PAGE_PROCESSING_PASSWORD" (New-HexSecret)
-    Set-EnvValue $Path "EDUGRADE_SUBJECTIVE_WORKER_PASSWORD" (New-HexSecret)
 }
 
 function Read-DeploymentSettings([string]$Path, [switch]$Effective) {
@@ -136,7 +131,6 @@ function Assert-GeneratedEnv([string]$Path) {
         "EDUGRADE_REDIS_PASSWORD",
         "EDUGRADE_MINIO_ROOT_PASSWORD",
         "EDUGRADE_MINIO_APP_SECRET_KEY",
-        "EDUGRADE_QDRANT_API_KEY",
         "EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY",
         "EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY",
         "EDUGRADE_GRADING_AGENT_TOKEN",
@@ -144,8 +138,7 @@ function Assert-GeneratedEnv([string]$Path) {
         "EDUGRADE_GRAFANA_ADMIN_PASSWORD",
         "EDUGRADE_OCR_WORKER_PASSWORD",
         "EDUGRADE_IMAGE_QUALITY_PASSWORD",
-        "EDUGRADE_PAGE_PROCESSING_PASSWORD",
-        "EDUGRADE_SUBJECTIVE_WORKER_PASSWORD"
+        "EDUGRADE_PAGE_PROCESSING_PASSWORD"
     )
     foreach ($key in $secretKeys) {
         if (-not $values.ContainsKey($key) -or $values[$key].Length -lt 32) {
@@ -252,11 +245,7 @@ foreach ($requiredFile in @(
     $envExampleFile,
     $initScript,
     $prepareTlsScript,
-    $smokeScript,
-    $syncModelKeyScript,
-    $prepareModelScript,
-    $startModelScript,
-    $modelManifestFile
+    $smokeScript
 )) {
     Assert-File $requiredFile
 }
@@ -280,7 +269,7 @@ if ($DryRun) {
     Write-Host "Mode: $(if ($firstInstall) { 'first install' } else { 'daily start' })"
     Write-Host "Deployment env exists: $envExists"
     Write-Host "Build requested: $Build"
-    Write-Host "Model mode requested: $ModelMode (SkipLocalModel: $SkipLocalModel)"
+    Write-Host "Model mode requested: $ModelMode"
     Write-Host "Answer-sheet processing requested: $ProcessingMode (explicit worker switches preserved)"
     Write-Host "Controlled local TLS rotation requested: $RotateLocalCertificate"
     Write-Host "Generated configuration self-test: passed"
@@ -288,14 +277,18 @@ if ($DryRun) {
     return
 }
 
+if ($RotateLocalCertificate -and -not $envExists) {
+    throw 'Controlled local TLS rotation requires an existing running deployment and its .env file.'
+}
+
 $bootstrapPassword = $null
-if ($firstInstall -and -not $SkipBootstrap) {
+if ($firstInstall -and -not $SkipBootstrap -and -not $RotateLocalCertificate) {
     # 在下载和构建前完成交互与规则校验；密码仅留进程内，不写模式文件或日志。
     $bootstrapPassword = Read-BootstrapPassword
     Assert-BootstrapPassword $bootstrapPassword
 }
 
-Ensure-Docker
+if (-not $RotateLocalCertificate) { Ensure-Docker }
 
 
 # 只为首次创建的配置生成随机密钥；已有配置必须保留，避免数据库密码与持久化数据脱节。
@@ -311,83 +304,84 @@ if (-not $envExists) {
     Write-Warning "An existing .env was found. It will be preserved; preflight will reject missing required values."
 }
 
-$savedProcessingMode = if (Test-Path -LiteralPath $processingModeFile -PathType Leaf) { (Get-Content -Raw -LiteralPath $processingModeFile).Trim() } else { '' }
-$processingChoice = Resolve-LocalProcessingMode -Requested $ProcessingMode -Saved $savedProcessingMode -ExplicitWorkers ([bool]($EnableOcr -or $EnableQuality -or $EnableProcessing))
-if ($processingChoice -eq 'Enabled') { $EnableOcr = $true; $EnableQuality = $true; $EnableProcessing = $true }
-if ($processingChoice -ne 'Explicit') {
-    # 只保存能力选择，不保存凭据或“已就绪”结论；中途失败后仍按原选择重试账号核验与健康检查。
-    [IO.File]::WriteAllText($processingModeFile, $processingChoice, [Text.UTF8Encoding]::new($false))
+if (-not $RotateLocalCertificate) {
+    $savedProcessingMode = if (Test-Path -LiteralPath $processingModeFile -PathType Leaf) { (Get-Content -Raw -LiteralPath $processingModeFile).Trim() } else { '' }
+    $processingChoice = Resolve-LocalProcessingMode -Requested $ProcessingMode -Saved $savedProcessingMode -ExplicitWorkers ([bool]($EnableOcr -or $EnableQuality -or $EnableProcessing))
+    if ($processingChoice -eq 'Enabled') { $EnableOcr = $true; $EnableQuality = $true; $EnableProcessing = $true }
+    if ($processingChoice -ne 'Explicit') {
+        # 只保存能力选择，不保存凭据或“已就绪”结论；中途失败后仍按原选择重试账号核验与健康检查。
+        [IO.File]::WriteAllText($processingModeFile, $processingChoice, [Text.UTF8Encoding]::new($false))
+    }
+    Write-Host "Answer-sheet processing mode: $processingChoice"
 }
-Write-Host "Answer-sheet processing mode: $processingChoice"
 
 Write-Step "Preparing and validating internal TLS certificates"
-if ($RotateLocalCertificate) {
-    # 轮换工具先验证新目录，再切换已运行服务；失败会恢复旧配置，不删除旧证书或私钥。
-    & python -B (Join-Path $composeDirectory 'scripts/rotate-local-tls.py') --env-file $envFile --compose-directory $composeDirectory --days $LocalCertificateDays --apply
-    if ($LASTEXITCODE -ne 0) { throw 'Controlled local TLS rotation failed. Review the recovery instructions before continuing.' }
+$tlsPrepare = @{ EnvFile = $envFile; ComposeDirectory = $composeDirectory }
+$tlsRotation = @('--env-file', $envFile, '--compose-directory', $composeDirectory, '--apply')
+# 只有显式覆盖才传给 Python，首次生成和后续轮换共享生成器的默认有效期。
+if ($PSBoundParameters.ContainsKey('LocalCertificateDays')) {
+    $tlsPrepare['LocalValidDays'] = $LocalCertificateDays
+    $tlsRotation += @('--days', $LocalCertificateDays)
 }
-& $prepareTlsScript -EnvFile $envFile -ComposeDirectory $composeDirectory -LocalValidDays $LocalCertificateDays
-
-$mode = $ModelMode
-if ($SkipLocalModel) { $mode = 'Manual' }
-if ($mode -eq 'Auto' -and (Test-Path -LiteralPath $modelModeFile -PathType Leaf)) {
+$savedMode = ''
+if ($ModelMode -eq 'Auto' -and (Test-Path -LiteralPath $modelModeFile -PathType Leaf)) {
     $savedMode = (Get-Content -Raw -LiteralPath $modelModeFile).Trim()
-    if ($savedMode -in @('Manual', 'External', 'Local')) { $mode = $savedMode }
 }
 $modelSettings = Read-DeploymentSettings $envFile -Effective
-if ($mode -eq 'Auto') {
-    if (([string]$modelSettings['EDUGRADE_GRADING_MODEL_BASE_URL']).TrimEnd('/') -ne 'http://host.docker.internal:8087/v1' -or $modelSettings['EDUGRADE_AI_ADAPTER_TYPE'] -ne 'local_llama_cpp') {
-        $mode = 'External'
-    } else {
-        $choice = Read-Host 'Model runtime: 1 = manual grading / no local download; 2 = existing external API; 3 = managed local model (~2.4 GiB). Choose 1, 2 or 3'
-        $mode = switch ($choice) { '1' { 'Manual' } '2' { 'External' } '3' { 'Local' } default { throw 'Choose model mode 1, 2 or 3, or pass -ModelMode.' } }
+$modelUrl = [string]$modelSettings['EDUGRADE_GRADING_MODEL_BASE_URL']
+$modelName = [string]$modelSettings['EDUGRADE_GRADING_MODEL_NAME']
+$modelVersion = [string]$modelSettings['EDUGRADE_AI_MODEL_VERSION']
+$modelKey = [string]$modelSettings['EDUGRADE_GRADING_MODEL_API_KEY']
+$modelKeyFile = [string]$modelSettings['EDUGRADE_GRADING_MODEL_API_KEY_FILE']
+$adapter = ([string]$modelSettings['EDUGRADE_AI_ADAPTER_TYPE']).Trim()
+if (-not $adapter) { $adapter = 'openai_compatible' }
+$globalFields = @($modelUrl, $modelName, $modelVersion, $modelKey, $modelKeyFile)
+$usesGlobalModel = ($globalFields | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -or $adapter -ne 'openai_compatible'
+$mode = $ModelMode
+if ($mode -ne 'Manual' -and $usesGlobalModel) {
+    $uri = $null
+    $validEndpoint = [uri]::TryCreate($modelUrl, [UriKind]::Absolute, [ref]$uri) -and
+        $uri.Scheme -eq 'https' -and -not $uri.UserInfo -and -not $uri.IsLoopback -and -not $uri.Query -and -not $uri.Fragment
+    if (-not $validEndpoint -or -not $modelName.Trim() -or -not $modelVersion.Trim() -or
+        -not ($modelKey.Trim() -or $modelKeyFile.Trim()) -or $adapter -notin @('openai_compatible', 'dashscope_native')) {
+        throw 'External mode requires a complete global HTTPS model configuration or empty global settings for school-managed APIs. Use -ModelMode Manual to explicitly disable AI grading.'
     }
 }
+# 学校托管 API 在请求中提供，只有显式选择 External 才能在全局配置为空时使用；Auto 仍按 Manual 启动。
+if ($mode -eq 'Auto') { $mode = if ($usesGlobalModel -and $savedMode -ne 'Manual') { 'External' } else { 'Manual' } }
 Write-Host "Model runtime mode: $mode"
-if ($mode -eq 'Local' -and (([string]$modelSettings['EDUGRADE_GRADING_MODEL_BASE_URL']).TrimEnd('/') -ne 'http://host.docker.internal:8087/v1' -or $modelSettings['EDUGRADE_AI_ADAPTER_TYPE'] -ne 'local_llama_cpp')) {
-    throw 'Local mode requires the managed local URL and local_llama_cpp adapter. Existing external settings were preserved.'
-}
-if (-not $SkipLocalModel) { [IO.File]::WriteAllText($modelModeFile, $mode, [Text.UTF8Encoding]::new($false)) }
-$priorAIEnabled = [Environment]::GetEnvironmentVariable('EDUGRADE_AI_GRADING_ENABLED', 'Process')
-$priorMathEnabled = [Environment]::GetEnvironmentVariable('EDUGRADE_MATH_GRADING_V2_ENABLED', 'Process')
+if (-not $RotateLocalCertificate) { & $prepareTlsScript @tlsPrepare }
+$priorModelEnvironment = @{}
 try {
 if ($mode -eq 'Manual') {
-    # 人工模式不只是跳过下载，还要停止调度依赖模型的任务；只覆盖本次 Compose 进程，不改外部连接和密钥。
-    $env:EDUGRADE_AI_GRADING_ENABLED = 'false'
-    $env:EDUGRADE_MATH_GRADING_V2_ENABLED = 'false'
-}
-if ($mode -eq 'Local') {
-    $manifest = Get-Content -Raw -LiteralPath $modelManifestFile -Encoding utf8 | ConvertFrom-Json
-    $labRoot = Join-Path $repositoryRoot "lab"
-    $runtimeBinary = Join-Path (Join-Path $labRoot $manifest.runtime.install_dir) $manifest.runtime.server_binary
-    $modelFile = Join-Path $labRoot $manifest.model.model_path
-    # 这里只做快速存在性和大小检查；下载准备及启动脚本负责各自完整性检查。
-    $modelReady = (Test-Path -LiteralPath $runtimeBinary -PathType Leaf) -and
-        (Test-Path -LiteralPath $modelFile -PathType Leaf) -and
-        ((Get-Item -LiteralPath $modelFile).Length -eq [long]$manifest.model.expected_bytes)
-
-    if (-not $modelReady) {
-        Write-Step "Downloading and verifying the local llama.cpp runtime and Qwen model"
-        & $prepareModelScript
-        if ($LASTEXITCODE -ne 0) {
-            throw "Preparing the local model runtime failed."
-        }
+    # 空模型字段通过 Python 子进程传递，PowerShell 5.1 直接设置空值会让 Compose 读回旧连接。
+    $manualEnvironment = @{
+        EDUGRADE_AI_GRADING_ENABLED = 'false'
+        EDUGRADE_MATH_GRADING_V2_ENABLED = 'false'
+        EDUGRADE_AI_PROVIDER_KEY = 'openai_compatible'
+        EDUGRADE_AI_DEPLOYMENT_KEY = 'api-default'
+        EDUGRADE_AI_ADAPTER_TYPE = 'openai_compatible'
+        EDUGRADE_AI_DEPLOYMENT_REGION = 'external'
     }
-
-    Write-Step "Starting the local grading model"
-    & $startModelScript -Candidate "qwen3_4b"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Starting the local grading model failed."
-    }
-
-    & $syncModelKeyScript -EnvFile $envFile -ManagedLocal
-    if ($LASTEXITCODE -ne 0) {
-        throw "Synchronizing the local model API key failed."
+    foreach ($name in $manualEnvironment.Keys) {
+        $priorModelEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, [string]$manualEnvironment[$name], 'Process')
     }
 }
+if ($RotateLocalCertificate) {
+    # 轮换须复用正常启动的模型环境覆盖，才能核对运行容器的配置摘要。
+    $entrypoint = @((Join-Path $composeDirectory 'scripts/rotate-local-tls.py'))
+    if ($mode -eq 'Manual') { $entrypoint = @((Join-Path $repositoryRoot 'infra/cli/without_global_grading_model.py')) + $entrypoint }
+    & python -B @entrypoint @tlsRotation
+    if ($LASTEXITCODE -ne 0) { throw 'Controlled local TLS rotation failed. Review the recovery instructions before continuing.' }
+    # 轮换已按运行中的副本数重建消费者；继续初始化会重建其他服务并再次执行迁移。
+    return
+}
+[IO.File]::WriteAllText($modelModeFile, $mode, [Text.UTF8Encoding]::new($false))
 
 Write-Step $(if ($firstInstall) { "Installing EduGrade" } else { "Starting EduGrade" })
 $initParameters = @{}
+if ($mode -eq 'Manual') { $initParameters['WithoutGlobalGradingModel'] = $true }
 $sourceVersion = Get-ApplicationSourceVersion $repositoryRoot
 Write-Host "Source revision: $($sourceVersion.commit) / $($sourceVersion.fingerprint.Substring(0,12))"
 $builtVersion = $null
@@ -408,7 +402,8 @@ $coreImagesReady = $true
 $coreImageNames = @(
     $(if ($modelSettings['EDUGRADE_API_GATEWAY_IMAGE']) { $modelSettings['EDUGRADE_API_GATEWAY_IMAGE'] } else { 'edugrade/api-gateway:local' }),
     $(if ($modelSettings['EDUGRADE_GRADING_AGENT_IMAGE']) { $modelSettings['EDUGRADE_GRADING_AGENT_IMAGE'] } else { 'edugrade/grading-agent:local' }),
-    $(if ($modelSettings['EDUGRADE_WEB_ADMIN_IMAGE']) { $modelSettings['EDUGRADE_WEB_ADMIN_IMAGE'] } else { 'edugrade/web-admin:local' })
+    $(if ($modelSettings['EDUGRADE_WEB_ADMIN_IMAGE']) { $modelSettings['EDUGRADE_WEB_ADMIN_IMAGE'] } else { 'edugrade/web-admin:local' }),
+    $(if ($modelSettings['EDUGRADE_DB_MIGRATE_IMAGE']) { $modelSettings['EDUGRADE_DB_MIGRATE_IMAGE'] } else { 'edugrade/db-migrate:local' })
 )
 $currentImageIDs = @()
 foreach ($imageName in $coreImageNames) {
@@ -419,10 +414,13 @@ foreach ($imageName in $coreImageNames) {
     }
     $currentImageIDs += [string]$imageID
 }
-if ($builtVersion -and $builtVersion.PSObject.Properties['images'] -and -not $Build -and ($currentImageIDs -join ',') -ne ($builtVersion.images -join ',')) {
+if ($coreImagesReady -and $builtVersion -and $builtVersion.PSObject.Properties['images'] -and -not $Build -and ($currentImageIDs -join ',') -ne ($builtVersion.images -join ',')) {
     throw 'Core images changed outside this launcher. Run start-edugrade.cmd -Build to verify the local source/image relationship.'
 }
-$workerBuildRequested = $EnableOcr -or $EnableQuality -or $EnableProcessing
+$workerProfiles = [Environment]::GetEnvironmentVariable('COMPOSE_PROFILES','Process')
+if ($null -eq $workerProfiles) { $workerProfiles = $modelSettings['COMPOSE_PROFILES'] }
+$workerProfiles = @($workerProfiles -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -in @('ocr','quality','processing','math','*') })
+$workerBuildRequested = $EnableOcr -or $EnableQuality -or $EnableProcessing -or $EnableMathVerification -or $workerProfiles.Count -gt 0
 if (-not $Build -and -not $envCreatedThisRun -and $coreImagesReady -and (-not $workerBuildRequested -or $builtVersion)) {
     # 启用 Worker 时只有已核验来源的核心镜像才能复用；旧镜像可能尚无受限账号配置命令。
     $initParameters["SkipBuild"] = $true
@@ -431,13 +429,15 @@ if (-not $Build -and -not $envCreatedThisRun -and $coreImagesReady -and (-not $w
 if ($EnableOcr) { $initParameters["EnableOcr"] = $true }
 if ($EnableQuality) { $initParameters["EnableQuality"] = $true }
 if ($EnableProcessing) { $initParameters["EnableProcessing"] = $true }
+if ($EnableSubjectiveGrading) { $initParameters["EnableSubjectiveGrading"] = $true }
+if ($EnableMathVerification) { $initParameters["EnableMathVerification"] = $true }
+if ($processingChoice -eq 'Disabled') { $initParameters["DisableAnswerSheetWorkers"] = $true }
 if ($EnableObservability) { $initParameters["EnableObservability"] = $true }
 
 & $initScript @initParameters
 if ($LASTEXITCODE -ne 0) {
     throw "EduGrade initialization failed."
 }
-Stop-DisabledLocalProcessingWorkers -Mode $processingChoice -EnvFile $envFile -ComposeFile $composeFile
 if (-not $initParameters.ContainsKey('SkipBuild')) {
     $afterBuildVersion = Get-ApplicationSourceVersion $repositoryRoot
     if ($afterBuildVersion.fingerprint -ne $sourceVersion.fingerprint) {
@@ -452,7 +452,7 @@ if (-not $initParameters.ContainsKey('SkipBuild')) {
     [IO.File]::WriteAllText($buildVersionFile, ($sourceVersion | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 }
 
-# 初始化及本地模型配置可能更新 .env；认证冒烟和启动地址使用同一份最终部署设置。
+# 初始化可能更新 .env；认证冒烟和启动地址使用同一份最终部署设置。
 $deploymentSettings = Read-DeploymentSettings $envFile -Effective
 $apiPort = if ([string]::IsNullOrWhiteSpace($deploymentSettings["EDUGRADE_API_PORT"])) { "8080" } else { $deploymentSettings["EDUGRADE_API_PORT"] }
 $publicPort = if ([string]::IsNullOrWhiteSpace($deploymentSettings["EDUGRADE_NGINX_HTTP_PORT"])) { "8088" } else { $deploymentSettings["EDUGRADE_NGINX_HTTP_PORT"] }
@@ -466,7 +466,7 @@ if ($firstInstall -and -not $SkipBootstrap) {
         $env:EDUGRADE_BOOTSTRAP_PASSWORD = $bootstrapPassword
         Push-Location $composeDirectory
         try {
-            & docker compose --env-file $envFile -f $composeFile run --rm -e EDUGRADE_BOOTSTRAP_PASSWORD api-gateway bootstrap-admin
+            & docker compose --env-file $envFile -f $composeFile run --rm --no-deps -e EDUGRADE_BOOTSTRAP_PASSWORD api-gateway bootstrap-admin
             if ($LASTEXITCODE -ne 0) {
                 throw "Creating platform_admin failed."
             }
@@ -502,9 +502,9 @@ Write-Host "EduGrade management is ready." -ForegroundColor Green
 Write-Host "Web: $publicUrl"
 Write-Host "Tenant: platform"
 Write-Host "Username: platform_admin"
-Write-Host "OCR worker requested: $EnableOcr; image quality worker requested: $EnableQuality; page processing worker requested: $EnableProcessing"
+Write-Host "OCR: $EnableOcr | image quality: $EnableQuality | page processing: $EnableProcessing | math verification: $EnableMathVerification"
 if ($processingChoice -eq 'Disabled') { Write-Host 'Answer-sheet processing is disabled. To enable the full local pipeline, run start-edugrade.cmd -ProcessingMode Enabled.' }
-Write-Host 'Explicitly enabled local workers use separate restricted service accounts and a service-login check; existing passwords are never reset. See infra/docker-compose/README.md.'
+Write-Host 'Local HTTP workers use restricted service accounts and a service-login check. Existing passwords are preserved. See infra/docker-compose/README.md.'
 $runningServices = @(& docker compose --env-file $envFile -f $composeFile ps --status running --services)
 if ($LASTEXITCODE -eq 0) {
     foreach ($capability in @(@('OCR', 'ocr-worker'), @('Image quality', 'image-quality-worker'), @('Page processing', 'page-processing-worker'))) {
@@ -515,6 +515,12 @@ if (-not $NoBrowser) {
     Start-Process $publicUrl
 }
 } finally {
-    [Environment]::SetEnvironmentVariable('EDUGRADE_AI_GRADING_ENABLED', $priorAIEnabled, 'Process')
-    [Environment]::SetEnvironmentVariable('EDUGRADE_MATH_GRADING_V2_ENABLED', $priorMathEnabled, 'Process')
+    foreach ($name in $priorModelEnvironment.Keys) {
+        if ($null -eq $priorModelEnvironment[$name]) {
+            # 新版 PowerShell 的 .NET 调用可能留下空值，下一次启动会用它覆盖 .env。
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $priorModelEnvironment[$name], 'Process')
+        }
+    }
 }

@@ -5,7 +5,7 @@ from typing import Any
 
 from .api import APIError, AuthenticationError
 from .math_runner import MathVerificationClient
-from .runner import WorkerConfig, _LeaseHeartbeat
+from .runner import WorkerConfig, _LeaseHeartbeat, _task_lease
 
 
 class SymbolicVerificationRunner:
@@ -24,34 +24,33 @@ class SymbolicVerificationRunner:
 
     def _process(self, runtime_task: dict[str, Any]) -> None:
         started = time.monotonic()
-        task_id = str(runtime_task["id"])
-        lease = str(runtime_task["lease_token"])
         # 保留领取任务的元数据契约检查；此字段不能用于选择 HTTP 请求租户。
         if "tenant_id" not in runtime_task:
             raise KeyError("tenant_id")
-        self.api.activate_task(runtime_task, self.config.worker_id)
+        lease = _task_lease(runtime_task, self.config.worker_id)
         with _LeaseHeartbeat(
-            api=self.api, runtime_task_id=task_id, lease_token=lease, worker_id=self.config.worker_id,
+            api=self.api, lease=lease,
             interval=self.config.heartbeat_interval, lease_seconds=self.config.lease_seconds,
             request_timeout=self.config.heartbeat_timeout,
         ) as heartbeat:
             try:
                 if runtime_task.get("source_type") != "math_understanding_artifact":
                     raise ValueError("invalid symbolic task source")
-                task_input = self.api.get_math_verification_input(task_id)
+                task_input = self.api.get_math_verification_input(lease)
                 binding = task_input["task"]
                 payload = runtime_task["payload"]
-                if binding["id"] != task_id or binding["artifact_id"] != runtime_task["source_id"]:
+                if binding["id"] != lease.task_id or binding["artifact_id"] != runtime_task["source_id"]:
                     raise ValueError("symbolic task identity mismatch")
                 # 绑定冻结证据版本及人工修订号，防止旧任务把核验结果写到更新后的证据上。
                 for key in ("artifact_id", "artifact_version", "input_hash", "correction_revision"):
                     if binding[key] != payload[key]:
                         raise ValueError("symbolic task version mismatch")
-                checks = build_symbolic_verifications(task_input["contract"], self.verifier, heartbeat)
+                verifier = self.verifier.with_trace(lease.trace_id)
+                checks = build_symbolic_verifications(task_input["contract"], verifier, heartbeat)
                 heartbeat.raise_if_failed()
                 heartbeat.stop()
-                self.api.complete_math_verification_task(task_id, {
-                    "lease_token": lease, "duration_ms": int((time.monotonic() - started) * 1000),
+                self.api.complete_math_verification_task(lease, {
+                    "duration_ms": int((time.monotonic() - started) * 1000),
                     "artifact_id": binding["artifact_id"], "artifact_version": binding["artifact_version"],
                     "correction_revision": binding["correction_revision"], "verifications": checks,
                 })
@@ -59,8 +58,8 @@ class SymbolicVerificationRunner:
                 raise
             except (APIError, KeyError, TypeError, ValueError) as exc:
                 heartbeat.stop()
-                self.api.fail_math_verification_task(task_id, {
-                    "lease_token": lease, "retryable": isinstance(exc, APIError),
+                self.api.fail_math_verification_task(lease, {
+                    "retryable": isinstance(exc, APIError),
                     "error_code": "math_symbolic_verification_failed", "error_detail": {},
                     "duration_ms": int((time.monotonic() - started) * 1000),
                 })

@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/review"
 )
@@ -61,8 +62,12 @@ const sourcePermission = `EXISTS (
  WHERE ur.tenant_id=u.tenant_id AND ur.user_id=u.id AND ur.deleted_at IS NULL)`
 
 func (p *PostgresSourceProvider) resolve(ctx context.Context, q sourceQueryer, user auth.User, taskID string, lock bool) (Source, error) {
+	// 旧 UUID 文本等值只接受规范写法，改用原生比较后也不能将其他写法映射到任务。
+	if !db.IsCanonicalUUID(taskID) {
+		return Source{}, ErrNotFound
+	}
 	var ambiguous bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_task WHERE tenant_id=$1::uuid AND id::text=$2) AND EXISTS(SELECT 1 FROM seed_task WHERE tenant_id=$1::uuid AND id::text=$2)`, user.TenantID, taskID).Scan(&ambiguous); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_task WHERE tenant_id=$1::uuid AND id=$2::uuid) AND EXISTS(SELECT 1 FROM seed_task WHERE tenant_id=$1::uuid AND id=$2::uuid)`, user.TenantID, taskID).Scan(&ambiguous); err != nil {
 		return Source{}, err
 	}
 	if ambiguous {
@@ -71,7 +76,7 @@ func (p *PostgresSourceProvider) resolve(ctx context.Context, q sourceQueryer, u
 	if lock {
 		// 自动正式提交先锁父评分运行再锁任务；标记新增也用同一顺序，避免与写分和取消流程反向持锁。
 		var runID sql.NullString
-		err := q.QueryRowContext(ctx, `SELECT scoring_run_id::text FROM review_task WHERE tenant_id=$1::uuid AND id::text=$2 AND assigned_to=$3::uuid AND deleted_at IS NULL`, user.TenantID, taskID, user.ID).Scan(&runID)
+		err := q.QueryRowContext(ctx, `SELECT scoring_run_id::text FROM review_task WHERE tenant_id=$1::uuid AND id=$2::uuid AND assigned_to=$3::uuid AND deleted_at IS NULL`, user.TenantID, taskID, user.ID).Scan(&runID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Source{}, err
 		}
@@ -92,7 +97,7 @@ JOIN answer_segment seg ON seg.tenant_id=t.tenant_id AND seg.id=t.answer_segment
 JOIN submission sub ON sub.tenant_id=t.tenant_id AND sub.id=t.submission_id AND sub.exam_id=t.exam_id AND sub.deleted_at IS NULL
 JOIN question qu ON qu.tenant_id=t.tenant_id AND qu.id=t.question_id AND qu.exam_id=t.exam_id AND qu.deleted_at IS NULL
 LEFT JOIN exam_question_snapshot eqs ON eqs.tenant_id=t.tenant_id AND eqs.exam_id=t.exam_id AND eqs.question_id=t.question_id
-WHERE t.tenant_id=$1::uuid AND t.id::text=$3 AND t.assigned_to=$2::uuid AND t.deleted_at IS NULL AND ` + sourcePermission + `
+WHERE t.tenant_id=$1::uuid AND t.id=$3::uuid AND t.assigned_to=$2::uuid AND t.deleted_at IS NULL AND ` + sourcePermission + `
 AND (t.status IN ('assigned','in_progress','returned') OR (t.status IN ('submitted','completed') AND EXISTS (SELECT 1 FROM human_grade g WHERE g.tenant_id=t.tenant_id AND g.review_task_id=t.id AND g.reviewer_id=$2::uuid AND g.deleted_at IS NULL)))`
 	if lock {
 		query += ` FOR UPDATE OF t`
@@ -111,7 +116,7 @@ AND (t.status IN ('assigned','in_progress','returned') OR (t.status IN ('submitt
 	query = `SELECT t.id::text,t.source_image_url,t.exam_id::text,e.name,e.subject,t.question_id::text,t.question_no,t.anonymous_code,t.status,COALESCE(e.archived_at IS NOT NULL OR e.status='archived' OR es.archived_at IS NOT NULL OR es.status='archived',false),t.max_score::float8,t.exam_question_snapshot_id::text
 FROM seed_task t ` + sourceIdentityJoin + `
 JOIN question qu ON qu.tenant_id=t.tenant_id AND qu.id=t.question_id AND qu.exam_id=t.exam_id AND qu.deleted_at IS NULL
-WHERE t.tenant_id=$1::uuid AND t.id::text=$3 AND t.grader_id=$2::uuid AND ` + sourcePermission + `
+WHERE t.tenant_id=$1::uuid AND t.id=$3::uuid AND t.grader_id=$2::uuid AND ` + sourcePermission + `
 AND (t.status='in_progress' OR (t.status='completed' AND EXISTS(SELECT 1 FROM seed_observation o WHERE o.tenant_id=t.tenant_id AND o.seed_task_id=t.id AND o.grader_id=$2::uuid)))`
 	if lock {
 		query += ` FOR UPDATE OF t`
@@ -127,18 +132,16 @@ AND (t.status='in_progress' OR (t.status='completed' AND EXISTS(SELECT 1 FROM se
 	source.SeedTaskID = source.TaskID
 	source.State = publicState(status)
 	source.AnswerSegmentID = segmentFromURL(imageURL)
-	if source.AnswerSegmentID != "" {
-		var hash string
-		err = q.QueryRowContext(ctx, `SELECT COALESCE(s.crop_sha256,'') FROM answer_segment s JOIN submission sub ON sub.tenant_id=s.tenant_id AND sub.id=s.submission_id AND sub.deleted_at IS NULL WHERE s.tenant_id=$1::uuid AND s.id::text=$2 AND s.question_id::text=$3 AND sub.exam_id::text=$4 AND s.deleted_at IS NULL`, user.TenantID, source.AnswerSegmentID, source.QuestionID, source.ExamID).Scan(&hash)
-		if err == nil {
-			source.ObservedCropSHA256 = hash
-		} else if errors.Is(err, sql.ErrNoRows) {
-			return Source{}, ErrNotFound
-		} else {
-			return Source{}, err
-		}
-	} else {
+	// Seed 表中的来源是路径文本。其题块标识也须符合旧查询的规范 UUID 匹配规则。
+	if !db.IsCanonicalUUID(source.AnswerSegmentID) {
 		return Source{}, ErrNotFound
+	}
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(s.crop_sha256,'') FROM answer_segment s JOIN submission sub ON sub.tenant_id=s.tenant_id AND sub.id=s.submission_id AND sub.deleted_at IS NULL WHERE s.tenant_id=$1::uuid AND s.id=$2::uuid AND s.question_id=$3::uuid AND sub.exam_id=$4::uuid AND s.deleted_at IS NULL`, user.TenantID, source.AnswerSegmentID, source.QuestionID, source.ExamID).Scan(&source.ObservedCropSHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Source{}, ErrNotFound
+	}
+	if err != nil {
+		return Source{}, err
 	}
 	return source, nil
 }
@@ -163,11 +166,15 @@ func (p *PostgresSourceProvider) ResolveEvidence(ctx context.Context, user auth.
 		return Source{}, EvidenceMaterial{}, err
 	}
 	material := EvidenceMaterial{SnapshotID: source.ObservedSnapshotID}
+	// 正式任务可能没有冻结快照。该分支保留材料不可用语义，避免将空字符串转为 UUID。
+	if material.SnapshotID == "" {
+		return Source{}, material, ErrEvidenceUnavailable
+	}
 	var stem string
 	var options, rubricRaw []byte
 	// 当前快照不另存题干和选项；它们由考试 ready 后的数据库冻结触发器保护。
 	// 草稿/配置期即使有人提前生成了快照，题目仍可变，不能当作冻结材料回看。
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(q.stem,''),q.options,eqs.rubric_snapshot_json FROM question q JOIN exam e ON e.tenant_id=q.tenant_id AND e.id=q.exam_id JOIN exam_question_snapshot eqs ON eqs.tenant_id=q.tenant_id AND eqs.exam_id=q.exam_id AND eqs.question_id=q.id WHERE q.tenant_id=$1::uuid AND q.id::text=$2 AND eqs.id::text=$3 AND q.deleted_at IS NULL AND e.status NOT IN ('draft','configured')`, user.TenantID, source.QuestionID, source.ObservedSnapshotID).Scan(&stem, &options, &rubricRaw)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(q.stem,''),q.options,eqs.rubric_snapshot_json FROM question q JOIN exam e ON e.tenant_id=q.tenant_id AND e.id=q.exam_id JOIN exam_question_snapshot eqs ON eqs.tenant_id=q.tenant_id AND eqs.exam_id=q.exam_id AND eqs.question_id=q.id WHERE q.tenant_id=$1::uuid AND q.id=$2::uuid AND eqs.id=$3::uuid AND q.deleted_at IS NULL AND e.status NOT IN ('draft','configured')`, user.TenantID, source.QuestionID, source.ObservedSnapshotID).Scan(&stem, &options, &rubricRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Source{}, material, ErrEvidenceUnavailable
 	}
@@ -189,12 +196,12 @@ func (p *PostgresSourceProvider) ResolveEvidence(ctx context.Context, user auth.
 		op := OwnSubmission{MaxScore: source.MaxScore, RubricSelections: []review.RubricSelection{}}
 		var selections []byte
 		if source.ReviewTaskID != "" {
-			err = tx.QueryRowContext(ctx, `SELECT score::float8,max_score::float8,rubric_selections,created_at FROM human_grade WHERE tenant_id=$1::uuid AND review_task_id::text=$2 AND reviewer_id=$3::uuid AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`, user.TenantID, taskID, user.ID).Scan(&op.Score, &op.MaxScore, &selections, &op.SubmittedAt)
+			err = tx.QueryRowContext(ctx, `SELECT score::float8,max_score::float8,rubric_selections,created_at FROM human_grade WHERE tenant_id=$1::uuid AND review_task_id=$2::uuid AND reviewer_id=$3::uuid AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`, user.TenantID, taskID, user.ID).Scan(&op.Score, &op.MaxScore, &selections, &op.SubmittedAt)
 			if err == nil {
 				err = json.Unmarshal(selections, &op.RubricSelections)
 			}
 		} else {
-			err = tx.QueryRowContext(ctx, `SELECT submitted_score::float8,rubric_selection_json,observed_at FROM seed_observation WHERE tenant_id=$1::uuid AND seed_task_id::text=$2 AND grader_id=$3::uuid`, user.TenantID, taskID, user.ID).Scan(&op.Score, &selections, &op.SubmittedAt)
+			err = tx.QueryRowContext(ctx, `SELECT submitted_score::float8,rubric_selection_json,observed_at FROM seed_observation WHERE tenant_id=$1::uuid AND seed_task_id=$2::uuid AND grader_id=$3::uuid`, user.TenantID, taskID, user.ID).Scan(&op.Score, &selections, &op.SubmittedAt)
 			if err == nil {
 				var raw map[string]any
 				err = json.Unmarshal(selections, &raw)
@@ -212,7 +219,7 @@ func (p *PostgresSourceProvider) ResolveEvidence(ctx context.Context, user auth.
 FROM answer_segment seg JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id AND sub.deleted_at IS NULL
 LEFT JOIN page_registration_run r ON r.tenant_id=seg.tenant_id AND r.id=seg.registration_run_id AND r.deleted_at IS NULL
 LEFT JOIN page_registration_correction c ON c.tenant_id=seg.tenant_id AND c.applied_registration_run_id=seg.registration_run_id AND c.status='applied' AND c.deleted_at IS NULL
-WHERE seg.tenant_id=$1::uuid AND seg.id::text=$2 AND seg.question_id::text=$3 AND sub.exam_id::text=$4 AND seg.deleted_at IS NULL`, user.TenantID, source.AnswerSegmentID, source.QuestionID, source.ExamID).Scan(&material.Version.AssetID, &material.Version.SHA256, &material.Version.RegistrationID, &material.Version.CorrectionID, &processing, &registration)
+WHERE seg.tenant_id=$1::uuid AND seg.id=$2::uuid AND seg.question_id=$3::uuid AND sub.exam_id=$4::uuid AND seg.deleted_at IS NULL`, user.TenantID, source.AnswerSegmentID, source.QuestionID, source.ExamID).Scan(&material.Version.AssetID, &material.Version.SHA256, &material.Version.RegistrationID, &material.Version.CorrectionID, &processing, &registration)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Source{}, material, err
 		}

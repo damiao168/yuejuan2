@@ -1,56 +1,57 @@
-import { apiClient } from "./client";
-import { buildQueryString } from "./query";
+import {
+  EduGradeApi,
+  type CreateManagedOrganizationUserRequest,
+  type CreatedManagedUserActivation as ManagedUserActivation,
+  type ManagedOrganizationUser,
+  type ManagedOrganizationUserPage,
+  type ManagedUserRecovery,
+  type operations,
+  type SubjectCode,
+  type UpdateManagedUserAccessRequest as UpdateManagedUserAccessPayload,
+  type UpdateManagedUserProfileRequest,
+} from "@edugrade/sdk";
+import { isTeachingSubjectCode, normalizeTeachingSubject } from "../constants/teachingSubjects";
+import { ApiClientError, apiClient } from "./client";
 
-export interface ManagedUser {
-  id: string;
-  username: string;
-  display_name: string;
-  phone_masked?: string;
-  employee_no?: string;
-  status: string;
-  must_change_password?: boolean;
-  roles: string[];
+export type { AssignableRole } from "@edugrade/sdk";
+export type { ManagedUserActivation, ManagedUserRecovery, UpdateManagedUserAccessPayload };
+
+// 职责变更和凭据恢复沿用管理端传输，最近认证由网关要求，ApiClient 负责通知界面。
+const managedUserApi = new EduGradeApi(apiClient);
+
+export type ManagedUser = Omit<ManagedOrganizationUser, "teaching_subjects"> & {
+  // 历史学科名称留在列表，展示、资格判断和提交旧值时均能识别别名。
   teaching_subjects?: string[];
-  school_id?: string;
-  created_at?: string;
-  activated_at?: string;
   activation_expires_at?: string;
-  last_login_at?: string;
-}
+};
 
-export interface AssignableRole {
-  code: string;
-  name: string;
-  scope_type: string;
-  description?: string;
-}
+type ManagedUserFilter = NonNullable<operations["listManagedOrganizationUsers"]["args"]["query"]>;
+type ManagedUserPage = Omit<ManagedOrganizationUserPage, "users"> & { users: ManagedUser[] };
 
-export interface CreateManagedUserPayload {
-  username?: string;
-  phone?: string;
-  employee_no?: string;
-  display_name: string;
-  password?: string;
-  password_confirm?: string;
-  role_code?: string;
-  role_codes?: string[];
-  school_id?: string;
+export type CreateManagedUserPayload = Omit<CreateManagedOrganizationUserRequest, "teaching_subjects"> & {
   teaching_subjects?: string[];
+};
+
+export type UpdateManagedUserProfilePayload = Omit<UpdateManagedUserProfileRequest, "teaching_subjects" | "expected_teaching_subjects"> & {
+  teaching_subjects?: string[];
+  expected_teaching_subjects?: string[];
+};
+
+function teachingSubjectCodes(subjects: string[] | undefined): SubjectCode[] | undefined {
+  if (subjects === undefined) return undefined;
+  const codes = subjects.map(normalizeTeachingSubject);
+  // 网关会归一后比较学科快照。禁止丢弃未知值，否则请求可能覆盖调用方没认出的旧配置。
+  if (codes.length > 9 || !codes.every(isTeachingSubjectCode)) {
+    throw new ApiClientError(400, "invalid_teaching_subjects", "请选择有效的任教学科");
+  }
+  return [...new Set(codes)];
 }
 
-export interface ManagedUserActivation {
-  token: string;
-  expires_at: string;
-  path: string;
-}
-
-export interface ManagedUserRecovery extends ManagedUserActivation {
-  display_name: string;
-  phone_masked?: string;
-}
-
-export async function listManagedUsers(filter: { q?: string; role?: string; limit?: number; cursor?: string } = {}) {
-  return apiClient.request<{ users: ManagedUser[]; next_cursor: string; has_more: boolean }>(`/api/v1/users${buildQueryString(filter)}`);
+export async function listManagedUsers(filter: ManagedUserFilter = {}, signal?: AbortSignal): Promise<ManagedUserPage> {
+  // 省略旧调用中的 limit=0，兼容依赖网关默认页大小的筛选。
+  return managedUserApi.listManagedOrganizationUsers({ query: {
+    ...filter, limit: filter.limit === 0 ? undefined : filter.limit,
+  }, ...(signal ? { signal } : {}) });
 }
 
 export async function listAllManagedUsers(filter: { q?: string; role?: string } = {}): Promise<ManagedUser[]> {
@@ -69,34 +70,18 @@ export async function listAllManagedUsers(filter: { q?: string; role?: string } 
   return [...users.values()];
 }
 
-export interface UpdateManagedUserAccessPayload {
-  role_codes: string[];
-  expected_roles: string[];
-  reason: string;
+export async function updateManagedUserAccess(id: string, payload: UpdateManagedUserAccessPayload): Promise<{ user: ManagedUser }> {
+  // 携带调用方看到的旧职责，网关据此拒绝覆盖并发修改。
+  return managedUserApi.updateManagedUserAccess({ path: { id }, body: payload });
 }
 
-export function updateManagedUserAccess(id: string, payload: UpdateManagedUserAccessPayload) {
-  return apiClient.request<{ user: ManagedUser }>(`/api/v1/users/${encodeURIComponent(id)}/access`, {
-    method: "PATCH", body: JSON.stringify(payload)
-  });
-}
-
-export interface UpdateManagedUserProfilePayload {
-  display_name: string;
-  employee_no: string;
-  // 手机号仅在主动更换时发送；不能把名单中的脱敏号码作为原值回写。
-  phone?: string;
-  expected_display_name: string;
-  expected_employee_no: string;
-  expected_phone_masked: string;
-  teaching_subjects?: string[];
-  expected_teaching_subjects?: string[];
-}
-
-export function updateManagedUserProfile(id: string, payload: UpdateManagedUserProfilePayload) {
-  return apiClient.request<{ user: ManagedUser; login_identity_changed: boolean }>(`/api/v1/users/${encodeURIComponent(id)}/profile`, {
-    method: "PATCH", body: JSON.stringify(payload)
-  });
+export async function updateManagedUserProfile(id: string, payload: UpdateManagedUserProfilePayload): Promise<{ user: ManagedUser; login_identity_changed: boolean }> {
+  // 手机号只在主动更换时提交。原学科快照随请求交给网关检查并发修改。
+  return managedUserApi.updateManagedUserProfile({ path: { id }, body: {
+    ...payload,
+    teaching_subjects: teachingSubjectCodes(payload.teaching_subjects),
+    expected_teaching_subjects: teachingSubjectCodes(payload.expected_teaching_subjects),
+  } });
 }
 
 export async function listAllActiveGraders(): Promise<ManagedUser[]> {
@@ -118,31 +103,24 @@ export async function listAllActiveGraders(): Promise<ManagedUser[]> {
 }
 
 export async function listAssignableRoles() {
-  return apiClient.request<{ roles: AssignableRole[] }>("/api/v1/roles");
+  return managedUserApi.listAssignableRoles();
 }
 
-export async function createManagedUser(payload: CreateManagedUserPayload) {
-  return apiClient.request<{ user: ManagedUser; activation?: ManagedUserActivation }>("/api/v1/users", {
-    method: "POST",
-    body: JSON.stringify(payload)
-  });
+export async function createManagedUser(payload: CreateManagedUserPayload): Promise<{ user: ManagedUser; activation?: ManagedUserActivation }> {
+  return managedUserApi.createManagedOrganizationUser({ body: {
+    ...payload,
+    teaching_subjects: teachingSubjectCodes(payload.teaching_subjects),
+  } });
 }
 
-export async function updateManagedUserStatus(id: string, status: "active" | "disabled") {
-  return apiClient.request<{ user: ManagedUser }>(`/api/v1/users/${encodeURIComponent(id)}/status`, {
-    method: "PATCH",
-    body: JSON.stringify({ status })
-  });
+export async function updateManagedUserStatus(id: string, status: "active" | "disabled"): Promise<{ user: ManagedUser }> {
+  return managedUserApi.updateManagedUserStatus({ path: { id }, body: { status } });
 }
 
 export async function createCredentialRecovery(id: string) {
-  return apiClient.request<{ recovery: ManagedUserRecovery }>(`/api/v1/users/${encodeURIComponent(id)}/credential-reset`, {
-    method: "POST"
-  });
+  return managedUserApi.createManagedUserCredentialRecovery({ path: { id } });
 }
 
 export async function reissueManagedUserActivation(id: string) {
-  return apiClient.request<{ activation: ManagedUserRecovery }>(`/api/v1/users/${encodeURIComponent(id)}/activation`, {
-    method: "POST"
-  });
+  return managedUserApi.reissueManagedUserActivation({ path: { id } });
 }

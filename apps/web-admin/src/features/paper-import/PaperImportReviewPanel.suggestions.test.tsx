@@ -7,7 +7,7 @@ import { PaperImportReviewPanel } from "./PaperImportReviewPanel";
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), warning: vi.fn(), error: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../api/papers", () => ({ generatePaperImportRubricDraft: mocks.generate }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
 vi.mock("./RubricReviewEditor", () => ({ RubricReviewEditor: () => <div>评分细则编辑器</div> }));
 vi.mock("antd", () => ({
   App: { useApp: () => ({ message: { warning: mocks.warning, error: mocks.error }, modal: { confirm: mocks.confirm } }) },

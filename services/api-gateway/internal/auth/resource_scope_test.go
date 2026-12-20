@@ -1,13 +1,16 @@
 package auth
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"edugrade-enterprise/services/api-gateway/internal/apicontract"
 )
 
 func TestRequestResourceBoundaryRejectsKnownCrossSchoolIDs(t *testing.T) {
@@ -182,74 +185,37 @@ func TestSchoolScopeRejectsKnownForeignDirectIDsAcrossCoreResources(t *testing.T
 	}
 }
 
-func TestRegisteredDirectIDRoutesDeclareResourceBoundaryOrExplicitTenantScope(t *testing.T) {
-	routePattern := regexp.MustCompile(`"(?:GET|POST|PUT|PATCH|DELETE) (/api/v1/[^" ]*\{[^"}]+\}[^" ]*)"`)
-	// 公开学校入口只按已知代码返回code/name，独立限流；不能用此前缀豁免任何其他业务资源。
-	publicDisplayRoutes := map[string]bool{"/api/v1/public/schools/{code}": true}
-	tenantScopedPrefixes := []string{
-		"/api/v1/auth/sessions/", "/api/v1/users/", "/api/v1/tenants/",
-		"/api/v1/exam-sessions/commands/",
-		// 整场接口使用 kind/id 复合标识，由管理存储逐科校验授权和整场完整性。
-		"/api/v1/exam-management/",
-		// 命令恢复资源不是目标资源 ID；其存储查询同时要求已认证的租户、操作者和命令 ID。
-		"/api/v1/subjective-grading-batch-commands/", "/api/v1/review-commands/",
-		"/api/v1/score-commands/", "/api/v1/report-commands/",
-		// 个人书签由存储按已认证租户、本人 owner_id 和任务授权检查，清理也只允许本人记录。
-		"/api/v1/me/review-bookmarks/",
-		"/api/v1/model-", "/api/v1/grading-evaluations/",
-		"/api/v1/ai-eligibility/", "/api/v1/platform/model-api-configs/",
-		// 平台学校路由会访问其他租户。在查询跨租户读模型前，专用守卫要求平台租户的 platform_admin 角色及 tenant:manage 权限。
-		"/api/v1/platform/schools/",
-		// 可复用条目不隶属于考试。
-		// questionbank 存储在每次读写及持久回执重放时，都检查已认证租户、学校作用域和明确的题库操作 ACL（真实 PostgreSQL 端到端测试）。
-		"/api/v1/question-banks/", "/api/v1/question-bank/items/", "/api/v1/question-bank/versions/", "/api/v1/question-bank/rubric-templates",
-	}
-	var uncovered []string
-	err := filepath.WalkDir("..", func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		raw, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		for _, match := range routePattern.FindAllStringSubmatch(string(raw), -1) {
-			route := match[1]
-			if publicDisplayRoutes[route] || strings.HasPrefix(route, "/api/v1/internal/") || hasAnyPrefix(route, tenantScopedPrefixes) || routeHasRecognizedBoundary(route) {
-				continue
-			}
-			uncovered = append(uncovered, path+": "+route)
-		}
-		return nil
-	})
+func TestRegisteredRoutesDeclareEveryPathParameter(t *testing.T) {
+	// 与 OpenAPI 生成共用生产路由语法树，路由新增或改成 HandleFunc 后仍进入覆盖检查。
+	root, err := filepath.Abs("../../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(uncovered) > 0 {
-		t.Fatalf("direct-ID routes must declare a resource boundary or an explicit tenant-scoped classification:\n%s", strings.Join(uncovered, "\n"))
+	var inventory bytes.Buffer
+	if err := apicontract.WriteRouteInventory(&inventory, root, filepath.Join(root, "services", "api-gateway", "internal")); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func routeHasRecognizedBoundary(route string) bool {
-	parts := strings.Split(strings.Trim(route, "/"), "/")
-	for index, part := range parts {
-		if index > 0 && strings.HasPrefix(part, "{") {
-			if _, ok := resourceSegmentTypes[parts[index-1]]; ok {
-				return true
+	var routes []struct{ Method, Path, Source string }
+	if err := json.Unmarshal(inventory.Bytes(), &routes); err != nil {
+		t.Fatal(err)
+	}
+	registered := make(map[string][]string, len(routes))
+	parameterCount := 0
+	for _, route := range routes {
+		pattern := route.Method + " " + route.Path
+		parameters := requestPatternParameters(route.Path)
+		registered[pattern] = parameters
+		parameterCount += len(parameters)
+		if !RouteParametersDeclared(pattern) {
+			t.Errorf("%s: route contains an undeclared path parameter: %s", route.Source, pattern)
+		}
+	}
+	t.Logf("checked %d registered routes and %d path parameters", len(registered), parameterCount)
+	for pattern, policies := range additionalRouteParameterPolicies {
+		for parameter, reason := range policies {
+			if reason == "" || !slices.Contains(registered[pattern], parameter) {
+				t.Errorf("%s: path parameter %q has an incomplete or stale declaration", pattern, parameter)
 			}
 		}
 	}
-	return false
-}
-
-func hasAnyPrefix(value string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(value, prefix) {
-			return true
-		}
-	}
-	return false
 }

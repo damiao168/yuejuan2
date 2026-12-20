@@ -69,12 +69,12 @@ func TestPrintPreflightRejectsSmallQRAndMissingSourcePage(t *testing.T) {
 	pages := map[int]printPackagePageLayout{1: {width: 420, height: 594, identity: []PrintPackageRegion{
 		{ID: "qr", X: .75, Y: .1, Width: .05, Height: .05},
 	}}}
-	err := validatePrintPackageBackgroundAndGeometry(pages, background)
+	err := validatePrintPackageBackgroundAndGeometry(t.Context(), pages, background, nil)
 	if !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), "第 1 页") {
 		t.Fatalf("small dedicated QR must be rejected before issuing: %v", err)
 	}
 	pages = map[int]printPackagePageLayout{3: {width: 420, height: 594}}
-	err = validatePrintPackageBackgroundAndGeometry(pages, background)
+	err = validatePrintPackageBackgroundAndGeometry(t.Context(), pages, background, nil)
 	if !errors.Is(err, ErrInvalidTransition) || !strings.Contains(err.Error(), "第 3 页") {
 		t.Fatalf("missing source page must be rejected before issuing: %v", err)
 	}

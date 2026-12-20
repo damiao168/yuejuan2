@@ -6,7 +6,7 @@ import type { AnswerGroup, AnswerGroupMemberContext } from "../../api/answerGrou
 import { AnswerGroupReviewWorkspace } from "./AnswerGroupReviewWorkspace";
 const evidence = vi.hoisted(() => ({ current: null as null | { segmentId: string; autoOpen: boolean; showReference: boolean; onRead: (value: AnswerGroupMemberContext) => void; onContext: (value: AnswerGroupMemberContext) => void } }));
 vi.mock("./AnswerGroupSampleEvidence", () => ({ AnswerGroupSampleEvidence: (props: NonNullable<typeof evidence.current>) => { evidence.current = props; return <p>当前实际样本 {props.segmentId}</p>; } }));
-vi.mock("../../components/TaskScoringReference", () => ({ TaskScoringReference: ({ question }: { question: { stem?: string } }) => <div data-testid="shared-reference">{question.stem}</div> }));
+vi.mock("../shared/TaskScoringReference", () => ({ TaskScoringReference: ({ question }: { question: { stem?: string } }) => <div data-testid="shared-reference">{question.stem}</div> }));
 vi.mock("./AnswerGroupManualHandoff", () => ({ AnswerGroupManualHandoff: () => <p>交接单份人工复核</p> }));
 vi.mock("antd", () => ({
   Space: ({ children }: { children: ReactNode }) => <div>{children}</div>, Tag: ({ children }: { children: ReactNode }) => <span>{children}</span>,

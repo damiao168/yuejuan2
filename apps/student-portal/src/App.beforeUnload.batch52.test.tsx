@@ -30,7 +30,7 @@ function propertyResult() {
 async function mountHome() {
   installApi();
   const view = render(<App />);
-  await screen.findByRole("button", { name: "回到我的考试" });
+  await screen.findByRole("button", { name: /EduGrade.*学生端.*回到我的考试/ });
   return view;
 }
 

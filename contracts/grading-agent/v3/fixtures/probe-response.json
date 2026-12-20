@@ -1,0 +1,26 @@
+{
+  "schema_version": "grading-image-v3",
+  "request_id": "probe-contract-1",
+  "vision_probe_status": "passed",
+  "vision_probe_reason": "",
+  "cache_hit": false,
+  "capability": {
+    "model_binding": "3725c6c44233dae5d8f9618905beff266ab89cfd341591bf0f276f324f1d900c",
+    "config_revision": "probe-selection-v1",
+    "model_version": "probe-model-v1",
+    "visual_supported": true,
+    "prompt_version": "visual-transport-probe-v3-20261021"
+  },
+  "telemetry": {
+    "attempts": 1,
+    "usage": { "input_tokens": 3, "output_tokens": 2, "total_tokens": 5 },
+    "execution_diagnostics": {
+      "finish_outcome": "completed",
+      "attempts": 1,
+      "provider_request_count": 1,
+      "usage_status": "reported",
+      "usage": { "input_tokens": 3, "output_tokens": 2, "total_tokens": 5 },
+      "recovery_attempted": false
+    }
+  }
+}

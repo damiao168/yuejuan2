@@ -153,7 +153,7 @@ func TestPolicyRefactorPreservesValidationOrderAndFailureAtomicity(t *testing.T)
 				t.Fatal(err)
 			}
 			audits := auth.NewMemoryStore()
-			handler := NewHandler(store, audits, nil, testBaseline())
+			handler := NewHandler(store, audits, nil)
 			response := performHandlerRequest(t, auth.User{ID: "actor", TenantID: tenantID}, http.MethodPut, "/api/v1/model-policy"+tt.target, tt.body, handler.UpdatePolicy)
 			if response.Code != tt.status || !strings.Contains(response.Body.String(), `"`+tt.code+`"`) || store.updateCalls != tt.updateCalls {
 				t.Fatalf("response = %d %s, writes = %d", response.Code, response.Body.String(), store.updateCalls)
@@ -188,7 +188,7 @@ func TestPolicyRefactorKeepsLastDuplicateEligibilityAndDoesNotRequireConnectionT
 		t.Run(tt.name, func(t *testing.T) {
 			store := &routingPolicyReadStore{MemoryStore: NewMemoryStore(), configs: tt.configs}
 			store.managedConfigs[modelID] = valid
-			handler := NewHandler(store, nil, nil, testBaseline())
+			handler := NewHandler(store, nil, nil)
 			response := performHandlerRequest(t, auth.User{ID: "actor", TenantID: valid.TenantID}, http.MethodPut, "/api/v1/model-policy", body, handler.UpdatePolicy)
 			if response.Code != tt.status {
 				t.Fatalf("policy response = %d: %s", response.Code, response.Body.String())

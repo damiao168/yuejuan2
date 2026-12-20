@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
@@ -26,8 +27,9 @@ type Handler struct {
 	privateDrafts opiniondraft.Store
 }
 
+// NewHandler 创建旧版成绩申诉处理器。注册私稿路由时需要通过 WithPrivateDrafts 提供存储。
 func NewHandler(store Store, audit auth.AuditRecorder) *Handler {
-	return &Handler{store: store, audit: audit, privateDrafts: opiniondraft.NewMemoryStore()}
+	return &Handler{store: store, audit: audit}
 }
 
 func (h *Handler) CreateAppeal(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +184,21 @@ func (h *Handler) SubmitRecommendation(w http.ResponseWriter, r *http.Request) {
 	commitPrivateDraft(r, h.privateDrafts, "legacy-appeal", input.ExpectedRevision)
 	h.auditAction(r, "appeal.teacher_recommendation_submitted", "appeal", item.ID, auditReason)
 	httpx.JSON(w, http.StatusOK, map[string]any{"appeal": teacherAppealView(item)})
+}
+
+// AuthorizeRecommendationReplay 按本次请求的申诉分派检查成功回执。
+// 通用门禁也允许校级管理员进入，建议回执只向当前受派人返回。
+func (h *Handler) AuthorizeRecommendationReplay(w http.ResponseWriter, r *http.Request, status int) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	user := mustUser(r)
+	boundary, ok := auth.AuthorizedResourceBoundaryFromContext(r.Context(), user, "appeal", strings.TrimSpace(r.PathValue("id")))
+	if ok && boundary.AssignedTo == user.ID {
+		return true
+	}
+	writeStoreError(w, r, ErrForbidden)
+	return false
 }
 
 func teacherAppealView(item Appeal) Appeal {

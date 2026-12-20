@@ -68,6 +68,26 @@ func TestPostgresCalibrationFreezesActualAutoAcceptanceAndRejectsHistoricalBadAp
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// 旧冻结题号存在非规范拼写时仍需保持零匹配，不能将样本纳入校准证据。
+	noncanonical := session
+	noncanonical.ID = uuid.NewString()
+	noncanonical.QuestionIDs = []string{"{" + single + "}", strings.ReplaceAll(multiple, "-", "")}
+	insertCalibrationGateSession(t, ctx, db, noncanonical, creator)
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := store.populateOMRCalibrationCasesTx(ctx, tx, tenant, noncanonical, questions); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var noncanonicalCount int
+	if err := db.QueryRowContext(ctx, `SELECT sample_count FROM omr_calibration_session WHERE id=$1`, noncanonical.ID).Scan(&noncanonicalCount); err != nil || noncanonicalCount != 0 {
+		t.Fatalf("noncanonical calibration questions matched existing evidence: count=%d error=%v", noncanonicalCount, err)
+	}
 	// 标签由合成真值给出；低置信错例留在人工分支，blank 和清晰多选必须完全一致才可批准。
 	mustExec(`UPDATE omr_calibration_case SET expected_options=CASE WHEN sample_stratum='selected_low' THEN '["A"]'::jsonb ELSE observed_options END,
 		matches=(sample_stratum<>'selected_low'),labeled_by=$2,labeled_at=now() WHERE calibration_session_id=$1`, session.ID, labeler)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,26 +34,45 @@ func imageProbeResponse(model *ImageModelConfig, requestID string, supported boo
 }
 
 func TestImageModelProbeSendsOnlySelectedInternalModelAndValidatesResponseIdentity(t *testing.T) {
-	for _, boundary := range []string{"valid", "unsupported", "schema", "request", "binding", "malformed", "oversize", "remote error"} {
+	var contract struct {
+		Operations map[string]struct {
+			Method                string `json:"method"`
+			Path                  string `json:"path"`
+			RequestFixture        string `json:"request_fixture"`
+			ResponseFixture       string `json:"response_fixture"`
+			StatusResponseFixture string `json:"status_response_fixture"`
+			IdempotencyHeader     string `json:"idempotency_header"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(readImageObservationContract(t, "contract.json"), &contract); err != nil {
+		t.Fatal(err)
+	}
+	probe := contract.Operations["probe"]
+	for _, boundary := range []string{"valid", "status only", "unsupported", "schema", "request", "binding", "malformed", "oversize", "remote error"} {
 		t.Run(boundary, func(t *testing.T) {
-			model := coordinatorModel()
+			expectedRequest := imageGradingContractObject(t, probe.RequestFixture)
+			requestID := expectedRequest["request_id"].(string)
+			var model ImageModelConfig
+			imageGradingContractDecode(t, expectedRequest["managed_model"], &model)
+			model.ConfigID = "internal-model-id"
+			statusOnly := boundary == "status only"
+			responseFixture := probe.ResponseFixture
+			if statusOnly {
+				expectedRequest["status_only"] = true
+				responseFixture = probe.StatusResponseFixture
+			}
+			// 固定绑定来自 Python HTTP 样本。不能在测试里按 Go 的当前实现重算后再回给 Go。
+			response := imageGradingContractObject(t, responseFixture)
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				var request struct {
-					RequestID  string           `json:"request_id"`
-					StatusOnly bool             `json:"status_only"`
-					Model      ImageModelConfig `json:"managed_model"`
+				var request map[string]any
+				if json.NewDecoder(r.Body).Decode(&request) != nil || !reflect.DeepEqual(request, expectedRequest) {
+					t.Error("gateway probe request differs from the shared wire contract")
 				}
-				decoder := json.NewDecoder(r.Body)
-				decoder.DisallowUnknownFields()
-				if decoder.Decode(&request) != nil || request.StatusOnly || request.RequestID != "probe-request" || request.Model.APIKey != model.APIKey || request.Model.BaseURL != model.BaseURL || request.Model.ModelName != model.ModelName || request.Model.ConfigID != "" {
-					t.Error("probe included student input or lost the internally selected model")
-				}
-				if r.Method != http.MethodPost || r.URL.Path != "/grading/probe-image-v3" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("t", 32) || r.Header.Get("Idempotency-Key") != request.RequestID || r.Header.Get("Content-Type") != "application/json" {
+				if r.Method != probe.Method || r.URL.Path != probe.Path || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("t", 32) || r.Header.Get(probe.IdempotencyHeader) != requestID || r.Header.Get("Content-Type") != "application/json" {
 					t.Error("probe lost authentication or request identity")
 				}
-				response := imageProbeResponse(model, request.RequestID, true)
 				switch boundary {
 				case "unsupported":
 					response["capability"].(map[string]any)["visual_supported"] = false
@@ -70,17 +90,29 @@ func TestImageModelProbeSendsOnlySelectedInternalModelAndValidatesResponseIdenti
 					return
 				case "remote error":
 					w.WriteHeader(http.StatusBadGateway)
-					response = map[string]any{"schema_version": ImageProtocolVersion, "request_id": request.RequestID, "error": map[string]any{"code": "visual_model_unavailable", "retryable": true}}
+					_ = json.NewEncoder(w).Encode(map[string]any{"schema_version": ImageProtocolVersion, "request_id": requestID, "error": map[string]any{"code": "visual_model_unavailable", "retryable": true}})
+					return
 				}
 				_ = json.NewEncoder(w).Encode(response)
 			}))
 			defer server.Close()
-			raw, err := imageProbeHandler(server.URL, model).ProbeImageModel(t.Context(), "tenant-1", "probe-request")
+			handler := imageProbeHandler(server.URL, &model)
+			if statusOnly {
+				result, err := handler.ProbeExamImageModel(t.Context(), "tenant-1", *coordinatorPlan(&model).SingleModel, requestID, true)
+				if err != nil || calls.Load() != 1 || result.ModelConfigID != model.ConfigID ||
+					result.VisionProbeStatus != response["vision_probe_status"] || result.VisionProbeReason != response["vision_probe_reason"] ||
+					result.CacheHit != response["cache_hit"] {
+					t.Fatalf("gateway status did not match the wire contract: %+v err=%v", result, err)
+				}
+				return
+			}
+			raw, err := handler.ProbeImageModel(t.Context(), "tenant-1", requestID)
 			if calls.Load() != 1 {
 				t.Fatalf("probe did not issue exactly one request: %d", calls.Load())
 			}
 			if boundary == "valid" {
-				if err != nil || !strings.Contains(string(raw), imageModelBinding(model)) || strings.Contains(string(raw), model.APIKey) || strings.Contains(string(raw), model.BaseURL) {
+				var actual map[string]any
+				if err != nil || json.Unmarshal(raw, &actual) != nil || !reflect.DeepEqual(actual, response) || strings.Contains(string(raw), model.APIKey) || strings.Contains(string(raw), model.BaseURL) {
 					t.Fatalf("valid probe lost binding or exposed internal connection: %s err=%v", raw, err)
 				}
 			} else if boundary == "remote error" {

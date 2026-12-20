@@ -77,6 +77,7 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 		return result, err
 	}
 	defer tx.Rollback()
+	// 筛选项与列表读取同一快照；每次查询都先关闭上一个游标。
 	args := []any{user.TenantID, user.ID, filter.ExamID, filter.QuestionID, filter.Subject, filter.State, filter.Q}
 	if err = tx.QueryRowContext(ctx, authorizedBookmarkCTE+`SELECT count(*) FROM authorized WHERE `+bookmarkFilterSQL, args...).Scan(&result.TotalCount); err != nil {
 		return result, err
@@ -85,10 +86,10 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	if err != nil {
 		return result, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var option ExamOption
 		if err = rows.Scan(&option.ID, &option.Name); err != nil {
-			rows.Close()
 			return result, err
 		}
 		result.Exams = append(result.Exams, option)
@@ -102,10 +103,10 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	if err != nil {
 		return result, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var option QuestionOption
 		if err = rows.Scan(&option.ID, &option.QuestionNo); err != nil {
-			rows.Close()
 			return result, err
 		}
 		result.Questions = append(result.Questions, option)
@@ -126,12 +127,12 @@ func (s *PostgresStore) List(ctx context.Context, user auth.User, filter ListFil
 	if err != nil {
 		return result, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var item ListItem
 		var bookmarkID string
 		var archived bool
 		if err = rows.Scan(&bookmarkID, &item.TaskID, &item.Reason, &item.Revision, &item.MarkedAt, &item.ExamID, &item.ExamName, &item.QuestionID, &item.QuestionNo, &item.Subject, &item.AnonymousCode, &item.State, &archived); err != nil {
-			rows.Close()
 			return result, err
 		}
 		if len(result.Items) == filter.Limit {
@@ -167,10 +168,10 @@ func (s *PostgresStore) Cleanup(ctx context.Context, user auth.User) ([]CleanupI
 	if err != nil {
 		return items, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var item CleanupItem
 		if err = rows.Scan(&item.BookmarkID, &item.Revision); err != nil {
-			rows.Close()
 			return items, err
 		}
 		items = append(items, item)

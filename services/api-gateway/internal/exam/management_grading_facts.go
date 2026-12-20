@@ -39,7 +39,7 @@ const managementGradingCompleteSQL = `(
                FROM final_grade final
                WHERE final.tenant_id=sub.tenant_id AND final.exam_id=sub.exam_id
                  AND final.submission_id=sub.id AND final.deleted_at IS NULL
-               ORDER BY final.answer_segment_id,final.created_at DESC,final.id DESC
+               ORDER BY final.answer_segment_id,final.grade_sequence DESC,final.created_at DESC,final.id DESC
              ) latest
            ) totals WHERE grade.total_score=totals.score AND grade.max_score=totals.max_score
          ))

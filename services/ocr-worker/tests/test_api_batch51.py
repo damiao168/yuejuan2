@@ -2,33 +2,36 @@ import hashlib
 import inspect
 import io
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import call, create_autospec, patch
 
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from ocr_worker.api import EduGradeClient
-from ocr_worker.math_runner import MathUnderstandingRunner
+from ocr_worker.math_runner import MathUnderstandingRunner, MathVerificationClient
 from ocr_worker.paper_formula import PaperFormulaRunner
 from ocr_worker.recognition_router import RecognitionRouter, RegionKind
 from ocr_worker.runner import OCRRunner, WorkerConfig, _LeaseHeartbeat
 from ocr_worker.symbolic_runner import SymbolicVerificationRunner
 
+LEASE = TaskLeaseContext("runtime-51", "lease-51", "ocr-worker", "worker-51")
 CLIENT_CALLS = [
-    ("get_math_verification_input", ("task-51",)),
-    ("complete_math_verification_task", ("task-51", {})),
-    ("fail_math_verification_task", ("task-51", {})),
-    ("get_math_task_input", ("runtime-51",)),
-    ("complete_math_task", ("runtime-51", "lease-51", {}, 123)),
-    ("fail_runtime_task", ("runtime-51", "lease-51", "failure", True, 123)),
-    ("heartbeat_task", ("runtime-51", "lease-51", "worker-51", 300, 3.0)),
-    ("start_task", ("task-51",)),
-    ("get_task_input", ("task-51",)),
-    ("complete_task", ("task-51", {})),
-    ("fail_task", ("task-51", "failure", "runtime-51", "lease-51", True)),
-    ("complete_paper_import_ocr", ("import-51", {})),
-    ("complete_paper_import_formula", ("import-51", {})),
-    ("fail_paper_import", ("import-51", "runtime-51", "lease-51", "failure", True)),
-    ("download", ("/files/file-51/download",)),
+    ("get_math_verification_input", (LEASE,)),
+    ("complete_math_verification_task", (LEASE, {})),
+    ("fail_math_verification_task", (LEASE, {})),
+    ("get_math_task_input", (LEASE,)),
+    ("complete_math_task", (LEASE, {}, 123)),
+    ("fail_runtime_task", (LEASE, "failure", True, 123)),
+    ("heartbeat_task", (LEASE, 300, 3.0)),
+    ("start_task", ("task-51", LEASE)),
+    ("get_task_input", ("task-51", LEASE)),
+    ("complete_task", ("task-51", LEASE, {})),
+    ("fail_task", ("task-51", LEASE, "failure", True)),
+    ("complete_paper_import_ocr", ("import-51", LEASE, {})),
+    ("complete_paper_import_formula", ("import-51", LEASE, {})),
+    ("fail_paper_import", ("import-51", LEASE, "failure", True)),
+    ("download", ("/files/file-51/download", LEASE)),
     ("_request", ("GET", "/api/v1/ocr-tasks/task-51/input", None, True, 60)),
     ("_build_request", ("GET", "/api/v1/ocr-tasks/task-51/input", None, True)),
 ]
@@ -53,16 +56,16 @@ def test_shift_sensitive_options_are_keyword_only(method, option):
     assert inspect.signature(getattr(EduGradeClient, method)).parameters[option].kind is inspect.Parameter.KEYWORD_ONLY
 
 
-def test_heartbeat_wrapper_sends_five_core_arguments_and_named_progress():
+def test_heartbeat_wrapper_passes_lease_and_named_progress():
     api = create_autospec(EduGradeClient, instance=True)
     heartbeat = _LeaseHeartbeat(
-        api=api, runtime_task_id="runtime-51", lease_token="lease-51", worker_id="worker-51",
+        api=api, lease=LEASE,
         interval=10, lease_seconds=300, request_timeout=3,
     )
-    # 不启动线程；真实 wrapper 的发送仍由 client 签名约束，旧第六位会直接失败。
+    # 不启动线程；由真实 client 签名检查进度只能按名传递。
     heartbeat.set_progress({"stage": "text_ocr", "completed": 1, "total": 2}, flush=True)
     sent = api.heartbeat_task.call_args
-    assert sent.args == ("runtime-51", "lease-51", "worker-51", 300, 3)
+    assert sent.args == (LEASE, 300, 3)
     assert set(sent.kwargs) == {"progress"}
     progress = sent.kwargs["progress"]
     assert progress['stage'] == 'text_ocr'
@@ -85,9 +88,11 @@ def _claimed_case(kind, api):
     if kind in {"ocr", "paper_ocr"}:
         if kind == "paper_ocr":
             task["source_type"] = "paper_import_job"
+            task["payload"]["pages"] = [{}]
         runner = OCRRunner(api=api, engine=SimpleNamespace(), config=config)
         claim_name, claim_args = "claim_tasks", ("worker-51", 1, 300)
     elif kind == "paper_formula":
+        task["payload"].update(subject_code="mathematics", recognition_policy={"formula_enabled": True}, pages=[])
         runner = PaperFormulaRunner(
             api=api, config=config, detector=SimpleNamespace(), primary=SimpleNamespace(),
             fallback=SimpleNamespace(), validator=SimpleNamespace(),
@@ -105,11 +110,11 @@ def _claimed_case(kind, api):
 
 
 @pytest.mark.parametrize("kind", ["ocr", "paper_ocr", "paper_formula", "symbolic"])
-def test_missing_tenant_metadata_after_claim_does_not_activate_or_enter_processing(kind):
+def test_missing_tenant_metadata_after_claim_does_not_enter_processing(kind):
     api = create_autospec(EduGradeClient, instance=True)
     runner, task, claimed = _claimed_case(kind, api)
     assert "tenant_id" not in task
-    # 缺字段在领取返回后抛出，不能进入激活、心跳、输入读取或成功/失败终态。
+    # 缺字段在领取返回后抛出，不能进入心跳、输入读取或成功/失败终态。
     with pytest.raises(KeyError) as caught:
         runner.process_once()
     assert caught.value.args == ("tenant_id",)
@@ -122,28 +127,31 @@ def test_present_empty_tenant_metadata_does_not_gain_a_new_validation_rule(kind,
     api = create_autospec(EduGradeClient, instance=True)
     runner, task, claimed = _claimed_case(kind, api)
     task["tenant_id"] = value
-    activation = RuntimeError("activation reached")
-    api.activate_task.side_effect = activation
+    first_heartbeat = RuntimeError("first heartbeat reached")
+    api.heartbeat_task.side_effect = first_heartbeat
     with pytest.raises(RuntimeError) as caught:
         runner.process_once()
-    assert caught.value is activation
-    assert api.mock_calls == [claimed, call.activate_task(task, "worker-51")]
+    assert caught.value is first_heartbeat
+    assert api.mock_calls == [claimed, call.heartbeat_task(LEASE, 300, 3.0, progress={})]
 
 
-def test_math_missing_tenant_metadata_keeps_activation_and_route_failure():
+def test_math_missing_tenant_metadata_keeps_route_failure():
     api = create_autospec(EduGradeClient, instance=True)
     runner, task, claimed = _claimed_case("math", api)
     task["source_type"] = "invalid"
     assert runner.process_once() == 1
     assert api.mock_calls == [
-        claimed, call.activate_task(task, "worker-51"),
-        call.fail_runtime_task("runtime-51", "lease-51", "invalid_math_runtime_payload", False, 0),
+        claimed, call.fail_runtime_task(LEASE, "invalid_math_runtime_payload", False, 0),
     ]
 
 
 def test_math_workflow_uses_strict_transport_calls_and_stops_before_completion():
     api = create_autospec(EduGradeClient, instance=True)
     runner, task, claimed = _claimed_case("math", api)
+    task["trace_id"] = "a" * 32
+    task_lease = replace(LEASE, trace_id=task["trace_id"])
+    verifier = create_autospec(MathVerificationClient, instance=True)
+    runner.verifier = verifier
     image = b"image-51"
     # 网关返回的输入哈希必须和下载的裁图一致，测试才能进入正常完成流程。
     task_input = {
@@ -164,24 +172,25 @@ def test_math_workflow_uses_strict_transport_calls_and_stops_before_completion()
     ):
         heartbeat = heartbeat_factory.return_value.__enter__.return_value
 
-        def complete(runtime_id, lease_token, result, duration_ms):
+        def complete(lease, result, duration_ms):
             heartbeat.stop.assert_called_once_with()
-            assert (runtime_id, lease_token, result) == ("runtime-51", "lease-51", artifact)
+            assert lease is heartbeat_factory.call_args.kwargs["lease"]
+            assert result == artifact
             assert isinstance(duration_ms, int)
             assert duration_ms >= 0
 
         api.complete_math_task.side_effect = complete
         assert runner.process_once() == 1
         heartbeat_factory.assert_called_once_with(
-            api=api, runtime_task_id="runtime-51", lease_token="lease-51", worker_id="worker-51",
+            api=api, lease=task_lease,
             interval=10, lease_seconds=300, request_timeout=3,
         )
-        build_artifact.assert_called_once_with(task_input, routed, runner.verifier)
+        verifier.with_trace.assert_called_once_with(task_lease.trace_id)
+        build_artifact.assert_called_once_with(task_input, routed, verifier.with_trace.return_value)
     assert "tenant_id" not in task
     assert api.mock_calls[0] == claimed
-    api.activate_task.assert_called_once_with(task, "worker-51")
-    api.get_math_task_input.assert_called_once_with("runtime-51")
-    api.download.assert_called_once_with("/files/file-51/download")
+    api.get_math_task_input.assert_called_once_with(task_lease)
+    api.download.assert_called_once_with("/files/file-51/download", task_lease)
     router.recognize.assert_called_once_with("mathematics", RegionKind.FORMULA, image)
     api.complete_math_task.assert_called_once()
     api.fail_runtime_task.assert_not_called()
@@ -189,12 +198,11 @@ def test_math_workflow_uses_strict_transport_calls_and_stops_before_completion()
 
 def test_paper_failure_keeps_capability_headers_and_named_detail_duration():
     client = EduGradeClient("http://api-gateway:8080", "platform", "worker", "test-only", token="worker-token")
-    client.activate_task({"id": "runtime-51", "lease_token": "lease-51", "tenant_id": "school-51"}, "worker-51")
     detail = {"error_type": "ValueError", "message": "invalid formula"}
     response = io.BytesIO(b"{}")
     response.headers = {"Content-Type": "application/json"}
     with patch("ocr_worker.api._open_request", return_value=response) as urlopen:
-        client.fail_paper_import("import-51", "runtime-51", "lease-51", "failure", True, error_detail=detail, duration_ms=123)
+        client.fail_paper_import("import-51", LEASE, "failure", True, error_detail=detail, duration_ms=123)
     req = urlopen.call_args.args[0]
     assert req.get_method() == "POST"
     assert req.full_url == "http://api-gateway:8080/api/v1/internal/paper-imports/import-51/failure"

@@ -1,6 +1,6 @@
 import { getUserErrorMessage } from "../../api/client";
 import type { SchoolChatMessage } from "../../api/schoolAiChat";
-import { interruptedMessage } from "../../pages/schoolAiChatMessages";
+import { interruptedMessage } from "./schoolAiChatMessages";
 import { interruptedConversationEvidence, type ConversationEvidence } from "./conversationState";
 import type { PendingConversation } from "./conversationPresentation";
 

@@ -1,14 +1,5 @@
 import type { CapturePage, ImageQualityRun } from "../../api/capture";
 
-export type QualityPageFilter = "all" | "attention" | "passed" | "pending";
-
-export interface QualityPageCounts {
-  all: number;
-  attention: number;
-  passed: number;
-  pending: number;
-}
-
 export interface QualityDimensionRow {
   key: string;
   label: string;
@@ -29,30 +20,6 @@ const dimensionOrder = [
 export function qualityStatusOf(page: CapturePage): string {
   const status = page.page_identity.quality_status;
   return typeof status === "string" && status ? status : "unchecked";
-}
-
-export function qualityPageCounts(pages: CapturePage[]): QualityPageCounts {
-  return pages.reduce<QualityPageCounts>(
-    (counts, page) => {
-      const status = qualityStatusOf(page);
-      counts.all += 1;
-      if (status === "passed") counts.passed += 1;
-      else if (status === "review" || status === "failed") counts.attention += 1;
-      else counts.pending += 1;
-      return counts;
-    },
-    { all: 0, attention: 0, passed: 0, pending: 0 },
-  );
-}
-
-export function filterQualityPages(pages: CapturePage[], filter: QualityPageFilter): CapturePage[] {
-  if (filter === "all") return pages;
-  return pages.filter((page) => {
-    const status = qualityStatusOf(page);
-    if (filter === "attention") return status === "review" || status === "failed";
-    if (filter === "passed") return status === "passed";
-    return !["passed", "review", "failed"].includes(status);
-  });
 }
 
 export function buildQualityDimensionRows(run?: ImageQualityRun): QualityDimensionRow[] {

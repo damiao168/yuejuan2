@@ -3,10 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { cleanup, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkbenchContext } from "../gradingWorkbench.types";
-import type { ReviewAnnotationWorkspaceProps } from "../../../../components/features/review-annotation";
+import type { ReviewAnnotationWorkspaceProps } from "../../../review-annotation";
 import { AnswerEvidencePane, type AnswerEvidencePaneProps } from "./AnswerEvidencePane";
 
-vi.mock("../../../../components/features/review-annotation", () => ({ ReviewAnnotationWorkspace: ({ renderCanvas, drawingAvailable }: ReviewAnnotationWorkspaceProps) => <>
+vi.mock("../../../review-annotation", () => ({ ReviewAnnotationWorkspace: ({ renderCanvas, drawingAvailable }: ReviewAnnotationWorkspaceProps) => <>
   <aside role="toolbar" aria-label="批注工具" data-drawing-available={String(drawingAvailable)} />
   {renderCanvas({ tool: "select", annotations: [], disabled: !drawingAvailable, onPointerDown: () => undefined, onPointerUp: () => undefined, onSelect: () => undefined })}
 </> }));

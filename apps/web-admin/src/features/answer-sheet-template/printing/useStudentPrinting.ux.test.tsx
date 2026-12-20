@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setBusinessCommandScope } from "../../../api/businessCommand";
 import { ApiClientError } from "../../../api/client";
 import type { AnswerSheetTemplate } from "../../../api/configuration";
 import type { StudentPrintCandidate } from "../../../api/printing";
@@ -44,7 +45,7 @@ describe("student printing recovery", () => {
     expect(current.downloadPendingBatch).toBe("new-batch");
     expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining("旧卡已作废、新卡已生成"));
     await act(async () => current.downloadPrintBatch(current.downloadPendingBatch!));
-    expect(mocks.reprint).toHaveBeenCalledOnce(); expect(mocks.download).toHaveBeenLastCalledWith("new-batch");
+    expect(mocks.reprint).toHaveBeenCalledOnce(); expect(mocks.download).toHaveBeenLastCalledWith("new-batch", expect.any(AbortSignal));
     expect(current.downloadPendingBatch).toBeUndefined();
   });
   it("shows the affected page when the print layout fails before replacing the card", async () => {
@@ -99,6 +100,25 @@ describe("student printing recovery", () => {
     expect(mocks.download).not.toHaveBeenCalled(); expect(mocks.success).not.toHaveBeenCalled();
   });
 
+  it.each(["template", "session"] as const)("aborts a pending package download when the %s changes", async (scopeChange) => {
+    // 即使传输没有及时响应取消，旧批次返回的 Blob 也不能触发浏览器下载。
+    let resolve!: (value: { blob: Blob }) => void;
+    mocks.download.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    let downloading!: Promise<void>;
+    await act(async () => { downloading = current.downloadPrintBatch("pending-batch"); });
+    const signal = mocks.download.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    await act(async () => {
+      if (scopeChange === "template") root.render(<Probe selected={{ ...template, id: "template-2" }} />);
+      else setBusinessCommandScope("school", "another-user");
+    });
+    expect(signal.aborted).toBe(true);
+    await act(async () => { resolve({ blob: new Blob(["old package"]) }); await downloading; });
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
+
   const layout = { source_sha256: "source-hash", pages: [{ page_no: 1, x: .5, y: .1, width: .16, height: .12 }] };
   async function requireLayout() {
     mocks.context.mockResolvedValue({ print_context: { template_id: template.id, candidates: [{ ...candidate, has_active_sheet: false }], batches: [],
@@ -115,7 +135,7 @@ describe("student printing recovery", () => {
     await act(async () => current.confirmLayout(layout));
     expect(mocks.issue).toHaveBeenCalledWith(template.id, [candidate.student_id], expect.any(String), layout);
     expect(current.layoutRequest).toBeUndefined();
-    expect(mocks.download).toHaveBeenCalledWith("confirmed-batch");
+    expect(mocks.download).toHaveBeenCalledWith("confirmed-batch", expect.any(AbortSignal));
   });
 
   it("confirms an existing issued batch and resumes download without issuing another card", async () => {

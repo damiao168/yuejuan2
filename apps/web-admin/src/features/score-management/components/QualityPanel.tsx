@@ -2,8 +2,8 @@ import { Button, Empty, List } from "antd";
 import { ShieldCheck } from "lucide-react";
 import { getSafeUserText } from "../../../api/client";
 import type { QualityCheckResult, QualityIssue } from "../../../api/scores";
-import { EmptyState } from "../../../components/PageState";
-import { StatusTag } from "../../../components/StatusTag";
+import { EmptyState } from "../../../components/common/PageState";
+import { StatusTag } from "../../../components/common/StatusTag";
 
 const qualityLabels: Record<string, string> = {
   unfinished_review_tasks: "还有阅卷任务未完成",

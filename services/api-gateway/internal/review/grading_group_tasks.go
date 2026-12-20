@@ -127,16 +127,17 @@ ORDER BY rt.question_no,rt.id LIMIT 500`, tenantID, taskID, reviewerID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
+	// 逐项读取前归还列表查询占用的连接，连接池只有一个连接时也能继续。
 	_ = rows.Close()
 	if err != nil {
 		return nil, err

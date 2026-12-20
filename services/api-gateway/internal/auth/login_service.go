@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type LoginFailure string
@@ -167,6 +169,8 @@ func (s *LoginService) Login(ctx context.Context, command LoginCommand) (LoginRe
 		return LoginResult{}, err
 	}
 
+	// 密码已验证。旧哈希升级会触发同事务强审计，后续登录和降级审计也必须使用该账号的租户。
+	ctx = db.WithTenant(ctx, user.TenantID)
 	if resolvedScope, err := s.scopes.ResolveAccessScope(ctx, user.User); err == nil {
 		organizationScope := resolvedScope.OrganizationScope()
 		user.OrganizationScope = &organizationScope
@@ -305,17 +309,23 @@ func (s *LoginService) authenticatePassword(ctx context.Context, command LoginCo
 	if findErr != nil && !errors.Is(findErr, ErrInvalidCredentials) {
 		return UserWithPassword{}, attempt, false, loginServiceError(LoginFailureServiceUnavailable)
 	}
-	if findErr == nil {
+	// 失败审计只认服务端查明的账号，不能按登录表单切换已绑定的租户。
+	// 匿名且无法定位账号时归入平台，已有租户时留在原范围，两者都不记操作者。
+	attemptTenantID, bound := db.TenantFromContext(ctx)
+	if findErr == nil && user.TenantID != "" && (!bound || attemptTenantID == user.TenantID) {
+		attemptTenantID = user.TenantID
 		// 学校代码和旧租户代码是同一账号的入口别名，账号限流必须共用服务端租户键。
 		attempt.TenantCode = user.TenantCode
 		attempt.AccountID = user.ID
 		attempt.CredentialVersion = HashToken(user.PasswordHash)
+	} else {
+		findErr = ErrInvalidCredentials
+		user = UserWithPassword{}
+		if !bound {
+			attemptTenantID = PlatformTenantID
+		}
 	}
 	// 先解析稳定账号再选限流桶；不存在账号的来源封禁不能阻止同一出口的正常账号登录。
-	attemptTenantID := user.TenantID
-	if attemptTenantID == "" {
-		attemptTenantID = PlatformTenantID
-	}
 	if err := s.checkLoginAttempt(ctx, attempt, attemptTenantID, user.ID, command); err != nil {
 		return UserWithPassword{}, attempt, false, err
 	}
@@ -328,7 +338,7 @@ func (s *LoginService) authenticatePassword(ctx context.Context, command LoginCo
 			return UserWithPassword{}, attempt, false, loginServiceError(LoginFailureLimiterUnavailable)
 		}
 		if blocked {
-			s.recordRateLimited(ctx, user.TenantID, user.ID, limit, command)
+			s.recordRateLimited(ctx, attemptTenantID, user.ID, limit, command)
 			return UserWithPassword{}, attempt, false, rateLimitedLoginError(limit)
 		}
 	}
@@ -339,7 +349,7 @@ func (s *LoginService) authenticatePassword(ctx context.Context, command LoginCo
 	}
 	passwordValid, passwordNeedsRehash := VerifyPassword(passwordHash, command.Password)
 	if findErr != nil || !passwordValid {
-		return UserWithPassword{}, attempt, false, s.recordCredentialFailure(ctx, user.User, attempt, command)
+		return UserWithPassword{}, attempt, false, s.recordCredentialFailure(ctx, attemptTenantID, user.ID, attempt, command)
 	}
 	if guard, ok := s.guard.(loginReservationGuard); ok {
 		// 密码已确认；后续客户端策略或会话依赖失败不应把正确凭据记成失败尝试。
@@ -360,23 +370,19 @@ func (s *LoginService) checkLoginAttempt(ctx context.Context, attempt LoginAttem
 	return nil
 }
 
-func (s *LoginService) recordCredentialFailure(ctx context.Context, user User, attempt LoginAttempt, command LoginCommand) error {
+func (s *LoginService) recordCredentialFailure(ctx context.Context, tenantID, userID string, attempt LoginAttempt, command LoginCommand) error {
 	limit, blocked := s.guard.RegisterFailure(ctx, attempt, s.now())
-	tenantID := user.TenantID
-	if tenantID == "" {
-		tenantID = PlatformTenantID
-	}
-	// 失败记录和审计先落下，再判断依赖降级或限流；不能因提前返回丢失失败事实。
-	RecordAudit(ctx, s.audit, AuditEvent{
-		TenantID: tenantID, ActorID: user.ID, Action: "auth.login_failed",
-		TargetType: "user", TargetID: user.ID, Reason: "invalid credentials",
+	// 判定降级或限流前先尝试写审计。此时只为审计绑定租户，不能给请求赋予用户身份。
+	RecordAudit(db.WithTenant(ctx, tenantID), s.audit, AuditEvent{
+		TenantID: tenantID, ActorID: userID, Action: "auth.login_failed",
+		TargetType: "user", TargetID: userID, Reason: "invalid credentials",
 		IPAddress: command.IPAddress, UserAgent: command.UserAgent, RequestID: command.RequestID,
 	})
 	if !s.limiterAvailable() {
 		return loginServiceError(LoginFailureLimiterUnavailable)
 	}
 	if blocked {
-		s.recordRateLimited(ctx, tenantID, user.ID, limit, command)
+		s.recordRateLimited(ctx, tenantID, userID, limit, command)
 		return rateLimitedLoginError(limit)
 	}
 	return loginServiceError(LoginFailureInvalidCredentials)
@@ -460,7 +466,7 @@ func (s *LoginService) limiterAvailable() bool {
 }
 
 func (s *LoginService) recordRateLimited(ctx context.Context, tenantID, userID string, limit LoginLimit, command LoginCommand) {
-	RecordAudit(ctx, s.audit, AuditEvent{
+	RecordAudit(db.WithTenant(ctx, tenantID), s.audit, AuditEvent{
 		TenantID: tenantID, ActorID: userID, Action: "auth.login_rate_limited",
 		TargetType: "user", TargetID: userID, AfterValue: map[string]any{"bucket": limit.Bucket},
 		Reason: "too many failed login attempts", IPAddress: command.IPAddress,

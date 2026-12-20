@@ -1,13 +1,15 @@
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 _ADAPTER_TYPE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 
 
 @runtime_checkable
 class ProviderAdapter(Protocol):
-    """Minimal execution boundary shared by local and native provider adapters."""
+    """外部模型适配器共用的执行入口。"""
 
     def session(self, request_id):
         ...
@@ -57,11 +59,24 @@ class ProviderAdapterRegistry:
 
 def default_provider_adapter_registry():
     # 保留局部导入，让协议不依赖任何供应商运行时。
-    from .model import DashScopeNativeAdapter, LocalLlamaCppAdapter
+    from .managed_model import public_json_transport, public_model_ready
+    from .model import DashScopeNativeAdapter, OpenAICompatibleAdapter
+
+    api_transport = partial(public_json_transport, retry_transient=True)
+
+    def openai_compatible(settings):
+        if not settings.model_base_url or settings.is_test_model_url(urlsplit(settings.model_base_url)):
+            return OpenAICompatibleAdapter(settings)
+        return OpenAICompatibleAdapter(
+            settings,
+            transport=api_transport,
+            ready_transport=partial(public_model_ready, settings.model_base_url, settings.model_api_key,
+                                    settings.model_ready_timeout_seconds),
+        )
 
     registry = ProviderAdapterRegistry()
-    registry.register("local_llama_cpp", LocalLlamaCppAdapter)
-    registry.register("dashscope_native", DashScopeNativeAdapter)
+    registry.register("openai_compatible", openai_compatible)
+    registry.register("dashscope_native", partial(DashScopeNativeAdapter, transport=api_transport))
     return registry
 
 

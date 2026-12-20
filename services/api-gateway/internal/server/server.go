@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
+	"edugrade-enterprise/services/api-gateway/internal/captureupload"
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/deps"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
@@ -20,12 +22,16 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/regrade"
 	"edugrade-enterprise/services/api-gateway/internal/releasegate"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/scorerelease"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
 )
 
 type Server struct {
-	handler http.Handler
+	handler        http.Handler
+	metricsHandler http.Handler
+	workerFailure  <-chan error
+	reportPanic    safego.Reporter
 }
 
 // releaseGatePublisher 将 A20 生成证据的协调器适配到 A18 的受限发布接口。
@@ -65,7 +71,7 @@ func (b regradeBlocker) BlockingRegradeCountTx(ctx context.Context, tx *sql.Tx, 
 
 // 生产启动先完成基础设施和事务存储图，再创建路由；任一装配失败都会关闭已打开资源，避免半初始化服务继续运行。
 func New(cfg config.Config, logg *logger.Logger) (*Server, func(), error) {
-	infra, err := newInfrastructure(cfg, logg)
+	infra, err := newInfrastructure(context.Background(), cfg, logg, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -74,20 +80,43 @@ func New(cfg config.Config, logg *logger.Logger) (*Server, func(), error) {
 		infra.Close()
 		return nil, nil, err
 	}
-	parseExecutor, err := paper.NewParseTaskExecutor(modules.Exam.PaperImportService, modules.Capture.WorkerRuntimeStore, cfg.AIService.Timeout)
-	if err != nil {
-		infra.Close()
-		return nil, nil, err
-	}
-	infra.startPaperParseExecutor(parseExecutor)
-	infra.startRubricDraftJobs(modules.Exam.RubricDraftJobs)
-	infra.startScoringCoordinator(modules.Grading.ScoringCoordinator)
-	infra.startWorkerExhaustionRecovery()
 	router := NewRouterComplete(RouterDependencies{
 		Config: cfg, Logger: logg, Checkers: infra.Checkers, Metrics: infra.Metrics,
 		Modules: modules,
 	})
-	return &Server{handler: router}, infra.Close, nil
+	srv := &Server{handler: router, metricsHandler: NewMetricsHandler(infra.Metrics), reportPanic: infra.reportBackgroundPanic}
+	if !cfg.EnableEmbeddedWorkers {
+		return srv, infra.Close, nil
+	}
+	// 过渡回退保留单槽试卷解析。监听器停止后先取消循环，再关闭连接池。
+	backgroundInfra := infra.forMaintenance()
+	backgroundModules, err := NewPostgresApplicationModules(backgroundInfra)
+	if err != nil {
+		infra.Close()
+		return nil, nil, err
+	}
+	workers, err := backgroundInfra.startBackgroundWorkers(context.Background(), backgroundModules, 1)
+	if err != nil {
+		infra.Close()
+		return nil, nil, err
+	}
+	srv.workerFailure = workers.group.Failure()
+	return srv, func() {
+		if err := workers.stop(cfg.Service.ShutdownTimeout); err != nil {
+			logg.Error(context.Background(), "embedded workers did not stop", map[string]any{"error": err.Error()})
+			return
+		}
+		infra.Close()
+	}, nil
+}
+
+func (s *Server) WorkerFailure() <-chan error { return s.workerFailure }
+
+// ReportBackgroundPanic 把启动进程管理的监听异常记录到网关的日志和指标。
+func (s *Server) ReportBackgroundPanic(ctx context.Context, name, stack string) {
+	if s.reportPanic != nil {
+		s.reportPanic(ctx, name, stack)
+	}
 }
 
 type RouterDependencies struct {
@@ -144,6 +173,7 @@ func NewRouterComplete(dependencies RouterDependencies) http.Handler {
 	registerQuestionBankRoutes(mux, ctx)
 	registerSystemRoutes(mux, ctx)
 	registerAuthRoutes(mux, ctx)
+	registerAuditExportRoutes(mux, ctx)
 	registerOnboardingRoutes(mux, ctx)
 	registerGovernanceRoutes(mux, ctx)
 	registerSchoolAssistantRoutes(mux, ctx)
@@ -157,16 +187,23 @@ func NewRouterComplete(dependencies RouterDependencies) http.Handler {
 	registerProcessingRoutes(mux, ctx)
 	registerGradingRoutes(mux, ctx)
 	registerReleaseRoutes(mux, ctx)
+	registerReportExportRoutes(mux, ctx)
+	registerFormalScoreExportRoutes(mux, ctx)
 	registerReviewRoutes(mux, ctx)
 	mux.HandleFunc("/", ctx.system.NotFound)
 
-	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := auth.RequireMuxRouteParameters(mux, withRouteWriteBudgets(mux, ctx.cfg.Service.WriteTimeout, routeWriteBudgets(ctx.cfg.AIService.Timeout)))
+	questionBankImport := auth.RequireMuxRouteParameters(ctx.questionBankImportMux, ctx.questionBankImportMux)
+	var rootHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/question-bank/items/import-from-question/") {
-			ctx.questionBankImportMux.ServeHTTP(w, r)
+			questionBankImport.ServeHTTP(w, r)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		api.ServeHTTP(w, r)
 	})
+	if ctx.cfg.Observability.RoutineImageAccessLog {
+		rootHandler = binaryresourcehttp.WithRoutineAccessLog(rootHandler, dependencies.Logger)
+	}
 	return middleware.Chain(
 		rootHandler,
 		middleware.RequestID(),
@@ -181,11 +218,17 @@ func NewRouterComplete(dependencies RouterDependencies) http.Handler {
 		middleware.BodyLimit(ctx.cfg.Security.MaxRequestBodyBytes, skipGlobalBodyLimit),
 		middleware.BodyLimit(modelgovernance.ChatRequestBodyLimit, skipNonImageChat),
 		middleware.BodyLimit(fileRequestBodyLimit(ctx.cfg.Files.MaxUploadBytes), skipNonFileUpload),
+		middleware.BodyLimit(captureupload.NativeMultipartChunkSize, skipNonCaptureUploadChunk),
 	)
 }
 
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// MetricsHandler 仅交给独立指标监听器；与业务中间件共享同一份采集器。
+func (s *Server) MetricsHandler() http.Handler {
+	return s.metricsHandler
 }
 
 func useRealAIService(cfg config.Config) bool {
@@ -212,24 +255,9 @@ func allowMockAI(cfg config.Config) bool {
 	}
 }
 
-func localModelBaseline(cfg config.Config) modelgovernance.LocalBaseline {
-	return modelgovernance.LocalBaseline{
-		ProviderKey:       cfg.AIService.ProviderKey,
-		ProviderName:      "Local grading runtime",
-		DeploymentKey:     cfg.AIService.DeploymentKey,
-		ModelName:         cfg.AIService.ModelVersion,
-		ModelVersion:      cfg.AIService.ModelVersion,
-		AdapterType:       cfg.AIService.AdapterType,
-		Region:            cfg.AIService.DeploymentRegion,
-		CapabilityProfile: cfg.AIService.CapabilityProfile,
-	}
-}
-
 func skipGlobalBodyLimit(r *http.Request) bool {
-	// 分块上传按会话协商的大小在处理器内限流，不能再受普通 JSON 的 2 MiB 上限限制。
 	if r.Method == http.MethodPut {
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/capture/uploads/"), "/")
-		return strings.HasPrefix(r.URL.Path, "/api/v1/capture/uploads/") && len(parts) == 2 && parts[0] != "" && parts[1] == "chunks"
+		return !skipNonCaptureUploadChunk(r)
 	}
 	if r.Method != http.MethodPost {
 		return false
@@ -240,9 +268,22 @@ func skipGlobalBodyLimit(r *http.Request) bool {
 	if !skipNonImageChat(r) {
 		return true
 	}
+	if taskID, suffix, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/internal/worker/tasks/"), "/"); ok && taskID != "" && suffix == "ocr-vision" && strings.HasPrefix(r.URL.Path, "/api/v1/internal/worker/tasks/") {
+		return true
+	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/exams/"), "/")
-	// 页序与图文对话各自限制请求大小；其余 JSON 请求仍沿用全局限制。
+	// 页序、图文对话和 OCR 识别各自限制请求大小；其余 JSON 请求仍沿用全局限制。
 	return strings.HasPrefix(r.URL.Path, "/api/v1/exams/") && len(parts) == 2 && parts[0] != "" && parts[1] == "answer-sheet-page-order"
+}
+
+func skipNonCaptureUploadChunk(r *http.Request) bool {
+	// 总上限先于幂等摘要和文件缓冲。处理器仍检查会话协商的分片大小和偏移。
+	const prefix = "/api/v1/capture/uploads/"
+	if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, prefix) {
+		return true
+	}
+	id, suffix, found := strings.Cut(strings.TrimPrefix(r.URL.Path, prefix), "/")
+	return !found || id == "" || suffix != "chunks"
 }
 
 func skipNonImageChat(r *http.Request) bool {

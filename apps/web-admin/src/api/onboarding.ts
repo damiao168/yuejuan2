@@ -1,28 +1,13 @@
+import { EduGradeApi, type OnboardingCheck } from "@edugrade/sdk";
 import { apiClient } from "./client";
 
-export type OnboardingCheckState = "ready" | "action_required" | "warning" | "optional" | "unavailable";
-export type OnboardingSeverity = "blocking" | "recommended" | "optional";
+const api = new EduGradeApi(apiClient);
 
-export interface OnboardingCheck {
-  key: string;
-  state: OnboardingCheckState;
-  severity: OnboardingSeverity;
-  title: string;
-  description?: string;
-  action_code?: string;
-  action_path?: string;
-  metadata?: Record<string, unknown>;
-}
+export type { OnboardingCheck, OnboardingReadiness } from "@edugrade/sdk";
 
-export interface OnboardingReadiness {
-  scope: "platform" | "school";
-  ready_for_use: boolean;
-  completed_count: number;
-  total_required: number;
-  checks: OnboardingCheck[];
-  next_action?: { code: string; path: string };
-}
+export type OnboardingCheckState = OnboardingCheck["state"];
+export type OnboardingSeverity = OnboardingCheck["severity"];
 
 export function getOnboardingReadiness() {
-  return apiClient.request<OnboardingReadiness>("/api/v1/onboarding/readiness");
+  return api.getOnboardingReadiness();
 }

@@ -1,6 +1,6 @@
 import type { QuestionBankVersion } from "@edugrade/sdk";
 import { questionTypeOptions } from "../../constants/examCatalog";
-import "./question-bank-conflict.css";
+import styles from "./question-bank-conflict.module.css";
 
 const fieldLabels: Record<string, string> = {
   description: "说明", score: "分值", points: "得分", deduction: "扣分", reason: "原因",
@@ -117,11 +117,11 @@ export function QuestionBankConflictComparison({ original, latest, localContent,
   const changed = (row: ComparisonRow) => fingerprint(comparable(row, row.local)) !== fingerprint(comparable(row, row.latest));
   const differentRows = rows.filter(changed);
   const sameRows = rows.filter(row => !changed(row));
-  const renderRow = (row: ComparisonRow, isChanged: boolean) => <section key={row.label} className="question-bank-conflict-row" data-changed={isChanged} aria-label={`${row.label} · ${isChanged ? "有差异" : "相同"}`}>
+  const renderRow = (row: ComparisonRow, isChanged: boolean) => <section key={row.label} className={styles.row} data-changed={isChanged} aria-label={`${row.label} · ${isChanged ? "有差异" : "相同"}`}>
     <h4>{row.label}</h4>
     <div className="form-grid"><div aria-label={`本地${row.label}`}>{display(row, row.local)}</div><div aria-label={`最新${row.label}`}>{display(row, row.latest)}</div></div>
   </section>;
-  return <div className="question-bank-conflict-comparison">
+  return <div className={styles.comparison}>
     <p role="status">{differentRows.length}项不同</p>
     <div className="form-grid"><h3>本地修改 · 原修订 {original?.revision ?? "待核对"}</h3><h3>最新版本 · 修订 {latest.revision}</h3></div>
     {differentRows.map(row => renderRow(row, true))}

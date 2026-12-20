@@ -6,10 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) getSessionTx(ctx context.Context, tx *sql.Tx, tenantID string, id string, forUpdate bool) (DoubleMarkSession, error) {
+	// 手动仲裁已按原顺序检查父运行；这里仍拒绝旧文本条件不会匹配的会话编号。
+	if !db.IsCanonicalUUID(id) {
+		return DoubleMarkSession{}, ErrNotFound
+	}
 	query := `
 SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code,
@@ -18,7 +23,7 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   COALESCE(final_grade_id::text, ''), COALESCE(arbitration_task_id::text, ''),
   created_by::text, created_at, updated_at
 FROM double_mark_session
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `
 	if forUpdate {
 		query += "FOR UPDATE"
@@ -32,7 +37,7 @@ SELECT id::text, tenant_id::text, review_task_id::text, answer_segment_id::text,
   score::float8, max_score::float8, rubric_selections, comments, private_note, student_feedback,
   reason, grade_round, COALESCE(ai_grade_id::text, ''), created_at
 FROM human_grade
-WHERE tenant_id = $1 AND review_task_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND review_task_id = $2::uuid AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT 1
 `, tenantID, taskID))
@@ -52,7 +57,7 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   created_by::text, created_at, updated_at
 FROM double_mark_session
 WHERE tenant_id = $1
-  AND (first_review_task_id::text = $2 OR second_review_task_id::text = $2)
+  AND (first_review_task_id = $2::uuid OR second_review_task_id = $2::uuid)
   AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, task.ID))
@@ -82,14 +87,14 @@ FOR UPDATE
 		if _, err := tx.ExecContext(ctx, `
 UPDATE double_mark_session
 SET status = $3, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, session.ID, status); err != nil {
 			return nil, nil, nil, err
 		}
 		session.Status = status
 		return &session, nil, nil, nil
 	}
-	diff := math.Abs(first.Score - second.Score)
+	diff := doubleMarkScoreDifference(first.Score, second.Score)
 	session.ScoreDifference = floatPtr(diff)
 	// 阈值单位是分，等于阈值也自动合分；使用会话创建时保存的规则。
 	if diff <= session.Threshold {
@@ -106,7 +111,7 @@ WHERE tenant_id = $1 AND id::text = $2
 		if _, err := tx.ExecContext(ctx, `
 UPDATE double_mark_session
 SET status = 'auto_finalized', score_difference = $3, final_grade_id = $4::uuid, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, session.ID, diff, finalGrade.ID); err != nil {
 			return nil, nil, nil, err
 		}
@@ -117,12 +122,14 @@ WHERE tenant_id = $1 AND id::text = $2
 		session.FinalGradeID = finalGrade.ID
 		return &session, &finalGrade, nil, nil
 	}
-	// 是否允许原阅卷人参与仲裁取创建仲裁时的策略，并保存到仲裁任务中。
-	policy, _ := s.effectivePolicyTx(ctx, tx, tenantID, session.ExamID, session.QuestionID)
+	allowSameArbitrator, err := s.arbitrationAllowsSameReviewerTx(ctx, tx, tenantID, session)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	reason := fmt.Sprintf("score difference %.2f exceeds threshold %.2f", diff, session.Threshold)
 	arbitrationTask, err := s.createArbitrationTaskTx(ctx, tx, tenantID, actorID, session, ArbitrationTask{
 		FirstScore: first.Score, SecondScore: second.Score,
-		DifferenceReason: reason, AllowSameArbitrator: policy.AllowSameArbitrator,
+		DifferenceReason: reason, AllowSameArbitrator: allowSameArbitrator,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -130,13 +137,22 @@ WHERE tenant_id = $1 AND id::text = $2
 	if _, err := tx.ExecContext(ctx, `
 UPDATE double_mark_session
 SET status = 'needs_arbitration', score_difference = $3, arbitration_task_id = $4::uuid, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, session.ID, diff, arbitrationTask.ID); err != nil {
 		return nil, nil, nil, err
 	}
 	session.Status = "needs_arbitration"
 	session.ArbitrationTaskID = arbitrationTask.ID
 	return &session, nil, &arbitrationTask, nil
+}
+
+// 仲裁任务保存创建时的回避规则。没有策略时默认要求回避，查询失败时由调用方回滚。
+func (s *PostgresStore) arbitrationAllowsSameReviewerTx(ctx context.Context, tx *sql.Tx, tenantID string, session DoubleMarkSession) (bool, error) {
+	policy, err := s.effectivePolicyTx(ctx, tx, tenantID, session.ExamID, session.QuestionID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return policy.AllowSameArbitrator, err
 }
 
 // pending 提供本次仲裁的分数、原因和指派策略；答案身份仍取已锁定的双评会话。
@@ -159,7 +175,7 @@ func (s *PostgresStore) createArbitrationTaskTx(ctx context.Context, tx *sql.Tx,
 	if pending.AssignedTo != "" {
 		status = "assigned"
 	}
-	diff := math.Abs(pending.FirstScore - pending.SecondScore)
+	diff := doubleMarkScoreDifference(pending.FirstScore, pending.SecondScore)
 	reason := pending.DifferenceReason
 	if stringsTrim(reason) == "" {
 		reason = fmt.Sprintf("score difference %.2f exceeds threshold %.2f", diff, session.Threshold)
@@ -207,7 +223,7 @@ func (s *PostgresStore) completeSessionReviewTasksTx(ctx context.Context, tx *sq
 	_, err := tx.ExecContext(ctx, `
 UPDATE review_task
 SET status = 'completed', revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text IN ($2, $3)
+WHERE tenant_id = $1 AND id IN ($2::uuid, $3::uuid)
 `, tenantID, session.FirstReviewTaskID, session.SecondReviewTaskID)
 	return err
 }

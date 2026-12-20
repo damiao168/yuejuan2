@@ -116,7 +116,7 @@ func (run *candidateImport) createPages(ctx context.Context) error {
 }
 
 func (run *candidateImport) prepareSegments(ctx context.Context, result *importResult) error {
-	candidate, client, submissionID, data := run.candidate, run.client, run.submissionID, run.data
+	candidate, client, submissionID := run.candidate, run.client, run.submissionID
 	integrityResponse, integrityErr := client.json(ctx, http.MethodPost, submissionRoutePrefix+submissionID+"/quality-check", map[string]any{}, http.StatusOK)
 	if integrityErr != nil {
 		return fmt.Errorf("quality-check %s: %w", candidate.CandidateNo, integrityErr)
@@ -132,22 +132,21 @@ func (run *candidateImport) prepareSegments(ctx context.Context, result *importR
 		return fmt.Errorf("image quality %s: %w", candidate.CandidateNo, createErr)
 	}
 	// 加页和质量回执都会推进修订号；只转换刚确认通过质量检查的版本，冲突时不能越过新事实重试。
-	if _, createErr := client.json(ctx, http.MethodPost, submissionRoutePrefix+submissionID+"/status", map[string]any{"status": "ready_for_ocr", "expected_revision": revision}, http.StatusOK); createErr != nil {
+	statusResponse, createErr := client.json(ctx, http.MethodPost, submissionRoutePrefix+submissionID+"/status", map[string]any{"status": "ready_for_ocr", "expected_revision": revision}, http.StatusOK)
+	if createErr != nil {
 		return fmt.Errorf("mark %s ready for OCR: %w", candidate.CandidateNo, createErr)
 	}
-	segmentResponse, segmentErr := client.json(ctx, http.MethodPost, submissionRoutePrefix+submissionID+"/segment-answers", map[string]any{}, http.StatusOK)
+	ready := nestedMap(statusResponse, "submission")
+	if stringField(ready, "id") != submissionID || stringField(ready, "tenant_id") != run.users.tenantID ||
+		stringField(ready, "exam_id") != run.examID || stringField(ready, "status") != "ready_for_ocr" ||
+		stringField(ready, "quality_status") != "passed" || numberField(ready, "revision") != float64(revision+1) {
+		return fmt.Errorf("ready receipt for %s does not match the quality-checked submission revision", candidate.CandidateNo)
+	}
+	segmentByQuestion, segmentErr := run.writeConfiguredSegments(ctx, revision+1)
 	if segmentErr != nil {
 		return fmt.Errorf("generate segments for %s: %w", candidate.CandidateNo, segmentErr)
 	}
-	segments := sliceOfMaps(nestedMap(segmentResponse, "result")["segments"])
-	if len(segments) != len(data.Questions) {
-		return fmt.Errorf("%s generated %d segments, want %d", candidate.CandidateNo, len(segments), len(data.Questions))
-	}
-	result.AnswerSegmentCount += len(segments)
-	segmentByQuestion := map[string]string{}
-	for _, segment := range segments {
-		segmentByQuestion[stringField(segment, "question_no")] = stringField(segment, "id")
-	}
+	result.AnswerSegmentCount += len(segmentByQuestion)
 	run.segmentByQuestion = segmentByQuestion
 	return nil
 }
@@ -197,10 +196,7 @@ func (run *candidateImport) attachCrops(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("missing region for %s/%s", candidate.CandidateNo, question.QuestionNo)
 		}
-		pageIndex := 0
-		if questionNumber(question.QuestionNo) >= 17 {
-			pageIndex = 1
-		}
+		pageIndex := simulationQuestionPage(question.QuestionNo) - 1
 		cropContent, _, cropErr := cropAnswerRegion(pages[pageIndex].Image, itemRegion, cropPadding)
 		if cropErr != nil {
 			return fmt.Errorf("crop %s/%s: %w", candidate.CandidateNo, question.QuestionNo, cropErr)
@@ -237,10 +233,7 @@ func (run *candidateImport) seedOCR(ctx context.Context, result *importResult) e
 			continue
 		}
 		itemRegion := data.Regions[candidate.CandidateNo][question.QuestionNo]
-		page := pages[0]
-		if number >= 17 {
-			page = pages[1]
-		}
+		page := pages[simulationQuestionPage(question.QuestionNo)-1]
 		ocrResults = append(ocrResults, ocrpkg.ResultInput{
 			SubmissionPageID:  page.ID,
 			Text:              displayText(answerData.Text),

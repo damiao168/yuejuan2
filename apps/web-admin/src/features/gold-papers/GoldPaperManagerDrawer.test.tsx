@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({ list: vi.fn(), coverage: vi.fn(), approve: vi.
 const context = vi.hoisted(() => ({ message: { success: mocks.success, error: mocks.error } }));
 vi.mock("../../api/goldPapers", () => ({ listGoldPapers: mocks.list, getGoldCoverage: mocks.coverage, approveGoldPaperVersion: mocks.approve, createGoldPaperVersion: mocks.create, retireGoldPaper: mocks.retire }));
 vi.mock("../../api/client", () => ({ apiClient: { url: (path: string) => `https://api.example${path}` }, getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("../../components/common/DeferredMathMarkdown", () => ({ DeferredMathMarkdown: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock("antd", () => {
   const passthrough = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   const item = ({ children, extra, onClick }: { children?: ReactNode; extra?: ReactNode; onClick?: () => void }) => <article onClick={onClick}>{children}{extra}</article>;

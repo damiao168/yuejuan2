@@ -8,6 +8,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/grading"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 // Grade 将资格准入、模型调用、确定性结算和运行状态更新串成一条链。
@@ -37,7 +38,7 @@ func (h *Handler) Grade(w http.ResponseWriter, r *http.Request) {
 	runID := run.ID
 	// 同一幂等请求的终态失败不能再开一轮推理；新尝试须通过已有管理入口生成新运行。
 	if run.Status == RunFailed || run.Status == RunConflict {
-		writeAgentFailureResponse(w, r, &GradingAgentError{Code: run.ErrorCode, ExecutionDiagnostics: run.ExecutionDiagnostics}, false)
+		writeAgentFailureResponse(w, r, &GradingAgentError{Code: run.ErrorCode, ExecutionDiagnostics: run.ExecutionDiagnostics})
 		return
 	}
 	decision, allowed, decisionErr := h.decideEligibility(r.Context(), user.TenantID, runID, ctx, policy)
@@ -202,12 +203,15 @@ func (h *Handler) writeAgentFailure(w http.ResponseWriter, r *http.Request, tena
 		return
 	}
 	h.auditAction(r, "subjective.ai_service_unavailable", "subjective_grading_run", runID, code)
-	writeAgentFailureResponse(w, r, agentErr, false)
+	writeAgentFailureResponse(w, r, agentErr)
 }
 
 func agentFailureHTTP(agentErr *GradingAgentError) (string, int) {
 	if agentErr.Code == "adapter_not_configured" {
 		return "ai_service_not_configured", http.StatusServiceUnavailable
+	}
+	if agentErr.Code == modelprovider.CircuitOpenCode {
+		return modelprovider.CircuitOpenCode, http.StatusServiceUnavailable
 	}
 	if agentErr.ExecutionDiagnostics != nil && agentErr.ExecutionDiagnostics.FailureKind != "" {
 		return "ai_output_incomplete", http.StatusBadGateway
@@ -216,12 +220,12 @@ func agentFailureHTTP(agentErr *GradingAgentError) (string, int) {
 }
 
 // 只返回结构化白名单；老师不能从失败响应收到半截正文、上游 request ID 或内部地址。
-func writeAgentFailureResponse(w http.ResponseWriter, r *http.Request, agentErr *GradingAgentError, recorded bool) {
+func writeAgentFailureResponse(w http.ResponseWriter, r *http.Request, agentErr *GradingAgentError) {
 	code, status := agentFailureHTTP(agentErr)
 	w.Header().Set(httpx.ErrorCodeHeader, code)
 	httpx.JSON(w, status, map[string]any{"request_id": logger.RequestID(r.Context()), "trace_id": logger.TraceID(r.Context()),
 		"error": httpx.ErrorBody{Code: code, Message: "AI 建议未完成，请继续人工评分"}, "execution_diagnostics": agentErr.ExecutionDiagnostics,
-		"retryable": agentErrorRetryable(agentErr), "task_failure_recorded": recorded})
+		"retryable": agentErrorRetryable(agentErr), "task_failure_recorded": false})
 }
 
 // 数学结算失败不生成成绩；状态更新仍为尽力记录，响应保留原来的复核、版本冲突或校验错误。

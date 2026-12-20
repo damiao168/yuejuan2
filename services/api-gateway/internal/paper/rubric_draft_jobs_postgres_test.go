@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -50,7 +51,13 @@ func TestRubricDraftJobsPostgresLeaseExpiryDoesNotReplayAndRejectsLateResults(t 
 				t.Fatal(err)
 			}
 		}
-		if _, err = left.db.ExecContext(t.Context(), `UPDATE question_rubric_draft_job SET lease_until=now()-interval '1 second' WHERE id=$1`, record.Job.ID); err != nil {
+		if _, err = left.db.ExecContext(t.Context(), `
+WITH source AS (
+ UPDATE question_rubric_draft_job SET lease_until=clock_timestamp()-interval '1 second'
+ WHERE id=$1 RETURNING tenant_id,id,lease_until
+)
+UPDATE agent_worker_task task SET lease_expires_at=source.lease_until
+FROM source WHERE task.tenant_id=source.tenant_id AND task.task_type='rubric_draft' AND task.source_id=source.id`, record.Job.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err = left.finishRubricDraftJob(t.Context(), *claimed, "succeeded", &MathRubricDraftResponse{}, "", time.Time{}); !errors.Is(err, ErrConflict) {
@@ -120,6 +127,129 @@ func TestRubricDraftJobsPostgresConcurrentDuplicateClicksCreateOneRound(t *testi
 	}
 }
 
+func TestRubricDraftJobsPostgresSkipsBusyExamAndPreservesDedicatedLease(t *testing.T) {
+	left, right, prepare := newRubricDraftPostgresFixture(t)
+	first, second := rubricDraftJobFixture(), rubricDraftJobFixture()
+	first.Job.CreatedAt = second.Job.CreatedAt.Add(-time.Second)
+	for _, job := range []rubricDraftJobRecord{first, second} {
+		prepare(job)
+		seedRubricDraftJob(t, left, job)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := left.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, _, err := lockRubricDraftExamTx(ctx, tx, first.TenantID, first.Job.ExamID); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := right.claimRubricDraftJob(ctx, time.Minute, "")
+	if err != nil || claimed == nil || claimed.Job.ID != second.Job.ID {
+		t.Fatalf("busy first exam blocked another exam: %#v %v", claimed, err)
+	}
+	runtime := workerruntime.NewPostgresStore(right.db)
+	task, err := runtime.GetBySource(ctx, second.TenantID, workerruntime.RubricDraftSourceType, second.Job.ID)
+	if err != nil || task.Status != workerruntime.StatusLeased || task.LeaseToken != claimed.LeaseToken ||
+		task.LeaseExpiresAt == nil || !task.LeaseExpiresAt.Equal(claimed.LeaseUntil) || task.AttemptCount != 1 {
+		t.Fatalf("domain lease differs from the canonical lease: %#v %v", task, err)
+	}
+	if _, err := runtime.Cancel(ctx, task.TenantID, task.ID); !errors.Is(err, workerruntime.ErrSourceActivation) {
+		t.Fatalf("a generic cancellation bypassed the dedicated lease: %v", err)
+	}
+	if _, err := runtime.AuthorizeLease(ctx, task.ID, task.LeaseToken, task.WorkerService, task.WorkerInstanceID); !errors.Is(err, workerruntime.ErrLeaseMismatch) {
+		t.Fatalf("a generic worker capability claimed a paid rubric lease: %v", err)
+	}
+	if err := right.finishRubricDraftJob(ctx, *claimed, "succeeded", &MathRubricDraftResponse{}, "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	task, err = runtime.Get(ctx, task.TenantID, task.ID)
+	if err != nil || task.Status != workerruntime.StatusSucceeded || len(task.Attempts) != 1 ||
+		task.Attempts[0].CompletedAt == nil || task.Attempts[0].Status != workerruntime.StatusSucceeded ||
+		len(task.Result) != 1 || task.Result["stored_in_source"] != true {
+		t.Fatalf("canonical receipt did not settle with the domain result: %#v %v", task, err)
+	}
+}
+
+func TestRubricDraftJobsPostgresSettlesLegacySlotAcrossReplicas(t *testing.T) {
+	left, right, prepare := newRubricDraftPostgresFixture(t)
+	first, second, remote := rubricDraftJobFixture(), rubricDraftJobFixture(), rubricDraftJobFixture()
+	first.Local, second.Local = true, true
+	for _, job := range []rubricDraftJobRecord{first, second, remote} {
+		prepare(job)
+		seedRubricDraftJob(t, left, job)
+	}
+	record, err := left.claimRubricDraftJob(t.Context(), time.Minute, first.Job.ID)
+	if err != nil || record == nil {
+		t.Fatalf("claim local: %#v %v", record, err)
+	}
+	if blocked, err := right.claimRubricDraftJob(t.Context(), time.Minute, second.Job.ID); err != nil || blocked != nil {
+		t.Fatalf("another replica got a second local lease: %#v %v", blocked, err)
+	}
+	if allowed, err := right.claimRubricDraftJob(t.Context(), time.Minute, remote.Job.ID); err != nil || allowed == nil {
+		t.Fatalf("local lease blocked an available remote slot: %#v %v", allowed, err)
+	}
+	if err := left.finishRubricDraftJob(t.Context(), *record, "failed", nil, "model unavailable", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := right.claimRubricDraftJob(t.Context(), time.Minute, second.Job.ID)
+	if err != nil || next == nil {
+		t.Fatalf("failed local inference did not free the local slot: %#v %v", next, err)
+	}
+	if _, err := left.cancelRubricDraftJob(t.Context(), next.TenantID, next.ActorID, next.Job.ExamID, next.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟旧执行者取消时同时返回限流。延迟的重试结算不能恢复任务或占住执行槽。
+	if err := right.finishRubricDraftJob(t.Context(), *next, "queued", nil, "retry", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	task, err := workerruntime.NewPostgresStore(right.db).GetBySource(t.Context(), second.TenantID, workerruntime.RubricDraftSourceType, second.Job.ID)
+	if err != nil || task.Status != workerruntime.StatusCancelled || task.NotBefore != nil || task.LeaseToken != "" {
+		t.Fatalf("cancelled inference retained retry or lease: %#v %v", task, err)
+	}
+}
+
+func TestRubricDraftJobsPostgresAppliesTeacherQueueLimitAcrossExams(t *testing.T) {
+	left, right, prepare := newRubricDraftPostgresFixture(t)
+	owner := rubricDraftJobFixture()
+	const total = rubricDraftQueueLimit + 2
+	start, results := make(chan struct{}), make(chan error, total)
+	for i := range total {
+		record := rubricDraftJobFixture()
+		record.TenantID, record.ActorID, record.Scope = owner.TenantID, owner.ActorID, owner.Scope
+		record.Job.Input.ExpectedQuestion.TenantID = owner.TenantID
+		prepare(record)
+		store := left
+		if i%2 == 1 {
+			store = right
+		}
+		go func() {
+			<-start
+			_, err := store.createRubricDraftJob(t.Context(), record, false)
+			results <- err
+		}()
+	}
+	close(start)
+	var rejected int
+	for range total {
+		err := <-results
+		if errors.Is(err, ErrRubricDraftQueueFull) {
+			rejected++
+		} else if err != nil {
+			t.Errorf("create in distinct exam: %v", err)
+		}
+	}
+	var sources, tasks int
+	err := left.db.QueryRowContext(t.Context(), `SELECT
+(SELECT count(*) FROM question_rubric_draft_job WHERE tenant_id=$1 AND actor_id=$2 AND status='queued'),
+(SELECT count(*) FROM agent_worker_task WHERE tenant_id=$1 AND created_by=$2 AND task_type='rubric_draft' AND status='queued')`,
+		owner.TenantID, owner.ActorID).Scan(&sources, &tasks)
+	if err != nil || rejected != 2 || sources != rubricDraftQueueLimit || tasks != sources {
+		t.Fatalf("cross-exam teacher quota or queue binding failed: rejected=%d sources=%d tasks=%d err=%v", rejected, sources, tasks, err)
+	}
+}
+
 func newRubricDraftPostgresFixture(t *testing.T) (*PostgresStore, *PostgresStore, func(rubricDraftJobRecord)) {
 	t.Helper()
 	dsn := os.Getenv("YUEJUAN_RUBRIC_JOBS_TEST_DATABASE_URL")
@@ -161,22 +291,28 @@ func newRubricDraftPostgresFixture(t *testing.T) (*PostgresStore, *PostgresStore
 	}
 	t.Cleanup(func() { _ = setup.Close() })
 	for _, ddl := range []string{
-		`CREATE TABLE tenant (id uuid PRIMARY KEY)`,
+		`CREATE TABLE tenant (id uuid PRIMARY KEY,status text NOT NULL DEFAULT 'active',deleted_at timestamptz)`,
+		`CREATE TABLE app_user (id uuid PRIMARY KEY,tenant_id uuid NOT NULL)`,
 		`CREATE TABLE exam_session (id uuid PRIMARY KEY,tenant_id uuid,status text NOT NULL DEFAULT 'draft',archived_at timestamptz)`,
 		`CREATE TABLE exam (id uuid PRIMARY KEY,tenant_id uuid,exam_session_id uuid,status text NOT NULL DEFAULT 'draft',archived_at timestamptz,deleted_at timestamptz)`,
 		`CREATE TABLE question (id uuid PRIMARY KEY)`,
+		`CREATE TABLE agent_worker_task (LIKE public.agent_worker_task INCLUDING ALL)`,
+		`CREATE TABLE agent_worker_task_attempt (LIKE public.agent_worker_task_attempt INCLUDING ALL)`,
 		`CREATE FUNCTION edugrade_tenant_matches(candidate uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT current_setting('edugrade.tenant_id',true) IN ('maintenance',candidate::text) $$`,
 	} {
 		if _, err = setup.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)
 		}
 	}
-	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "000189_question_rubric_draft_jobs.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = setup.ExecContext(ctx, string(migration)); err != nil {
-		t.Fatal(err)
+	applyRubricFixtureMigration(t, ctx, setup, "000189_question_rubric_draft_jobs.sql")
+	applyRubricFixtureMigration(t, ctx, setup, "000250_rubric_draft_worker_runtime.sql")
+	for _, table := range []string{"agent_worker_task", "agent_worker_task_attempt"} {
+		if _, err := setup.ExecContext(ctx, `ALTER TABLE `+table+` ENABLE ROW LEVEL SECURITY;
+ALTER TABLE `+table+` FORCE ROW LEVEL SECURITY;
+CREATE POLICY edugrade_tenant_isolation ON `+table+`
+USING (edugrade_tenant_matches(tenant_id)) WITH CHECK (edugrade_tenant_matches(tenant_id));`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err = admin.ExecContext(ctx, `CREATE ROLE `+role+` NOLOGIN NOSUPERUSER NOBYPASSRLS`); err != nil {
 		t.Fatal(err)
@@ -218,6 +354,28 @@ func newRubricDraftPostgresFixture(t *testing.T) (*PostgresStore, *PostgresStore
 				t.Fatal(err)
 			}
 		}
+		if _, err := setup.ExecContext(t.Context(), `INSERT INTO app_user(id,tenant_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, record.ActorID, record.TenantID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return openReplica(), openReplica(), prepare
+}
+
+func applyRubricFixtureMigration(t *testing.T, ctx context.Context, db *sql.DB, name string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, string(raw)); err != nil {
+		t.Fatalf("apply %s: %v", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }

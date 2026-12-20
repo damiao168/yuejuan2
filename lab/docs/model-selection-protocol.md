@@ -1,6 +1,6 @@
 # Fixed-Set Local Model Selection
 
-Status: Story L accepted as the preliminary synthetic local-baseline decision.
+Historical record of the synthetic comparison in Story L. The deterministic rules baseline is the currently runnable benchmark.
 
 ## Fixed Comparison
 
@@ -16,10 +16,8 @@ On this computer, 8B replaces 4B only if it materially improves quality or failu
 
 ```powershell
 node scripts/run-model-selection.js --candidate rules_alias --out evals/reports/model-selection-rules_alias.json
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-model-candidate.ps1 -Candidate qwen3_8b
 ```
 
-Local model runs require starting the matching server candidate before running `run-model-selection.js`.
 
 ## Measured Comparison
 
@@ -35,7 +33,7 @@ The 8B server used about 6.48 GB working set at load and left about 1.06 GB phys
 
 ## Decision
 
-Use Qwen3 4B Q4_K_M as the only local LLM baseline on this computer. Keep deterministic scoring for eligible rule questions. Do not use or auto-load 8B on this hardware. The downloaded 8B file remains under D-drive lab storage solely for future stronger-hardware retesting.
+Story L selected Qwen3 4B Q4_K_M as the local baseline and retained deterministic scoring for eligible rule questions. That decision described the historical test machine.
 
 ## External Evidence Scope
 

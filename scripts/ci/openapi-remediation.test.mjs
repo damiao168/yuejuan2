@@ -9,6 +9,29 @@ import { findBreakingChanges } from "../check-openapi-breaking.mjs";
 
 const spec = readOpenApi("services/api-gateway/openapi/edugrade-api.openapi.json");
 
+test("legacy score publishing remains callable and is deprecated in the OpenAPI and SDK", () => {
+  const legacy = spec.paths["/api/v1/exams/{examId}/publish"].post;
+  const replacement = spec.paths["/api/v1/score-releases/{id}/publish"].post;
+  assert.equal(legacy.deprecated, true);
+  assert.notEqual(replacement.deprecated, true);
+  const client = generateClient(spec);
+  assert.match(client, /\/\*\* @deprecated \*\/\n  publishExamGrades\(args: operations\["publishExamGrades"\]\["args"\]\)/);
+  assert.doesNotMatch(client, /\/\*\* @deprecated \*\/\n  publishScoreRelease\(/);
+});
+
+test("retired segmentation stays declared with its successor and never advertises a successful write", () => {
+  const operation = spec.paths["/api/v1/submissions/{id}/segment-answers"]?.post;
+  assert.ok(operation, "the retired operation remains documented while its route is registered");
+  assert.equal(operation.deprecated, true);
+  assert.equal(operation["x-sunset"], "Thu, 01 Oct 2026 00:00:00 GMT");
+  assert.equal(operation.responses[410].headers.Deprecation.schema.const, "true");
+  assert.match(operation.responses[410].headers.Link.description, /successor-version/);
+  assert.equal(operation.responses[410].headers["Cache-Control"].schema.const, "no-store");
+  assert.ok(!Object.hasOwn(operation.responses, "default"));
+  assert.ok(Object.keys(operation.responses).every(status => !/^2(?:\d\d|xx)$/i.test(status)));
+  assert.match(generateClient(spec), /\/\*\* @deprecated \*\/\n  legacyGenerateAnswerSegments\(/);
+});
+
 test("student print downloads use the binary SDK transport", () => {
   const client = generateClient(spec);
   for (const operation of ["downloadAnswerSheetPrintPackage", "downloadStudentAnswerSheetPrintSource"]) {
@@ -17,6 +40,63 @@ test("student print downloads use the binary SDK transport", () => {
     assert.ok(method?.includes("if (!this.transport.requestBlob)"));
     assert.ok(method?.includes("return this.transport.requestBlob(requestPath,"));
   }
+});
+
+const workbookMediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+test("new file exports separate the write receipt from the binary download", () => {
+  const fileMedia = new Set(["text/csv", "application/pdf", "application/octet-stream", workbookMediaType]);
+  // 只允许已发布的兼容入口。旧客户端迁移后移除对应例外。
+  const legacyBinaryWrites = new Set([
+    "POST /api/v1/audit-logs/export",
+    "POST /api/v1/exams/{examId}/reports/export",
+  ]);
+  const bodies = (operation) => Object.values(operation.responses ?? {}).flatMap(response => {
+    const component = response.$ref?.match(/^#\/components\/responses\/(.+)$/)?.[1];
+    return Object.keys((component ? spec.components.responses?.[component] : response)?.content ?? {});
+  });
+  for (const [route, operations] of Object.entries(spec.paths)) {
+    for (const method of ["post", "put", "patch", "delete"]) {
+      const operation = operations[method];
+      if (operation && bodies(operation).some(media => fileMedia.has(media.split(";")[0].trim().toLowerCase()))) {
+        assert.ok(legacyBinaryWrites.delete(`${method.toUpperCase()} ${route}`), `File data on a write route must use a separate download: ${method} ${route}`);
+      }
+    }
+  }
+  assert.deepEqual([...legacyBinaryWrites], [], "remove stale compatibility exceptions when legacy routes are migrated");
+
+  for (const [route, mediaType] of [
+    ["/api/v1/audit-log-exports", "text/csv"],
+    ["/api/v1/exams/{examId}/report-exports", "text/csv"],
+    ["/api/v1/exams/{examId}/score-release-exports", workbookMediaType],
+  ]) {
+    const { post } = spec.paths[route];
+    assert.deepEqual(Object.keys(post.responses["202"].content), ["application/json"]);
+    assert.ok(post.parameters.some(parameter => parameter.in === "header" && parameter.name === "Idempotency-Key" && parameter.required));
+    const download = spec.paths[`${route}/{exportId}/download`].get;
+    assert.ok(bodies(download).includes(mediaType));
+    assert.ok(download.responses["200"].headers["Content-Digest"]);
+  }
+});
+
+test("formal score workbook exports use a bodyless submit, stable receipts and blob-only download", () => {
+  const route = "/api/v1/exams/{examId}/score-release-exports";
+  const { post } = spec.paths[route];
+  const status = spec.paths[`${route}/{exportId}`].get;
+  const download = spec.paths[`${route}/{exportId}/download`].get;
+  const receipt = { $ref: "#/components/schemas/AuditExportReceipt" };
+
+  assert.equal(post.operationId, "createExamScoreReleaseExport");
+  assert.equal(status.operationId, "getExamScoreReleaseExport");
+  assert.equal(download.operationId, "downloadExamScoreReleaseExport");
+  assert.equal(Object.hasOwn(post, "requestBody"), false);
+  assert.deepEqual(post.responses["202"].content["application/json"].schema, receipt);
+  assert.deepEqual(status.responses["200"].content["application/json"].schema, receipt);
+  assert.deepEqual(download.responses["200"].content, { [workbookMediaType]: { schema: { type: "string", format: "binary" } } });
+  assert.equal(download.responses["200"].headers["Cache-Control"].schema.const, "private, no-store");
+  assert.equal(Object.hasOwn(download.responses, "206"), false);
+  assert.equal(download.parameters.some(parameter => parameter.name.toLowerCase() === "range"), false);
+  assert.match(generateClient(spec), /downloadExamScoreReleaseExport"?: .+ response: ApiBlobResponse;/);
 });
 
 function compile(t, types, fixture) {

@@ -55,7 +55,7 @@ func assertRejectedRuntimeBinding(t *testing.T, operation string, tc runtimeBind
 	coordinator.hook = func(string) error { hookCalls++; return nil }
 	var result Task
 	if operation == "complete" {
-		result, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, CompleteTaskInput{RuntimeTaskID: runtimeID})
+		result, _, err = coordinator.CompleteTask(ctx, "tenant-1", task.ID, CompleteTaskInput{RuntimeTaskID: runtimeID})
 	} else {
 		result, err = coordinator.FailTask(ctx, "tenant-1", task.ID, FailTaskInput{RuntimeTaskID: runtimeID, ErrorMessage: "synthetic-error"})
 	}

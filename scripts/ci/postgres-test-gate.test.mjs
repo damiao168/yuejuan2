@@ -5,23 +5,30 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, normalizePostgresTestDsn, postgresFixtureDsn, postgresTestScope, requiredPostgresTests } from "./postgres-test-gate.mjs";
+import { assertRequiredPostgresTests, createPostgresTestGate, discoverPostgresTests, normalizePostgresTestDsn, postgresFixtureDsn, postgresTemplatePlan, postgresTestScope, requiredPostgresTests, requiredRedisTests } from "./postgres-test-gate.mjs";
 
-test("real repository keeps required transaction tests discoverable in every critical module", () => {
+test("real repository keeps required PostgreSQL tests discoverable in critical modules and tools", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const found = discoverPostgresTests(path.join(root, "services", "api-gateway"));
   assert.doesNotThrow(() => assertRequiredPostgresTests(found.expected));
+  const pureMigrationTest = "edugrade-enterprise/services/api-gateway/cmd/db-migrate.TestMigrationHistoryChecksAllAppliedFilesBeforeContinuing";
+  assert.equal(found.declared.has(pureMigrationTest), true);
+  assert.equal(found.expected.has(pureMigrationTest), false);
+  const repairTest = "TestPaperImportRepairTenantRLSWithPostgresTestDatabase";
+  const repairScope = postgresTestScope(["./cmd/reliability-repair", `--tests=${repairTest}`], found.expected, found.declared);
+  assert.deepEqual([...repairScope.expected], [`edugrade-enterprise/services/api-gateway/cmd/reliability-repair.${repairTest}`]);
   assert.deepEqual([...new Set(requiredPostgresTests.map(key => key.split("/").at(-1).split(".")[0]))].sort(),
-    ["auth", "capture", "modelgovernance", "releasegate", "score", "scorerelease", "server", "subjective"]);
+    ["answergroup", "appeal", "auth", "capture", "db", "db-migrate", "exam", "files", "grading", "mathunderstanding", "modelgovernance", "ocr", "online-fk-indexes", "org", "paper", "releasegate", "reliability-repair", "review", "score", "scorerelease", "server", "subjective", "workerruntime"]);
 });
 
-test("critical transaction test removal, missing execution and skips all fail the full gate", () => {
-  for (const missing of requiredPostgresTests) {
-    const incomplete = new Set(requiredPostgresTests.filter(key => key !== missing));
-    assert.throws(() => assertRequiredPostgresTests(incomplete), /Required PostgreSQL transaction tests are not discovered/);
-    const missingGate = createPostgresTestGate(new Set(requiredPostgresTests));
-    const skipGate = createPostgresTestGate(new Set(requiredPostgresTests));
-    for (const key of requiredPostgresTests) {
+test("critical PostgreSQL and Redis test removal, missing execution and skips all fail the full gate", () => {
+  const requiredTests = [...requiredPostgresTests, ...requiredRedisTests];
+  for (const missing of requiredTests) {
+    const incomplete = new Set(requiredTests.filter(key => key !== missing));
+    assert.throws(() => assertRequiredPostgresTests(incomplete), /Required PostgreSQL and Redis integration tests are not discovered/);
+    const missingGate = createPostgresTestGate(new Set(requiredTests));
+    const skipGate = createPostgresTestGate(new Set(requiredTests));
+    for (const key of requiredTests) {
       const separator = key.lastIndexOf(".");
       const event = { Package: key.slice(0, separator), Test: key.slice(separator + 1), Action: "pass" };
       if (key !== missing) missingGate.observe(event);
@@ -54,6 +61,35 @@ test("CI defaults to all packages and local reruns cannot masquerade as a full g
   assert.deepEqual(mixed.filterArgs, ["-run", "^(TestDatabase|TestMemory)$"]);
   assert.throws(() => postgresTestScope(["-run=Nothing"], expected), /explicit/);
   assert.throws(() => postgresTestScope(["./internal/missing"], expected), /No required/);
+});
+
+test("isolated workflows share the frozen template without raising mixed-scope concurrency", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const { expected, declared } = discoverPostgresTests(path.join(root, "services", "api-gateway"));
+  const questionBank = [
+    "TestE2EPostgresQuestionBank",
+    "TestE2EPostgresQuestionBankFrozenImport",
+    "TestE2EPostgresQuestionBankMetadataACLSearch",
+    "TestE2EPostgresQuestionBankPublication",
+    "TestE2EPostgresQuestionBankSearchCursor",
+  ];
+  const story056 = "TestStory056DefaultOMRProfileUsesServerEligibilityE2E";
+  const workflows = [
+    "TestCoreWorkflowE2EWithPostgresTestDatabase",
+    "TestExamArchiveCommandsE2EWithPostgresTestDatabase",
+    "TestPostgresEvidenceHistoryUsesFrozenGroupedMember",
+  ];
+  const rollback = "TestPostgresE2EMigrationRollsBackFailedFileAndLedger";
+  const serverScope = (...tests) => postgresTestScope(["./internal/server", `--tests=${tests.join(",")}`], expected, declared);
+  const questionBankScope = serverScope(...questionBank);
+  assert.equal(questionBankScope.expected.size, questionBank.length);
+  assert.deepEqual(postgresTemplatePlan(questionBankScope), { freeze: true, parallelArgs: ["-parallel=4"] });
+  assert.equal(serverScope(...workflows).expected.size, workflows.length);
+  assert.deepEqual(postgresTemplatePlan(serverScope(...workflows)), { freeze: true, parallelArgs: ["-parallel=4"] });
+  assert.deepEqual(postgresTemplatePlan(serverScope(story056, ...questionBank, ...workflows)), { freeze: true, parallelArgs: ["-parallel=4"] });
+  assert.deepEqual(postgresTemplatePlan(serverScope(...questionBank, ...workflows, rollback)), { freeze: true, parallelArgs: [] });
+  assert.deepEqual(postgresTemplatePlan(serverScope(rollback)), { freeze: false, parallelArgs: [] });
+  assert.deepEqual(postgresTemplatePlan(postgresTestScope([], expected, declared)), { freeze: true, parallelArgs: [] });
 });
 
 test("database gate refuses absent DSN before launching Go", () => {
@@ -96,6 +132,7 @@ test("invalid DSNs fail before launching Go without echoing possible passwords",
 
 test("fixture URLs cannot be redirected by database query aliases", () => {
   const database = `edugrade_ci_shared_${"a".repeat(32)}_test`;
+  const template = `edugrade_ci_template_${"b".repeat(32)}_test`;
   for (const protocol of ["postgres", "postgresql"]) {
     const source = `${protocol}://synthetic@127.0.0.1:52837/original?sslmode=disable&database=original&dbname=original&dbname=other`;
     const clean = new URL(normalizePostgresTestDsn(source));
@@ -106,6 +143,12 @@ test("fixture URLs cannot be redirected by database query aliases", () => {
     assert.equal(target.searchParams.has("database"), false);
     assert.equal(target.searchParams.has("dbname"), false);
     assert.equal(target.hostname, "127.0.0.1");
+    const frozenTarget = new URL(postgresFixtureDsn(source, template, { frozen: true }));
+    assert.equal(frozenTarget.pathname, `/${template}`);
+    assert.equal(frozenTarget.searchParams.has("database"), false);
+    assert.equal(frozenTarget.searchParams.has("dbname"), false);
+    assert.throws(() => postgresFixtureDsn(source, template), /Unexpected database name/);
+    assert.throws(() => postgresFixtureDsn(source, database, { frozen: true }), /Unexpected database name/);
   }
   for (const database of ["original", "edugrade_ci_shared_existing", `edugrade_ci_shared_${"a".repeat(32)}`, `edugrade_ci_shared_${"a".repeat(31)}_test`, `edugrade_ci_shared_${"A".repeat(32)}_test`]) {
     assert.throws(() => postgresFixtureDsn("postgres://synthetic@localhost/original", database), /Unexpected database name/);

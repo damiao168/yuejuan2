@@ -199,15 +199,14 @@ func structureBatch37ReadSteps(t *testing.T, job PaperImportJob, qs []Question) 
 		{kind: "query", fragment: "SELECT question_candidates,structured_issues", args: []driver.Value{"tenant", "import"}, columns: 2, rows: [][]driver.Value{{structureBatch37JSON(t, job.QuestionCandidates), structureBatch37JSON(t, job.StructuredIssues)}}},
 		{kind: "query", fragment: "FROM paper_import_source WHERE", args: []driver.Value{"tenant", "import"}, columns: 2},
 		{kind: "query", fragment: "ORDER BY id FOR UPDATE", args: []driver.Value{"tenant", job.ExamID}, columns: 1},
-		{kind: "query", fragment: "ORDER BY sort_order, question_no", args: []driver.Value{"tenant", job.ExamID}, columns: 12},
+		{kind: "query", fragment: questionListFixtureOrderSQL, args: []driver.Value{"tenant", job.ExamID}, columns: len(questionListFixtureRow(t, Question{}))},
 	}
 	for _, source := range job.Sources {
 		steps[5].rows = append(steps[5].rows, []driver.Value{source.ID, source.DetectedRole})
 	}
 	for _, q := range qs {
 		steps[6].rows = append(steps[6].rows, []driver.Value{q.ID})
-		steps[7].rows = append(steps[7].rows, []driver.Value{q.ID, q.TenantID, q.ExamID, q.ExamPaperID, q.QuestionNo, q.QuestionType, q.Score, q.Stem, structureBatch37JSON(t, q.KnowledgePoints), structureBatch37JSON(t, q.AnswerArea), int64(q.SortOrder), q.Status})
-		steps = append(steps, structureBatch37QuestionDetails(t, q)...)
+		steps[7].rows = append(steps[7].rows, questionListFixtureRow(t, q))
 	}
 	for _, q := range qs {
 		if q.ScoreSource == "preset" && q.Score > 0 {
@@ -218,28 +217,37 @@ func structureBatch37ReadSteps(t *testing.T, job PaperImportJob, qs []Question) 
 	return steps
 }
 
-func structureBatch37QuestionDetails(t *testing.T, q Question) []structureBatch37Step {
+const questionListFixtureOrderSQL = "ORDER BY q.sort_order, q.question_no"
+
+// 结构导入和就绪确认的事务脚本共用题目投影。缺少关联行时模拟 SQL 的空 ID 和 NULL 字段。
+func questionListFixtureRow(t *testing.T, q Question) []driver.Value {
 	t.Helper()
-	steps := []structureBatch37Step{
-		{kind: "query", fragment: "SELECT source_type,COALESCE", args: []driver.Value{"tenant", q.ID}, columns: 9, rows: [][]driver.Value{{q.SourceType, q.SourceBankItemID, q.SourceBankItemVersionID, q.SourceContentHash, structureBatch37JSON(t, q.BankContent), q.ParentQuestionNo, q.SubquestionNo, structureBatch37JSON(t, q.Options), q.ScoreSource}}},
-		{kind: "query", fragment: "SELECT COALESCE(paper_import_id::text", args: []driver.Value{"tenant", q.ID}, columns: 3, rows: [][]driver.Value{{q.PaperImportID, q.PaperImportCandidateID, structureBatch37JSON(t, q.PaperImportSourceRefs)}}},
-		{kind: "query", fragment: "SELECT COALESCE((SELECT archetype_code", args: []driver.Value{"tenant", q.ID}, columns: 1, rows: [][]driver.Value{{q.AssessmentArchetype}}},
-		{kind: "query", fragment: "FROM question_answer_key", args: []driver.Value{"tenant", q.ID}, columns: 9},
-		{kind: "query", fragment: "FROM question_rubric qr", args: []driver.Value{"tenant", q.ID}, columns: 11},
-		{kind: "query", fragment: "FROM question_solution", args: []driver.Value{"tenant", q.ID}, columns: 8},
-		{kind: "query", fragment: "FROM question_reference_manifest", args: []driver.Value{"tenant", q.ExamID, q.ID, ""}, columns: 8},
+	row := []driver.Value{
+		q.ID, q.TenantID, q.ExamID, q.ExamPaperID, q.QuestionNo, q.QuestionType, q.Score, q.Stem,
+		structureBatch37JSON(t, q.KnowledgePoints), structureBatch37JSON(t, q.AnswerArea), int64(q.SortOrder), q.Status,
+		q.SourceType, q.SourceBankItemID, q.SourceBankItemVersionID, q.SourceContentHash, structureBatch37JSON(t, q.BankContent),
+		q.ParentQuestionNo, q.SubquestionNo, structureBatch37JSON(t, q.Options), q.ScoreSource,
+		q.PaperImportID, q.PaperImportCandidateID, structureBatch37JSON(t, q.PaperImportSourceRefs), q.AssessmentArchetype,
 	}
-	if q.AnswerKey != nil {
-		a := q.AnswerKey
-		steps[3].rows = [][]driver.Value{{a.ID, a.QuestionID, a.AnswerVersion, structureBatch37JSON(t, a.StandardAnswer), structureBatch37JSON(t, a.EquivalentAnswers), structureBatch37JSON(t, a.Tolerance), a.PaperImportID, a.PaperImportCandidateID, structureBatch37JSON(t, a.PaperImportSourceRefs)}}
+	if a := q.AnswerKey; a != nil {
+		row = append(row, a.ID, a.AnswerVersion, structureBatch37JSON(t, a.StandardAnswer),
+			structureBatch37JSON(t, a.EquivalentAnswers), structureBatch37JSON(t, a.Tolerance), a.PaperImportID,
+			a.PaperImportCandidateID, structureBatch37JSON(t, a.PaperImportSourceRefs))
+	} else {
+		row = append(row, "", "", nil, nil, nil, "", "", nil)
 	}
-	if q.Rubric != nil {
-		r := q.Rubric
-		steps[4].rows = [][]driver.Value{{r.ID, r.QuestionID, r.Version, r.Status, r.MaxScore, structureBatch37JSON(t, r.Points), structureBatch37JSON(t, r.Deductions), structureBatch37JSON(t, r.Examples), r.PaperImportID, r.PaperImportCandidateID, structureBatch37JSON(t, r.PaperImportSourceRefs)}}
+	if r := q.Rubric; r != nil {
+		row = append(row, r.ID, r.Version, r.Status, r.MaxScore, structureBatch37JSON(t, r.Points),
+			structureBatch37JSON(t, r.Deductions), structureBatch37JSON(t, r.Examples), r.PaperImportID,
+			r.PaperImportCandidateID, structureBatch37JSON(t, r.PaperImportSourceRefs))
+	} else {
+		row = append(row, "", "", "", float64(0), nil, nil, nil, "", "", nil)
 	}
-	if q.Solution != nil {
-		s := q.Solution
-		steps[5].rows = [][]driver.Value{{s.ID, s.QuestionID, s.PaperImportID, s.SolutionVersion, s.RawText, structureBatch37JSON(t, s.Steps), structureBatch37JSON(t, s.SourceRefs), s.VerificationStatus}}
+	if s := q.Solution; s != nil {
+		row = append(row, s.ID, s.PaperImportID, s.SolutionVersion, s.RawText, structureBatch37JSON(t, s.Steps),
+			structureBatch37JSON(t, s.SourceRefs), s.VerificationStatus)
+	} else {
+		row = append(row, "", "", "", "", nil, nil, "")
 	}
-	return steps
+	return append(row, "", "", int64(0), "", nil)
 }

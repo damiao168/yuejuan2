@@ -14,26 +14,6 @@ export interface PreviewState {
   width: number;
   height: number;
   imageUrl?: string;
-  textLayerAvailable?: boolean;
-  textLayerChecking?: boolean;
-}
-
-async function inspectPdfTextLayer(pdfDocument: PDFDocumentProxy, isActive: () => boolean) {
-  // 检查全部页面，避免纯封面掩盖后续可用文字；前页已有文字也继续读取后页。
-  // 扫描页没有文字层时仍可走图像边框和OCR；此标记只用于选择文字层辅助路径。
-  let hasText = false;
-  try {
-    for (let index = 1; index <= pdfDocument.numPages; index += 1) {
-      const content = await (await pdfDocument.getPage(index)).getTextContent();
-      // 文件已切换时停止后页检查；调用方会丢弃这个旧来源的结果。
-      if (!isActive()) return false;
-      hasText ||= content.items.some(item => "str" in item && String(item.str).trim().length > 0);
-    }
-  } catch {
-    // 任一页读取失败就放弃整份文字层辅助，用户仍可手动框选。
-    return false;
-  }
-  return hasText;
 }
 
 // 可注入权限受限场景的下载器；调用方需保持函数引用稳定，避免界面重绘重复下载。
@@ -53,7 +33,7 @@ export function useTemplatePreview(selectedPaper: PaperVersion | undefined, down
       pdfRef.current = undefined;
       if (imageObjectUrlRef.current) URL.revokeObjectURL(imageObjectUrlRef.current);
       imageObjectUrlRef.current = undefined;
-      setPreview((current) => ({ ...current, sourceId: undefined, pageSizes: undefined, loading: Boolean(selectedPaper), error: undefined, imageUrl: undefined, textLayerAvailable: undefined, textLayerChecking: Boolean(selectedPaper) }));
+      setPreview((current) => ({ ...current, sourceId: undefined, pageSizes: undefined, loading: Boolean(selectedPaper), error: undefined, imageUrl: undefined }));
       // 先解除旧资源绑定，再等待销毁；旧文件清理迟到时不能清空新文件的文档引用和预览。
       await previousDocument?.destroy().catch(() => undefined);
       if (!active) return;
@@ -61,7 +41,7 @@ export function useTemplatePreview(selectedPaper: PaperVersion | undefined, down
         setPreview({ loading: false, pageCount: 1, width: 2480, height: 3508 });
         return;
       }
-      setPreview((current) => ({ ...current, loading: true, error: undefined, imageUrl: undefined, textLayerAvailable: undefined, textLayerChecking: true }));
+      setPreview((current) => ({ ...current, loading: true, error: undefined, imageUrl: undefined }));
       let unboundPDF: PDFDocumentProxy | undefined;
       try {
         const download = await downloadSource(selectedPaper.file_asset_id);
@@ -91,8 +71,6 @@ export function useTemplatePreview(selectedPaper: PaperVersion | undefined, down
           setPageNo((current) => Math.min(Math.max(1, current), pdfDocument.numPages));
           setPreview((current) => ({ ...current, sourceId: selectedPaper.id, loading: false, pageCount: pdfDocument.numPages,
             pageSizes, width: pageSizes[0].width, height: pageSizes[0].height }));
-          const hasText = await inspectPdfTextLayer(pdfDocument, () => active);
-          if (active) setPreview(current => ({ ...current, textLayerAvailable: hasText, textLayerChecking: false }));
         } else {
           const url = URL.createObjectURL(download.blob);
           imageObjectUrlRef.current = url;
@@ -104,7 +82,7 @@ export function useTemplatePreview(selectedPaper: PaperVersion | undefined, down
           });
           if (!active) return;
           setPageNo(1);
-          setPreview((current) => ({ ...current, sourceId: selectedPaper.id, loading: false, pageCount: 1, pageSizes: [dimensions], imageUrl: url, textLayerAvailable: false, textLayerChecking: false, ...dimensions }));
+          setPreview((current) => ({ ...current, sourceId: selectedPaper.id, loading: false, pageCount: 1, pageSizes: [dimensions], imageUrl: url, ...dimensions }));
         }
       } catch (error) {
         // 读尺寸失败时文档尚未进入pdfRef，必须单独释放，避免新上传的大PDF留在内存。

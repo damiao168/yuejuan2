@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/goldpaper"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 )
 
@@ -37,6 +39,7 @@ func NewHandlerWithReferences(store Store, audit auth.AuditRecorder, references 
 func RegisterRoutes(mux *http.ServeMux, handler *Handler, requireRead, requireManage func(http.HandlerFunc) http.Handler) {
 	mux.Handle("POST /api/v1/exams/{examId}/questions/{questionId}/answer-groups/build", requireManage(handler.Build))
 	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/answer-groups", requireRead(handler.List))
+	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/answer-groups/summary", requireRead(handler.ListSummaries))
 	mux.Handle("GET /api/v1/exams/{examId}/questions/{questionId}/answer-group-metrics", requireRead(handler.Metrics))
 	mux.Handle("GET /api/v1/answer-groups/{groupId}", requireRead(handler.Get))
 	mux.Handle("PUT /api/v1/answer-groups/{groupId}/samples/{segmentId}", requireManage(handler.ReviewSample))
@@ -100,7 +103,8 @@ func (h *Handler) Build(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	h.auditEvent(r, user, "answer_group.built", r.PathValue("questionId"), map[string]any{"group_count": len(groups)})
+	// 一次构建针对题目，可以生成多组。按题目归属投影，学校审计才能查询到整次操作。
+	h.auditEvent(r, user, "answer_group.built", "question", r.PathValue("questionId"), map[string]any{"group_count": len(groups)})
 	httpx.JSON(w, http.StatusCreated, map[string]any{"answer_groups": groups})
 }
 
@@ -140,6 +144,45 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"answer_group": group, "teacher_reference_cases": references})
 }
 
+func (h *Handler) ListSummaries(w http.ResponseWriter, r *http.Request) {
+	user, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	limit, err := pagination.Limit(query.Get("limit"), groupSummaryDefaultLimit, groupSummaryMaxLimit)
+	if err != nil {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "limit must be between 1 and 100")
+		return
+	}
+	after, err := decodeSummaryCursor(query.Get("cursor"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	examID, questionID := r.PathValue("examId"), r.PathValue("questionId")
+	items, err := h.store.ListSummaries(r.Context(), user.TenantID, examID, questionID, after, limit+1)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	nextCursor := ""
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+		last := items[len(items)-1]
+		nextCursor = pagination.EncodeParts(strconv.Itoa(last.MemberCount), last.ID)
+	}
+	references, err := h.referenceCases(r, user.TenantID, examID, questionID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"answer_group_summaries": items, "teacher_reference_cases": references, "next_cursor": nextCursor, "has_more": hasMore,
+	})
+}
+
 func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	user, ok := currentUser(w, r)
 	if !ok {
@@ -167,7 +210,7 @@ func (h *Handler) ReviewSample(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	h.auditEvent(r, user, "answer_group.sample_reviewed", group.ID, map[string]any{"segment_id": r.PathValue("segmentId"), "outcome": input.Outcome})
+	h.auditEvent(r, user, "answer_group.sample_reviewed", "answer_group", group.ID, map[string]any{"segment_id": r.PathValue("segmentId"), "outcome": input.Outcome})
 	httpx.JSON(w, http.StatusOK, map[string]any{"answer_group": group})
 }
 
@@ -185,7 +228,7 @@ func (h *Handler) PutDecision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	h.auditEvent(r, user, "answer_group.decision_saved", group.ID, map[string]any{"revision": group.Decision.Revision, "minimum_sample": group.MinimumSample})
+	h.auditEvent(r, user, "answer_group.decision_saved", "answer_group", group.ID, map[string]any{"revision": group.Decision.Revision, "minimum_sample": group.MinimumSample})
 	httpx.JSON(w, http.StatusOK, map[string]any{"answer_group": group})
 }
 
@@ -203,7 +246,7 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	h.auditEvent(r, user, "answer_group.confirmed", group.ID, map[string]any{
+	h.auditEvent(r, user, "answer_group.confirmed", "answer_group", group.ID, map[string]any{
 		"affected_count": len(candidates), "algorithm_version": group.AlgorithmVersion,
 		"representation_version": group.RepresentationVersion, "rollback_reference": group.Decision.RollbackReference,
 	})
@@ -224,7 +267,7 @@ func (h *Handler) Rollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	h.auditEvent(r, user, "answer_group.rolled_back", group.ID, map[string]any{
+	h.auditEvent(r, user, "answer_group.rolled_back", "answer_group", group.ID, map[string]any{
 		"affected_count": len(candidates), "algorithm_version": group.AlgorithmVersion,
 		"rollback_reference": input.RollbackReference, "reason": input.Reason,
 	})
@@ -255,6 +298,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, pagination.ErrInvalidCursor):
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, r, http.StatusNotFound, "answer_group_not_found", "answer group resource was not found")
 	case errors.Is(err, ErrInvalidInput):
@@ -274,12 +319,12 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (h *Handler) auditEvent(r *http.Request, user auth.User, action, targetID string, after map[string]any) {
+func (h *Handler) auditEvent(r *http.Request, user auth.User, action, targetType, targetID string, after map[string]any) {
 	if h.audit == nil {
 		return
 	}
 	auth.RecordAudit(r.Context(), h.audit, auth.AuditEvent{
-		TenantID: user.TenantID, ActorID: user.ID, Action: action, TargetType: "answer_group", TargetID: targetID,
+		TenantID: user.TenantID, ActorID: user.ID, Action: action, TargetType: targetType, TargetID: targetID,
 		AfterValue: after, Reason: action, IPAddress: httpx.ClientIP(r), UserAgent: r.UserAgent(), RequestID: logger.RequestID(r.Context()),
 	})
 }
@@ -289,6 +334,10 @@ func (h *Handler) referenceCases(r *http.Request, tenantID, examID, questionID s
 	if h.references == nil {
 		return []TeacherReferenceCase{}, nil
 	}
+	if reader, ok := h.references.(goldpaper.TeacherReferenceReader); ok {
+		return reader.ListTeacherReferenceCases(r.Context(), tenantID, examID, questionID)
+	}
+	// 内存和已有的读取实现仍可提供完整版本；这里保留生效版本和审批过滤。
 	items, err := h.references.ListActiveApproved(r.Context(), tenantID, examID, questionID)
 	if err != nil {
 		return nil, err

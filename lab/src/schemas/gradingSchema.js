@@ -1,3 +1,7 @@
+import { RISK_FLAGS, SUBJECTS } from "./gradingTaxonomy.generated.js";
+
+export { RISK_FLAGS, SUBJECTS };
+
 export const OCR_REVIEW_THRESHOLD = 0.85;
 
 export const QUESTION_TYPES = Object.freeze([
@@ -7,32 +11,6 @@ export const QUESTION_TYPES = Object.freeze([
   "calculation",
   "essay",
   "discussion"
-]);
-
-export const SUBJECTS = Object.freeze([
-  "chinese",
-  "math",
-  "english",
-  "physics",
-  "chemistry",
-  "biology",
-  "history",
-  "politics",
-  "geography",
-  "computer_science"
-]);
-
-export const RISK_FLAGS = Object.freeze([
-  "OCR_LOW_CONFIDENCE",
-  "OCR_TEXT_EMPTY_REVIEW_REQUIRED",
-  "AMBIGUOUS_ANSWER",
-  "INSUFFICIENT_EVIDENCE",
-  "POSSIBLE_OFF_TOPIC",
-  "SCORE_NEEDS_REVIEW",
-  "SCHEMA_REPAIRED",
-  "PROMPT_INJECTION_SUSPECTED",
-  "HUMAN_REVIEW_REQUIRED",
-  "MOCK_OUTPUT"
 ]);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);

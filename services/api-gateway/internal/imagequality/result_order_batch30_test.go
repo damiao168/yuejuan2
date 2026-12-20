@@ -52,12 +52,12 @@ type resultCoordinatorBatch30 struct {
 	trace *resultOrderBatch30
 }
 
-func (s resultCoordinatorBatch30) SubmitResultCommand(_ context.Context, tenant, actor, id string, _ ResultInput) (Run, error) {
+func (s resultCoordinatorBatch30) SubmitResultCommand(_ context.Context, tenant, actor, id string, _ ResultInput) (Run, bool, error) {
 	s.trace.record("coordinator", tenant)
 	if actor != "actor" || id != "run" {
 		s.trace.t.Fatal("lost coordinator identity")
 	}
-	return s.trace.run, nil
+	return s.trace.run, false, nil
 }
 
 type resultSubmissionBatch30 struct {

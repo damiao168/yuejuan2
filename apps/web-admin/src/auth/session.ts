@@ -88,7 +88,7 @@ export function accountIdentityLabel(user: Pick<SessionUser, "username" | "displ
   return name && name !== user.username ? `${user.username}（${name}）` : user.username;
 }
 
-function normalizeDisplayName(value: unknown): string {
+export function normalizeDisplayName(value: unknown): string {
   if (typeof value !== "string") {
     return "";
   }

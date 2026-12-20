@@ -39,7 +39,7 @@ export function ScanWorkspace({ token, isOnline, capture, scanner, scanQueue, up
   const selectedExam = exams.find((exam) => exam.id === selectedExamId);
   const selectedBatch = captureBatches.find((batch) => batch.id === captureBatchId && batch.exam_id === selectedExamId);
   const batchAcceptsUpload = Boolean(selectedBatch && !["completed", "cancelled"].includes(selectedBatch.status));
-  const linkedSubmissions = [...new Set((capture.processingDetail?.pages ?? []).map((page) => page.submission_id).filter((id): id is string => Boolean(id)))];
+  const linkedSubmissions = capture.linkedSubmissions;
   const [showAllQueue, setShowAllQueue] = useState(false);
   const allScanItems = queue.filter((item) => item.kind === "scan_upload");
   const scanItems = showAllQueue ? allScanItems : allScanItems.filter((item) => item.examId === selectedExamId && item.captureBatchId === captureBatchId);
@@ -88,14 +88,26 @@ export function ScanWorkspace({ token, isOnline, capture, scanner, scanQueue, up
       <ScanQueueTable items={scanItems} emptyText={scanQueueEmptyText(scanQueue.queueRestoreStatus)} canRetry={(item) => item.examId !== selectedExamId || item.captureBatchId !== captureBatchId || batchAcceptsUpload} onRetry={(id) => void uploadQueueItem(id)} onRemove={(id) => void scanQueue.removeQueueItem(id)} onReinspect={(id) => void scanQueue.reinspectQueueItem(id)} onReplace={(id) => scanQueue.chooseReplacement(id)} />
     </section>
     <section className="panel full">
-      <details><summary>高级关联与诊断（学校技术人员提供）</summary><Form.Item label="答卷标识（旧流程可选）"><Input value={scanSubmissionId} onChange={(event) => setScanSubmissionId(event.target.value)} placeholder="仅在学校技术人员提供答卷标识时手填" /></Form.Item></details>
+      <details><summary>高级关联与诊断（学校技术人员提供）</summary><Form.Item label="答卷标识（旧流程可选）"><Space.Compact block>
+        <Input value={scanSubmissionId} disabled={capture.loadingProcessing} onChange={(event) => setScanSubmissionId(event.target.value)} onPressEnter={() => void capture.handleCheckTypedSubmission()} placeholder="仅在学校技术人员提供答卷标识时手填" />
+        <Button disabled={!capture.processingDetail || !scanSubmissionId.trim()} loading={capture.loadingSubmissionLookup} onClick={() => void capture.handleCheckTypedSubmission()}>核对答卷关联</Button>
+      </Space.Compact></Form.Item>
+        {capture.submissionLookupError && <Alert type="warning" showIcon message={capture.submissionLookupError} />}
+      </details>
       <SectionHead icon={<CloudUpload size={20} />} title="服务端处理状态" description="上传确认仅表示已收到文件；请分别查看页数和图像质量，图像通过后才能继续识别与阅卷。" action={<Button icon={<RefreshCw size={16} />} loading={isCheckingQuality} disabled={!token || !isOnline || !batchAcceptsUpload || !quality.canRunQualityCheck || isCheckingQuality} onClick={handleRunQualityCheck}>检查页数完整性</Button>} />
       <Space wrap><Button disabled={!token || !captureBatchId} loading={capture.loadingProcessing} onClick={() => void capture.handleRefreshProcessing()}>更新当前批次进度</Button>
-        <Select value={linkedSubmissions.includes(scanSubmissionId) ? scanSubmissionId : undefined} placeholder="选择服务端已关联的答卷" disabled={!linkedSubmissions.length} onChange={setScanSubmissionId} options={linkedSubmissions.map((id, index) => ({ value: id, label: `答卷 ${index + 1} · ${capture.processingDetail!.pages.filter((page) => page.submission_id === id).length} 页` }))} /></Space>
+        <Select value={capture.linkedSubmissionIds.includes(scanSubmissionId) ? scanSubmissionId : undefined} placeholder="选择服务端已关联的答卷" disabled={!linkedSubmissions.length} onChange={setScanSubmissionId} options={linkedSubmissions.map((item, index) => ({ value: item.submission_id, label: `答卷 ${index + 1} · ${item.page_count} 页` }))} />
+        {capture.hasMoreSubmissions && <Button loading={capture.loadingMoreSubmissions} onClick={() => void capture.handleLoadMoreSubmissions()}>加载更多答卷</Button>}
+      </Space>
       {capture.processingError && <Alert type="error" message={capture.processingError} showIcon />}
-      {capture.processingDetail ? <div><p>当前批次：{capture.processingDetail.batch.name} / {genericStatusLabel(capture.processingDetail.batch.status)} / 已形成 {linkedSubmissions.length} 份答卷</p>
+      {capture.processingDetail ? <div><p>当前批次：{capture.processingDetail.batch.name} / {genericStatusLabel(capture.processingDetail.batch.status)} / 已形成 {capture.processingDetail.batch.submission_count} 份答卷</p>
         {!linkedSubmissions.length && <Alert type="info" message="服务端尚未完成答卷匹配" description="请在学校管理端完成批次处理，或稍后刷新本页。收到文件不等于已形成答卷或质量通过。" showIcon />}
-        {capture.processingDetail.files.map((file) => <p key={file.id}>{file.original_name}：{genericStatusLabel(file.status)}{file.error_code ? ` / 处理异常 ${getSafeUserText(file.error_code, "需学校管理员核对")}，请在批次处理页面修复后刷新` : ""}</p>)}</div> : <p className="muted">上传后自动更新本批次进度，并在答卷关联后检查页数与图像质量。</p>}
+        <Button loading={capture.loadingProcessingFiles} onClick={() => void capture.handleLoadProcessingFiles()}>{capture.processingFiles ? "刷新原件处理状态" : "查看原件处理状态"}</Button>
+        {capture.processingFileError && <Alert type="error" showIcon message={capture.processingFileError} />}
+        {capture.processingFiles?.length === 0 ? <p className="muted">本批次暂无原件。</p> : null}
+        {capture.processingFiles?.map((file) => <p key={file.id}>{file.original_name}：{genericStatusLabel(file.status)}{file.error_code ? ` / 处理异常 ${getSafeUserText(file.error_code, "需学校管理员核对")}，请在批次处理页面修复后刷新` : ""}</p>)}
+        {capture.hasMoreProcessingFiles && <Button loading={capture.loadingProcessingFiles} onClick={() => void capture.handleLoadProcessingFiles(true)}>加载更多原件</Button>}
+      </div> : <p className="muted">上传后自动更新本批次进度，并在答卷关联后检查页数与图像质量。</p>}
       {qualityError && <Alert type="error" message={qualityError} showIcon />}
       <SubmissionQualitySummary qualityResult={qualityResult} />
       <h4>服务端图像质量</h4>

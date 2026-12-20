@@ -16,15 +16,15 @@ type templateCallbackStore struct {
 	failErr     error
 }
 
-func (s *templateCallbackStore) SubmitTemplateMatchResultCommand(_ context.Context, tenantID, runID string, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error) {
+func (s *templateCallbackStore) SubmitTemplateMatchResultCommand(_ context.Context, tenantID, runID string, input TemplateMatchResultInput, _ workerruntime.Store) (TemplateMatchRun, []RegistrationRun, bool, error) {
 	if tenantID != "tenant" || runID != "run" {
-		return TemplateMatchRun{}, nil, ErrNotFound
+		return TemplateMatchRun{}, nil, false, ErrNotFound
 	}
 	s.resultInput = input
 	if s.resultErr != nil {
-		return TemplateMatchRun{}, nil, s.resultErr
+		return TemplateMatchRun{}, nil, false, s.resultErr
 	}
-	return TemplateMatchRun{ID: runID, Decision: input.Decision, SelectedTemplateID: input.SelectedTemplateID}, []RegistrationRun{{ID: "registration"}}, nil
+	return TemplateMatchRun{ID: runID, Decision: input.Decision, SelectedTemplateID: input.SelectedTemplateID}, []RegistrationRun{{ID: "registration"}}, true, nil
 }
 
 func (s *templateCallbackStore) SubmitTemplateMatchFailureCommand(_ context.Context, tenantID, runID string, input TemplateMatchFailureInput) (TemplateMatchRun, string, error) {

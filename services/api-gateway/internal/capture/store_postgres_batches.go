@@ -74,17 +74,16 @@ FOR UPDATE`, tenantID, batchID)
 	if err != nil {
 		return Batch{}, err
 	}
+	defer rows.Close()
 	files := []File{}
 	for rows.Next() {
 		item, err := scanFile(rows)
 		if err != nil {
-			rows.Close()
 			return Batch{}, err
 		}
 		files = append(files, item)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return Batch{}, err
 	}
 	if err := rows.Close(); err != nil {

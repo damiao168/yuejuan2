@@ -42,7 +42,10 @@ function workspaceProps(): WorkspaceProps {
       captureBatchId: "batch-1", setCaptureBatchId: vi.fn(), captureBatches: [{ id: "batch-1", exam_id: "exam-1", status: "uploading" } as never],
       setCaptureBatches: vi.fn(), isLoadingCaptureBatches: false, scanStartPage: 1,
       setScanStartPage: vi.fn(), handleLoadExams: vi.fn(), handleLoadCaptureBatches: vi.fn(), handleOpenQueueContext: vi.fn(),
-      processingDetail: null, linkedSubmissionIds: ["submission-1"], processingError: null, loadingProcessing: false, processingPending: false, handleRefreshProcessing: vi.fn(), handleUploadCompleted: vi.fn(),
+      processingDetail: null, linkedSubmissionIds: ["submission-1"], linkedSubmissions: [], processingError: null, loadingProcessing: false, processingPending: false, handleRefreshProcessing: vi.fn(), handleUploadCompleted: vi.fn(),
+      hasMoreSubmissions: false, loadingMoreSubmissions: false, handleLoadMoreSubmissions: vi.fn(),
+      submissionLookupError: null, loadingSubmissionLookup: false, handleCheckTypedSubmission: vi.fn(),
+      processingFiles: null, hasMoreProcessingFiles: false, processingFileError: null, loadingProcessingFiles: false, handleLoadProcessingFiles: vi.fn(),
       scanContextError: null, loadingScanContext: false, handleRefreshScanContext: vi.fn(),
       scanContext: { batch: { id: "batch-1", exam_id: "exam-1", name: "上午批次", created_at: "2026-10-10T01:00:00Z", status: "uploading", source_type: "scan", file_count: 0, page_count: 0 }, exam: { id: "exam-1", name: "考试一", subject: "english" }, template_status: "ready",
         template: { id: "locked-template", name: "英语答题卡", version_no: 3, page_count: 1, content_hash: "hash", binding_revision: 1, layout: { pages: [{ page_no: 1, width: 1000, height: 1400, registration_marks: [], identity_regions: [], question_regions: [] }] } } }

@@ -10,7 +10,7 @@ import { useTemplateEditor } from "./useTemplateEditor";
 
 const mocks = vi.hoisted(() => ({ save: vi.fn(), render: vi.fn(), frames: vi.fn(), analyze: vi.fn() }));
 vi.mock("./saveTemplateDraft", () => ({ saveTemplateDraft: mocks.save }));
-vi.mock("./answerSheetOCR", () => ({ renderAnswerSheetPage: mocks.render }));
+vi.mock("./renderAnswerSheetPage", () => ({ renderAnswerSheetPage: mocks.render }));
 vi.mock("./answerSheetImageRegions", () => ({ detectAnswerSheetFrames: mocks.frames }));
 vi.mock("antd", () => ({ App: { useApp: () => ({
   message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }, modal: { confirm: vi.fn() }

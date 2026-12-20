@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
+
+	"github.com/google/uuid"
 )
 
 type PostgresStore struct {
-	db *sql.DB
+	db           *sql.DB
+	recoveryConn *sql.Conn
 }
 
 func NewPostgresStore(db *sql.DB) *PostgresStore {
@@ -46,6 +50,9 @@ RETURNING id::text, tenant_id::text, answer_segment_id::text, answer_text, answe
 
 // LoadContext 使用最新记录的答案；若有已发布评分规则，其配置整体优先于答案键 tolerance，不逐字段合并。
 func (s *PostgresStore) LoadContext(ctx context.Context, tenantID string, segmentID string) (Context, error) {
+	if !isCanonicalSegmentID(segmentID) {
+		return Context{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT
   seg.id::text,
@@ -84,7 +91,7 @@ LEFT JOIN LATERAL (
   ORDER BY created_at DESC
   LIMIT 1
 ) ans ON true
-WHERE seg.tenant_id = $1 AND seg.id::text = $2 AND seg.deleted_at IS NULL
+WHERE seg.tenant_id = $1 AND seg.id = $2::uuid AND seg.deleted_at IS NULL
 `, tenantID, segmentID)
 	var segmentIDOut string
 	var snapshotRaw []byte
@@ -204,11 +211,30 @@ RETURNING id::text, tenant_id::text, answer_segment_id::text, question_id::text,
 	return out, nil
 }
 
-func (s *PostgresStore) ListGrades(ctx context.Context, tenantID string, segmentID string) ([]Grade, error) {
+func (s *PostgresStore) ListGrades(ctx context.Context, tenantID string, segmentID string, filter GradeListFilter) ([]Grade, error) {
 	if err := ensureSegmentExists(ctx, s.db, tenantID, segmentID); err != nil {
 		return nil, err
 	}
+	where := `WHERE tenant_id=$1 AND answer_segment_id=$2::uuid AND deleted_at IS NULL`
+	var limit any
+	if filter.Limit > 0 {
+		limit = filter.Limit
+	}
+	args := []any{tenantID, segmentID, limit}
+	// 创建时间相同的建议以 ID 定序；游标位置不能替代上面的租户和题块校验。
+	if filter.ScoringRunItemID != "" {
+		where += scoringPlanGradeSelection
+		args = append(args, filter.ScoringRunItemID)
+	} else if filter.After.ID != "" {
+		id, err := uuid.Parse(filter.After.ID)
+		if err != nil {
+			return nil, pagination.ErrInvalidCursor
+		}
+		where += ` AND (created_at,id)<($4::timestamptz,$5::uuid)`
+		args = append(args, filter.After.CreatedAt, id.String())
+	}
 	// 旧图像建议的教师依据从其运行时冻结上下文读取；不取当前可编辑量规，也不回写历史模型结果。
+	// 先选定本页记录，再补齐冻结依据，避免给本页以外的建议读取模型运行内容。
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, answer_segment_id::text, question_id::text, question_no, question_type,
   answer_version, grader_type, rule_version, suggested_score::float8, max_score::float8, confidence::float8,
@@ -224,10 +250,13 @@ SELECT id::text, tenant_id::text, answer_segment_id::text, question_id::text, qu
       AND r.input_version_id::text=ai_grade.answer_version AND r.deleted_at IS NULL
   ),'{}'::jsonb) ELSE raw_output END,
   created_by::text, created_at
-FROM ai_grade
-WHERE tenant_id = $1 AND answer_segment_id::text = $2 AND deleted_at IS NULL
-ORDER BY created_at DESC
-`, tenantID, segmentID)
+FROM (
+  SELECT * FROM ai_grade
+  `+where+`
+  ORDER BY created_at DESC,id DESC LIMIT $3::int
+) AS ai_grade
+ORDER BY ai_grade.created_at DESC,ai_grade.id DESC
+`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -243,15 +272,56 @@ ORDER BY created_at DESC
 	return out, rows.Err()
 }
 
+// 任务锁定自己的运行、作答和题目快照。只读取该运行保存的 grade_id，同作答的重跑不能替代它。
+// 共区裁图的输入挂在首个题块上，其他题块要按冻结成员中的题块和试题一起核对。
+const scoringPlanGradeSelection = ` AND id=(
+  SELECT grade.id
+  FROM scoring_run_item item
+  JOIN scoring_run plan ON plan.tenant_id=item.tenant_id AND plan.id=item.scoring_run_id AND plan.deleted_at IS NULL
+  JOIN answer_segment seg ON seg.tenant_id=item.tenant_id AND seg.id=item.answer_segment_id
+    AND seg.question_id=item.question_id AND seg.deleted_at IS NULL
+  JOIN submission sub ON sub.tenant_id=seg.tenant_id AND sub.id=seg.submission_id
+    AND sub.exam_id=plan.exam_id AND sub.deleted_at IS NULL
+  JOIN answer_input_version iv ON iv.tenant_id=item.tenant_id AND iv.id=item.input_version_id
+    AND iv.submission_id=sub.id
+    AND ((iv.answer_scope='question' AND iv.answer_segment_id=seg.id)
+      OR (iv.answer_scope='grading_group' AND iv.members_json @> jsonb_build_array(
+        jsonb_build_object('answer_segment_id',seg.id,'question_id',item.question_id))))
+  JOIN exam_question_snapshot snapshot ON snapshot.tenant_id=item.tenant_id AND snapshot.id=item.assessment_snapshot_id
+    AND snapshot.exam_id=plan.exam_id AND snapshot.question_id=item.question_id
+  JOIN subjective_grading_run run ON run.tenant_id=item.tenant_id AND run.id=item.subjective_run_id
+    AND run.input_mode='image' AND run.input_protocol='grading-image-v3'
+    AND run.status='succeeded' AND run.deleted_at IS NULL
+    AND run.answer_segment_id=item.answer_segment_id AND run.question_id=item.question_id
+    AND run.input_version_id=iv.id AND run.answer_version=iv.id::text AND run.exam_question_snapshot_id=snapshot.id
+  JOIN ai_grade grade ON grade.tenant_id=run.tenant_id AND grade.id=run.grade_id
+    AND grade.subjective_grading_run_id=run.id AND grade.status='succeeded' AND grade.deleted_at IS NULL
+    AND grade.answer_segment_id=item.answer_segment_id AND grade.question_id=item.question_id
+    AND grade.answer_version=run.answer_version AND grade.exam_question_snapshot_id=snapshot.id
+    AND grade.raw_output->>'schema_version'='grading-image-v3'
+    AND grade.raw_output->>'input_version_id'=iv.id::text
+    AND grade.raw_output->>'assessment_snapshot_id'=snapshot.id::text
+  WHERE item.tenant_id=$1::uuid AND item.answer_segment_id=$2::uuid AND item.id=$4::uuid AND item.route='image_ai'
+)`
+
 func ensureSegmentExists(ctx context.Context, db *sql.DB, tenantID string, segmentID string) error {
+	if !isCanonicalSegmentID(segmentID) {
+		return ErrNotFound
+	}
 	var exists int
 	err := db.QueryRowContext(ctx, `
-SELECT 1 FROM answer_segment WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+SELECT 1 FROM answer_segment WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, segmentID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	return err
+}
+
+// 保留原先文本比较的规范 ID 语义，并将 UUID 参数交给数据库索引。
+func isCanonicalSegmentID(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
 }
 
 type answerScanner interface {

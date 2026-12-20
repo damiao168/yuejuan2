@@ -3,6 +3,7 @@ package scorerelease
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -163,14 +164,66 @@ func TestTeacherWorkbookHandlerProducesXLSXAndAuditsActualFile(t *testing.T) {
 	if response.Code != 200 || response.Header().Get("Content-Type") != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || !strings.Contains(response.Header().Get("Content-Disposition"), "filename*=UTF-8''") || audit.event.AfterValue["template_version"] != teacherScoreTemplate || audit.event.AfterValue["format"] != "xlsx" {
 		t.Fatalf("bad teacher export: %d %v %+v", response.Code, response.Header(), audit.event)
 	}
+	if !store.workbookCalled || store.called {
+		t.Fatal("teacher workbook went through CSV generation")
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(response.Body.Bytes()))
+	if audit.event.AfterValue["sha256"] != digest || response.Header().Get("X-EduGrade-Content-SHA256") != digest ||
+		audit.event.AfterValue["row_count"] != store.result.RowCount {
+		t.Fatalf("teacher export audit did not bind the actual file: digest=%s audit=%v", digest, audit.event.AfterValue)
+	}
 	workbookFiles(t, response.Body.Bytes())
 	request = httptest.NewRequest("GET", "/?format=pdf", nil)
 	request.SetPathValue("examId", exam)
 	request = request.WithContext(auth.WithAccessScope(auth.WithUser(request.Context(), user), scope))
-	store.called = false
+	store.workbookCalled = false
 	response = httptest.NewRecorder()
 	handler.ExportCurrentPublished(response, request)
-	if response.Code != 400 || store.called {
+	if response.Code != 400 || store.called || store.workbookCalled {
 		t.Fatalf("unsupported format executed exporter: %d", response.Code)
+	}
+}
+
+// 比较同一批冻结成绩的两条工作簿生成路径，排除数据库与网络采样噪声。
+func BenchmarkTeacherWorkbookBuild(b *testing.B) {
+	subjects := make([]formalExportSubject, 8)
+	for i := range subjects {
+		subjects[i].formalExportPin = formalExportPin{ExamID: fmt.Sprint(i), Subject: fmt.Sprintf("科目%d", i), ReleaseID: fmt.Sprintf("版本%d", i), Version: 1}
+		subjects[i].Policy = VisibilityPolicy{ShowExactRank: true, ShowCohortStatistics: true}
+		subjects[i].Entries = make([]formalExportEntry, 2500)
+		for j := range subjects[i].Entries {
+			studentID := fmt.Sprintf("%05d", j)
+			classID := fmt.Sprintf("%02d", j/50)
+			subjects[i].Entries[j] = formalExportEntry{
+				StudentID: studentID, StudentNo: studentID, Name: "学生" + studentID,
+				GradeID: "grade", GradeName: "高一", ClassID: classID, ClassName: classID + "班",
+				Score: formalTestScore(float64((i + j) % 101)), Max: formalTestScore(100),
+			}
+		}
+	}
+	now := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	for _, path := range []string{"with_csv", "direct"} {
+		b.Run(path, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var result formalExportResult
+				var err error
+				if path == "with_csv" {
+					result, err = buildFormalCSV("全科考试", "学校", "actor", subjects, now)
+				} else {
+					result, err = prepareFormalExport("全科考试", "学校", subjects)
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+				sheets, err := teacherScoreSheets(result.Data)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := buildScoreWorkbook(sheets, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

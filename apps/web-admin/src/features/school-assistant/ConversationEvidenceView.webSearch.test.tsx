@@ -13,7 +13,7 @@ vi.mock("antd", () => ({
   Button: ({ children }: { children: ReactNode }) => <button type="button">{children}</button>,
   Collapse: ({ items }: { items: { key: string; label: ReactNode; children: ReactNode }[] }) => <>{items.map(item => <div key={item.key}>{item.label}{item.children}</div>)}</>,
 }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <p>{children}</p> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: string }>) => <p>{children}</p> }));
 
 describe("public web-search evidence", () => {
   it("最终只引用第二项时，正文和来源保留相同编号，不补出未引用的第一项", async () => {

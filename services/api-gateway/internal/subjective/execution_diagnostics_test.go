@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,68 @@ func TestAgentErrorEnvelopeMustMatchRequestAndBoundedDiagnostics(t *testing.T) {
 				t.Fatalf("err=%v", err)
 			}
 		})
+	}
+}
+
+func TestAgentErrorCodesMatchPublishedContracts(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		data, err := os.ReadFile("../../../../contracts/grading-agent/" + version + "/error.schema.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		type property struct {
+			Properties map[string]property `json:"properties"`
+			Enum       []string            `json:"enum"`
+		}
+		var contract property
+		if err := json.Unmarshal(data, &contract); err != nil {
+			t.Fatal(err)
+		}
+		codes := contract.Properties["error"].Properties["code"].Enum
+		if len(codes) == 0 {
+			t.Fatalf("%s error schema has no codes", version)
+		}
+		for _, code := range codes {
+			t.Run(version+"/"+code, func(t *testing.T) {
+				checkAgentErrorCode(t, "grading-agent-"+version, code, code, code == "model_unavailable" || code == "model_rate_limited")
+			})
+		}
+	}
+}
+
+func TestAgentErrorCodesRespectProtocolAndRejectUnknownRetries(t *testing.T) {
+	for _, schema := range []string{gradingAgentSchemaVersion, gradingAgentV2BuilderSchemaVersion, ImageProtocolVersion} {
+		t.Run(schema, func(t *testing.T) {
+			checkAgentErrorCode(t, schema, "private-provider-message", "agent_http_error", false)
+			checkAgentErrorCode(t, schema, "idempotency_conflict", "idempotency_conflict", false)
+			checkAgentErrorCode(t, schema, "model_unavailable", "model_unavailable", true)
+			if schema != gradingAgentV2BuilderSchemaVersion {
+				checkAgentErrorCode(t, schema, "material_dispatch_unknown", "agent_http_error", false)
+			}
+			if schema != ImageProtocolVersion {
+				checkAgentErrorCode(t, schema, "model_dispatch_unknown", "agent_http_error", false)
+			} else {
+				checkAgentErrorCode(t, schema, "model_dispatch_unknown", "model_dispatch_unknown", false)
+			}
+		})
+	}
+}
+
+func checkAgentErrorCode(t *testing.T, schema, code, want string, canRetry bool) {
+	t.Helper()
+	// 即使上游把所有错误都标成 503 且允许重试，仍只能重试已知的暂时不可用。
+	const requestID = "sg-test-request-0001"
+	raw, err := json.Marshal(map[string]any{
+		"schema_version": schema, "request_id": requestID,
+		"error": map[string]any{"code": code, "message": "private message", "retryable": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = parseAgentError(raw, http.StatusServiceUnavailable, schema, requestID)
+	got, ok := err.(*GradingAgentError)
+	if !ok || got.Code != want || agentErrorRetryable(err) != canRetry || strings.Contains(err.Error(), "private") {
+		t.Fatalf("code=%q got=%v retryable=%t want=%q retryable=%t", code, err, agentErrorRetryable(err), want, canRetry)
 	}
 }
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# 模型实例仍由进程装配和 Runner 持有；本阶段只执行 M→统一校验→按需 L，不接管租约终态。
+# 本阶段执行主识别、统一校验和已配置的补充识别，租约终态由 Runner 处理。
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ class FormulaInferenceStage:
                 roi_total,
                 "formula_region",
                 self.primary.model_version,
-                f"{len(eligible)} 个有效 ROI 进入 plus-M 批量识别，{skipped} 个检测/裁剪异常保留 OCR 并复核",
+                f"{len(eligible)} 个有效区域进入公式识别，{skipped} 个检测或裁剪异常转入复核",
                 batch_size=formula_batch_size,
                 **self.runtime_plan,
             ),
@@ -62,7 +62,7 @@ class FormulaInferenceStage:
                     roi_total,
                     "formula_region",
                     self.primary.model_version,
-                    "正在从本地模型缓存加载 plus-M；完成后开始批量识别",
+                    "正在初始化主公式识别模型",
                     cold_start=True,
                     batch_size=formula_batch_size,
                     batch_total=len(primary_batches),
@@ -81,7 +81,7 @@ class FormulaInferenceStage:
                     roi_total,
                     "formula_region",
                     self.primary.model_version,
-                    f"plus-M 批次 {batch_number}/{len(primary_batches)}，本批 {len(batch_indices)} 个 ROI",
+                    f"公式识别批次 {batch_number}/{len(primary_batches)}，本批 {len(batch_indices)} 个区域",
                     batch_no=batch_number,
                     batch_total=len(primary_batches),
                     batch_size=formula_batch_size,
@@ -104,7 +104,7 @@ class FormulaInferenceStage:
                     roi_total,
                     "formula_region",
                     self.primary.model_version,
-                    f"plus-M 已完成 {completed - skipped}/{len(eligible)} 个有效 ROI",
+                    f"已识别 {completed - skipped}/{len(eligible)} 个有效区域",
                     batch_no=batch_number,
                     batch_total=len(primary_batches),
                     batch_size=formula_batch_size,
@@ -127,7 +127,7 @@ class FormulaInferenceStage:
                 render_similarity_threshold=render_threshold,
             )
             primary_validations[index] = validation
-            # 大模型仅重试结构或回渲染失败；低检测分、裁剪缺失及校验器不可用转人工。
+            # 只有结构或回渲染失败才有资格补充识别。低检测分、裁剪缺失及校验器不可用转人工。
             if validation.action is FormulaAction.RETRY_L:
                 fallback_indices.append(index)
         return eligible, primary_results, primary_validations, fallback_indices

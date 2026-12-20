@@ -1,13 +1,16 @@
 package report
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +69,7 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 		`CREATE TABLE score_release(tenant_id uuid,id uuid,exam_id uuid,status text,visibility_policy jsonb,published_at timestamptz,version integer DEFAULT 1,source text DEFAULT 'initial',reason text DEFAULT 'fixture',idempotency_key text DEFAULT 'fixture',appeal_window jsonb DEFAULT '{}',gate_snapshot jsonb DEFAULT '{}',source_release_id uuid,supersedes_release_id uuid,created_by uuid,created_at timestamptz DEFAULT clock_timestamp(),published_by uuid)`,
 		`CREATE TABLE score_release_item(tenant_id uuid,release_id uuid,student_id uuid,submission_id uuid,total_score numeric,max_score numeric,status text DEFAULT 'confirmed',snapshot_hash text DEFAULT 'fixture')`,
 		`CREATE TABLE score_release_question(tenant_id uuid,id uuid,release_id uuid,submission_id uuid,question_id uuid,question_no text,final_grade_id uuid,score numeric,max_score numeric,source_type text,source_id uuid,student_explanation jsonb)`,
-		`CREATE TABLE submission(tenant_id uuid,id uuid,candidate_no text,deleted_at timestamptz)`,
+		`CREATE TABLE submission(tenant_id uuid,id uuid,candidate_no text,deleted_at timestamptz,exam_id uuid)`,
 		`CREATE TABLE student(tenant_id uuid,id uuid,class_id uuid,deleted_at timestamptz)`,
 		`CREATE TABLE school_class(tenant_id uuid,id uuid,name text,deleted_at timestamptz)`,
 		`CREATE TABLE final_grade(tenant_id uuid,id uuid,answer_segment_id uuid,deleted_at timestamptz,submission_id uuid,question_id uuid,question_no text,score numeric,max_score numeric,source text,exam_id uuid,status text,created_at timestamptz)`,
@@ -76,6 +79,11 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 		`CREATE TABLE human_grade(tenant_id uuid,id uuid,review_task_id uuid,score numeric,answer_segment_id uuid,created_at timestamptz,deleted_at timestamptz)`,
 		`CREATE TABLE question_grade(tenant_id uuid,answer_segment_id uuid,review_task_id uuid,source text,evidence jsonb,version integer,deleted_at timestamptz)`,
 		`CREATE TABLE submission_grade(tenant_id uuid,exam_id uuid,submission_id uuid,student_id uuid,anonymous_code text,total_score numeric,max_score numeric,status text,locked boolean,published_at timestamptz,deleted_at timestamptz)`,
+		`CREATE TABLE answer_segment(tenant_id uuid,submission_id uuid,deleted_at timestamptz)`,
+		`CREATE TABLE arbitration_task(tenant_id uuid,exam_id uuid,deleted_at timestamptz)`,
+		`CREATE TABLE review_task(tenant_id uuid,exam_id uuid,source text,deleted_at timestamptz)`,
+		`CREATE TABLE ocr_task(tenant_id uuid,submission_id uuid,status text,deleted_at timestamptz)`,
+		`CREATE TABLE double_mark_session(tenant_id uuid,exam_id uuid,score_difference numeric,deleted_at timestamptz)`,
 	} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)
@@ -91,10 +99,15 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 	}
 	exec(`INSERT INTO score_release_current VALUES($1,$2,$3)`, tenant, exam, first)
 	exec(`INSERT INTO exam VALUES($1,$2,NULL,'fixture','mathematics','unit',NULL)`, tenant, exam)
-	exec(`INSERT INTO submission VALUES($1,$2,'anon',NULL)`, tenant, submission)
+	exec(`INSERT INTO submission VALUES($1,$2,'anon',NULL,$3)`, tenant, submission, exam)
 	exec(`INSERT INTO student VALUES($1,$2,NULL,NULL)`, tenant, student)
 	exec(`INSERT INTO question VALUES($1,$2,'short_answer','["private-knowledge"]',NULL)`, tenant, question)
 	exec(`INSERT INTO final_grade(tenant_id,id,answer_segment_id,submission_id,question_id,question_no,score,max_score,source,exam_id,status,created_at) VALUES($1,$2,$3,$4,$5,'Q1',4,5,'single_review',$6,'published',clock_timestamp())`, tenant, final, segment, submission, question, exam)
+	finalSequence, err := os.ReadFile(filepath.Join("..", "..", "migrations", "000245_final_grade_sequence.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(finalSequence))
 	// 发布引用实际的人工分。后来发布没有该人工分引用时，不继承同一答题片段上的旧采纳记录。
 	suggestion, human, task := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	exec(`INSERT INTO ai_grade VALUES($1,$2,$3,4,'succeeded','llm_subjective',false,'teacher_suggestion',clock_timestamp()-interval '2 seconds',NULL)`, tenant, suggestion, segment)
@@ -112,6 +125,25 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 		exec(`INSERT INTO score_release_question VALUES($1,$2,$3,$4,$5,'Q1',$6,$7,5,'single_review',$8,'{"feedback":"published feedback"}')`, tenant, uuid.NewString(), release, submission, question, final, 4-i, source)
 	}
 	store := NewPostgresStore(db)
+	// 写入未提交的发布指针来验证接口确实使用同一事务。该连接池只有一个连接。
+	t.Run("capture uses enqueue transaction", func(t *testing.T) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `UPDATE score_release_current SET release_id=$1 WHERE tenant_id=$2 AND exam_id=$3`, second, tenant, exam); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := store.CaptureExportSnapshotTx(ctx, tx, tenant, exam)
+		if err != nil || snapshot.ReleaseID != second {
+			t.Fatalf("transaction export snapshot=%+v error=%v", snapshot, err)
+		}
+	})
+	exportSnapshot, err := store.CaptureExportSnapshot(ctx, tenant, exam)
+	if err != nil || exportSnapshot.ReleaseID != first {
+		t.Fatalf("initial export snapshot=%+v error=%v", exportSnapshot, err)
+	}
 	studentCtx := auth.WithUser(ctx, auth.User{ID: student, TenantID: tenant, Permissions: []string{"student:report:read"}, DataScope: map[string]any{"student_id": student}})
 	request := func(callCtx context.Context) StudentReport {
 		t.Helper()
@@ -136,6 +168,28 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 	if hidden.TotalScore != 4 || len(hidden.Questions) != 0 || len(hidden.KnowledgeMastery) != 0 || len(hidden.TeacherFeedback) != 0 {
 		t.Fatalf("hidden release leaked: %+v", hidden)
 	}
+	alternateExam := "{" + exam + "}"
+	t.Run("legacy text predicates still match only canonical UUID", func(t *testing.T) {
+		// 发布指针原本按 UUID 查找，明细原本按规范字符串筛选。不同写法必须仍能找到策略但没有明细。
+		alternate, err := store.loadDataset(studentCtx, db, tenant, alternateExam)
+		if err != nil || len(alternate.Submissions) != 0 || len(alternate.Grades) != 0 || alternate.ShowQuestionScores || alternate.ShowKnowledgeAnalysis || alternate.ShowFeedback {
+			t.Fatalf("alternate exam spelling exposed published detail: %+v %v", alternate, err)
+		}
+
+		exec(`INSERT INTO answer_segment VALUES($1,$2,NULL)`, tenant, submission)
+		exec(`INSERT INTO arbitration_task VALUES($1,$2,NULL)`, tenant, exam)
+		exec(`INSERT INTO review_task VALUES($1,$2,'ai_low_confidence',NULL)`, tenant, exam)
+		exec(`INSERT INTO ocr_task VALUES($1,$2,'failed',NULL)`, tenant, submission)
+		exec(`INSERT INTO double_mark_session VALUES($1,$2,2,NULL),($1,$2,NULL,NULL)`, tenant, exam)
+		q, err := store.GradingQuality(ctx, tenant, exam)
+		if err != nil || q.TotalSegments != 1 || q.ArbitrationCount != 1 || q.LowConfidenceReviewCount != 1 || q.OCRTaskCount != 1 || q.OCRFailedCount != 1 || q.DoubleMarkSessionCount != 1 || q.AverageDoubleMarkDiff.Value != 2 || q.MaxDoubleMarkDiff.Value != 2 {
+			t.Fatalf("canonical exam quality lost counts or included a null difference: %+v %v", q, err)
+		}
+		q, err = store.GradingQuality(ctx, tenant, alternateExam)
+		if err != nil || q.TotalSegments != 0 || q.ArbitrationCount != 0 || q.LowConfidenceReviewCount != 0 || q.OCRTaskCount != 0 || q.OCRFailedCount != 0 || q.DoubleMarkSessionCount != 0 || q.AverageDoubleMarkDiff.Available || q.MaxDoubleMarkDiff.Available {
+			t.Fatalf("alternate exam spelling matched quality rows: %+v %v", q, err)
+		}
+	})
 	management := request(auth.WithUser(ctx, auth.User{ID: "admin", TenantID: tenant, Permissions: []string{"report:read"}}))
 	if len(management.Questions) != 1 || len(management.KnowledgeMastery) != 1 || len(management.TeacherFeedback) != 1 {
 		t.Fatalf("management lost authorized detail: %+v", management)
@@ -167,6 +221,26 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 	if visible.TotalScore != 3 || len(visible.Questions) != 1 || visible.Questions[0].Score != 3 || len(visible.KnowledgeMastery) != 1 || len(visible.TeacherFeedback) != 1 {
 		t.Fatalf("new release policy: %+v", visible)
 	}
+	// 生成任务时当前发布已经切换，导出仍使用排队时的题分。夹具省略旧报表和命令回执表，防止生成器依赖写入。
+	var export bytes.Buffer
+	actor := uuid.NewString()
+	exportCount, err := store.WriteExportCSV(ctx, &export, tenant, exam, actor, exportSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&export).ReadAll()
+	if err != nil || len(rows) < 3 || int64(len(rows)-1) != exportCount || rows[2][2] != "4.00" || !strings.Contains(rows[2][3], "actor="+actor) {
+		t.Fatalf("pinned CSV rows=%v count=%d err=%v", rows, exportCount, err)
+	}
+	if count, err := store.WriteExportCSV(ctx, &export, tenant, uuid.NewString(), actor, exportSnapshot); !errors.Is(err, ErrNotFound) || count != 0 {
+		t.Fatalf("cross-exam snapshot count=%d err=%v", count, err)
+	}
+	// 评分运行可能软删除来源终评。发布题分和反馈由快照保存，报告应继续展示这两项。
+	exec(`UPDATE final_grade SET deleted_at=now() WHERE id=$1`, final)
+	if out := request(studentCtx); out.TotalScore != 3 || len(out.Questions) != 1 || out.Questions[0].Score != 3 || len(out.TeacherFeedback) != 1 {
+		t.Fatalf("published report lost frozen details after source deletion: %+v", out)
+	}
+	exec(`UPDATE final_grade SET deleted_at=NULL WHERE id=$1`, final)
 	// 缺字段默认关闭；坏 current 指针必须拒绝，不能重用 legacy 分数或默认 true。
 	exec(`UPDATE score_release SET visibility_policy='{}' WHERE id=$1`, second)
 	if out := request(studentCtx); len(out.Questions) != 0 || len(out.KnowledgeMastery) != 0 || len(out.TeacherFeedback) != 0 {
@@ -187,7 +261,55 @@ func TestPostgresStudentReportVisibilityAndPinnedCurrentRelease(t *testing.T) {
 	if legacy.TotalScore != 4 || len(legacy.Questions) != 1 || len(legacy.KnowledgeMastery) != 1 || len(legacy.TeacherFeedback) != 0 {
 		t.Fatalf("legacy published compatibility: %+v", legacy)
 	}
-	t.Logf("pool=1 hidden student, management detail, pinned old release=4, next release=3, missing keys/current denial and locked legacy compatibility passed")
+	alternateLegacy, err := store.StudentReport(studentCtx, tenant, alternateExam, student)
+	if err != nil || alternateLegacy.TotalScore != 4 || len(alternateLegacy.Questions) != 1 {
+		t.Fatalf("alternate exam spelling lost legacy native UUID behavior: %+v %v", alternateLegacy, err)
+	}
+
+	// 新旧公开题分同时存在时只选一条。相同创建时间和逆序 UUID 迫使报表采用写入序号。
+	const firstFinal, latestFinal = "f0000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000001"
+	const insertFinal = `INSERT INTO final_grade (
+  tenant_id,id,answer_segment_id,submission_id,question_id,question_no,score,max_score,source,exam_id,status,created_at,deleted_at
+)
+SELECT tenant_id,$2::uuid,answer_segment_id,submission_id,question_id,question_no,$3,max_score,source,exam_id,$4,created_at,$5
+FROM final_grade WHERE id=$1::uuid`
+	exec(insertFinal, final, firstFinal, 1, "published", nil)
+	exec(insertFinal, final, latestFinal, 3, "locked", nil)
+	exec(insertFinal, final, uuid.NewString(), 5, "pending_confirmation", nil)
+	exec(insertFinal, final, uuid.NewString(), 0, "published", time.Now().UTC())
+	assertLegacyQuestion := func(want float64) {
+		t.Helper()
+		out := request(studentCtx)
+		if out.TotalScore != 4 || len(out.Questions) != 1 || out.Questions[0].Score != want {
+			t.Fatalf("legacy report=%+v, want one question scored %v", out, want)
+		}
+		analysis, err := store.QuestionAnalysis(ctx, tenant, exam)
+		if err != nil || len(analysis) != 1 || analysis[0].AverageScore != want {
+			t.Fatalf("question analysis=%+v err=%v, want average %v", analysis, err, want)
+		}
+	}
+	assertLegacyQuestion(3)
+	exec(`UPDATE final_grade SET deleted_at=now() WHERE id=$1::uuid`, latestFinal)
+	assertLegacyQuestion(1)
+
+	// jsonb 保证语法正确，但数组不符合阅卷侧保存的答案对象结构。旧报告不能用它生成选项统计。
+	exec(`INSERT INTO answer_segment_answer VALUES($1,$2,'[]',clock_timestamp(),NULL)`, tenant, segment)
+	analysis, err := store.QuestionAnalysis(ctx, tenant, exam)
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(err, &typeErr) || analysis != nil {
+		t.Fatalf("invalid answer payload was included in analysis: analysis=%v err=%v", analysis, err)
+	}
+	exec(`UPDATE answer_segment_answer SET answer_payload='null' WHERE answer_segment_id=$1`, segment)
+	analysis, err = store.QuestionAnalysis(ctx, tenant, exam)
+	if err != nil || len(analysis) != 1 || len(analysis[0].OptionDistribution) != 0 {
+		t.Fatalf("legacy null answer payload should have no options: analysis=%v err=%v", analysis, err)
+	}
+	exec(`UPDATE answer_segment_answer SET answer_payload='{"selected_option":"A"}' WHERE answer_segment_id=$1`, segment)
+	analysis, err = store.QuestionAnalysis(ctx, tenant, exam)
+	if err != nil || len(analysis) != 1 || len(analysis[0].OptionDistribution) != 1 || analysis[0].OptionDistribution[0] != (OptionCount{Option: "A", Count: 1}) {
+		t.Fatalf("repaired answer payload did not restore analysis: analysis=%v err=%v", analysis, err)
+	}
+	t.Log("pinned release visibility and legacy public final selection passed")
 }
 
 type releaseSwitchQueryer struct {

@@ -2,30 +2,13 @@
 
 ## Required Report
 
-Each OCR evaluation run must produce `reports/ocr-evaluation/<run-id>/summary.json` and a human-readable markdown summary. The report must include engine name, engine version, model version, config hash, input bundle hash, preprocessing profile, hardware profile, average duration, P95 duration, failure rate, and review-trigger rate.
+Each OCR evaluation run must produce `output/ocr-evaluation/<run-id>/summary.json` and a human-readable markdown summary. The report must include engine name, engine version, model version, config hash, input bundle hash, preprocessing profile, hardware profile, average duration, P95 duration, failure rate, and review-trigger rate.
 
-The repeatable local harness is `services/ocr-worker/benchmarks/benchmark_local.py`. It sorts
-the sample bundle, performs at least five warmup pages, and records p50/p95, pages/minute,
-peak RSS when available, and effective MKLDNN. Use `local-baseline-v1` with the production
-mobile settings before comparing thread counts, orientation, detection side length, HPI, or
-ROI. Vendor/server timings are not project benchmark results.
+Collect measurements through the submitted OCR task path. Record the school-assigned multimodal model version, recognition time, and task completion time. Queueing, image download, provider latency, and result submission can be measured independently.
 
-Benchmark version 2 warms up the same inference path as the measured workload, cycling
-small bundles to reach five calls. `local-baseline-v1` now exactly uses the original Paddle
-constructor without overriding implicit thread/detection/batch defaults (`cpu_threads=null`
-means runtime default). Historical reports that explicitly set eight threads are exploratory
-baselines, not exact replicas. An additional `annotation_hash` fingerprints labels and ROI
-definitions without outputting their text. RSS uses the OS process high-water mark when available.
+The [September 2026 local Paddle OCR report](local-ocr-performance-2026-09-01.md) records historical CPU inference measurements. Its ROI hit metric counted regions with non-empty recognized text. Current evaluations should use annotated spatial matching for region hit rate and mark missing labels as N/A. Synthetic pages cover the known test set. Assess handwriting and abnormal orientation using approved evaluation samples.
 
-The local harness reports inference time per page, excluding queue/network/writeback latency.
-Its ROI hit metric currently counts regions with non-empty recognized text; it is a proxy,
-not the annotated spatial matching metric below. Missing bbox IoU or low-confidence recall
-must remain N/A and cannot pass an accuracy gate. CER/WER are ratios and may exceed 1 because
-of insertion errors. Synthetic pages do not validate real handwriting or abnormal orientation.
-
-The task-level queue remains sequential (`EDUGRADE_OCR_BATCH_SIZE=1`) so the heartbeat thread
-continues to renew the one claimed lease. `EDUGRADE_OCR_TEXT_RECOGNITION_BATCH_SIZE` controls
-only PaddleOCR recognition batching inside that task.
+The worker claims one OCR task at a time so the heartbeat can renew its lease during recognition.
 
 ## Core Metrics
 
@@ -56,10 +39,10 @@ These are initial guardrail gates, not marketing claims:
 
 ```json
 {
-  "run_id": "ocr-2026-07-08-paddleocr-v1",
-  "engine": "paddleocr",
-  "engine_version": "pp-ocrv5",
-  "model_version": "ppocr-v5-server",
+  "run_id": "ocr-vision-sample",
+  "engine": "multimodal-api",
+  "engine_version": "vision-v1",
+  "model_version": "school-vision-model-v1",
   "config_hash": "sha256:...",
   "input_bundle_hash": "sha256:...",
   "preprocess_profile": "default",

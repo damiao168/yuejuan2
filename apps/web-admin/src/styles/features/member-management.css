@@ -34,7 +34,6 @@
 .member-management-filters > .ant-select { min-width: 160px; }
 .member-management-filters > span { color: var(--text-muted); font-size: var(--eg-font-caption); }
 .member-administrator-alert { margin-bottom: 14px; }
-/* 姓名、用户名和操作可以换行；身份列不截断，方便与左下角当前账号核对。 */
 .responsive-desktop-table.member-management-table table {
   width: 100% !important;
   min-width: 0 !important;
@@ -52,8 +51,17 @@
 }
 .responsive-desktop-table.member-management-table .ant-table-cell .ant-space-item { flex-shrink: 0; }
 .responsive-desktop-table.member-management-table .ant-table-cell .ant-btn { padding-inline: 4px; white-space: nowrap; }
-.member-login-identity { display: grid; gap: 3px; }
-.member-login-identity > small { color: var(--primary); font-size: var(--eg-font-caption); }
+.responsive-record .member-account-actions .ant-btn { padding-inline: 4px; }
+.member-username { display: flex; align-items: baseline; gap: 6px; }
+.member-username > small { flex: none; color: var(--text-muted); font-size: var(--eg-font-caption); white-space: nowrap; }
+.member-identity-value { min-width: 0; }
+/* 桌面表格在固定列宽内省略长文字，窄屏记录卡片可换行显示完整值。 */
+.responsive-desktop-table.member-management-table .member-identity-value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .paper-advanced-settings { margin: 12px 0; border-top: 1px solid var(--border); }
 .paper-advanced-settings > summary { padding: 12px 2px; color: var(--primary); font-size: var(--eg-font-body); font-weight: 600; cursor: pointer; }
 .paper-advanced-settings[open] > summary { margin-bottom: 12px; }

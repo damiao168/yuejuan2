@@ -3,18 +3,21 @@ package mathunderstanding
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 type recognitionRuntimeCompletion struct {
-	Task       workerruntime.Task
-	ActorID    string
-	Input      CreateArtifactInput
-	LeaseToken string
-	DurationMS int
+	Task        workerruntime.Task
+	ActorID     string
+	Input       CreateArtifactInput
+	LeaseToken  string
+	DurationMS  int
+	PayloadHash string
 }
 
 // completeRuntimeArtifact 把识别产物、核验任务和原始租约完成放进同一事务。
@@ -71,7 +74,17 @@ func (s *MemoryStore) completeRuntimeArtifact(ctx context.Context, runtime *work
 	var artifact Artifact
 	verificationTaskID := ""
 	err := runtime.RunAtomic(func(tx *workerruntime.MemoryTx) error {
-		var err error
+		task, err := tx.LockTaskForCompletion(ctx, completion.Task.TenantID, completion.Task.ID, completion.LeaseToken)
+		if err != nil {
+			return err
+		}
+		if err := matchMathCompletionAttempt(ctx, task); err != nil {
+			return err
+		}
+		if task.Status == workerruntime.StatusSucceeded {
+			artifact, verificationTaskID, err = replayRecognitionCompletion(task, completion.LeaseToken, completion.PayloadHash, s.mathArtifactLocked(task.TenantID))
+			return err
+		}
 		artifact, err = s.createArtifactLocked(completion.Task.TenantID, completion.Input)
 		if err != nil {
 			return err
@@ -92,11 +105,11 @@ func (s *MemoryStore) completeRuntimeArtifact(ctx context.Context, runtime *work
 			}
 			verificationTaskID = verificationTask.ID
 		}
-		_, err = tx.Complete(ctx, completion.Task.TenantID, completion.Task.ID, workerruntime.CompleteInput{
-			LeaseToken: completion.LeaseToken, ResultSchemaVersion: "math-understanding-result-v2",
-			Result:     map[string]any{"artifact_id": artifact.ID, "artifact_version": artifact.Version, "input_hash": artifact.InputHash, "verification_task_id": verificationTaskID},
-			DurationMS: completion.DurationMS,
-		})
+		receipt, err := completion.receipt(artifact, verificationTaskID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Complete(ctx, task.TenantID, task.ID, receipt)
 		return err
 	})
 	if err != nil {
@@ -112,8 +125,23 @@ func (s *PostgresStore) completeRuntimeArtifact(ctx context.Context, completion 
 		return Artifact{}, "", err
 	}
 	defer tx.Rollback()
-	// 与人工纠正、符号核验保持题块在前、运行时任务在后的锁顺序；
-	// 租约在最后完成处按数据库实际时间校验，任何失败都会回滚产物和触发器创建的核验任务。
+	// 识别和核验都先锁题块，再锁任务。并发重试拿到锁后先读回执，再决定是否写产物。
+	if err := lockMathCompletionSegment(ctx, tx, completion.Task.TenantID, completion.Input.AnswerSegmentID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Artifact{}, "", ErrInvalidInput
+		}
+		return Artifact{}, "", err
+	}
+	task, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, completion.Task.TenantID, completion.Task.ID, completion.LeaseToken)
+	if err != nil {
+		return Artifact{}, "", err
+	}
+	if err := matchMathCompletionAttempt(ctx, task); err != nil {
+		return Artifact{}, "", err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		return replayRecognitionCompletion(task, completion.LeaseToken, completion.PayloadHash, s.mathArtifactInTx(ctx, tx, task.TenantID))
+	}
 	artifact, err := s.createArtifactInTx(ctx, tx, completion.Task.TenantID, completion.Input)
 	if err != nil {
 		return Artifact{}, "", err
@@ -135,15 +163,38 @@ func (s *PostgresStore) completeRuntimeArtifact(ctx context.Context, completion 
 		}
 		verificationTaskID = verificationTask.ID
 	}
-	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, completion.Task.TenantID, completion.Task.ID, workerruntime.CompleteInput{
-		LeaseToken: completion.LeaseToken, ResultSchemaVersion: "math-understanding-result-v2",
-		Result:     map[string]any{"artifact_id": artifact.ID, "artifact_version": artifact.Version, "input_hash": artifact.InputHash, "verification_task_id": verificationTaskID},
-		DurationMS: completion.DurationMS,
-	}); err != nil {
+	receipt, err := completion.receipt(artifact, verificationTaskID)
+	if err != nil {
+		return Artifact{}, "", err
+	}
+	// 提交前再按数据库实际时间校验租约，失败会回滚产物和触发器创建的核验任务。
+	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, task.TenantID, task.ID, receipt); err != nil {
 		return Artifact{}, "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return Artifact{}, "", err
+	}
+	return artifact, verificationTaskID, nil
+}
+
+func (completion recognitionRuntimeCompletion) receipt(artifact Artifact, verificationTaskID string) (workerruntime.CompleteInput, error) {
+	result := map[string]any{"artifact_id": artifact.ID, "artifact_version": artifact.Version, "input_hash": artifact.InputHash, "verification_task_id": verificationTaskID}
+	if err := recordMathCompletion(result, completion.PayloadHash, artifact); err != nil {
+		return workerruntime.CompleteInput{}, err
+	}
+	return workerruntime.CompleteInput{
+		LeaseToken: completion.LeaseToken, ResultSchemaVersion: recognitionResultSchema, Result: result, DurationMS: completion.DurationMS,
+	}, nil
+}
+
+func replayRecognitionCompletion(task workerruntime.Task, lease, payloadHash string, load mathArtifactLoader) (Artifact, string, error) {
+	if err := checkMathCompletion(task, lease, recognitionResultSchema, payloadHash); err != nil {
+		return Artifact{}, "", err
+	}
+	artifact, err := replayMathArtifact(task, load)
+	verificationTaskID, ok := task.Result["verification_task_id"].(string)
+	if err != nil || !ok {
+		return Artifact{}, "", workerruntime.ErrConflict
 	}
 	return artifact, verificationTaskID, nil
 }

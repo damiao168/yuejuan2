@@ -115,13 +115,15 @@ function responseSchema(spec, operation) {
   return "unknown";
 }
 
-// 生成器只处理这里显式支持的 JSON 和二进制正文；新增媒体类型需要同步扩展生成逻辑。
+// 生成器仅处理已约定的正文格式。名单 CSV 要保留原文，不能被 JSON 字符串转义。
 function requestBodyDescriptor(operation) {
   const content = operation.requestBody?.content;
   const json = content?.["application/json"]?.schema;
   if (json) return { schema: json, contentType: "application/json", json: true };
   const octetStream = content?.["application/octet-stream"]?.schema;
   if (octetStream) return { schema: octetStream, contentType: "application/octet-stream", json: false };
+  const csv = content?.["text/csv"]?.schema;
+  if (csv) return { schema: csv, contentType: "text/csv; charset=utf-8", json: false };
   return undefined;
 }
 
@@ -224,7 +226,8 @@ export function generateClient(spec) {
       const transportCheck = transport === "requestBlob"
         ? '\n    if (!this.transport.requestBlob) return Promise.reject(new Error("This API transport does not support binary downloads"));'
         : "";
-      return `  ${operationId}(${args}): Promise<operations[${propertyKey(operationId)}]["response"]> {\n    const requestPath = ${queryExpression};${transportCheck}\n    return this.transport.${transport}(requestPath, { ${initParts.join(", ")} });\n  }`;
+      const deprecated = operation.deprecated === true ? "  /** @deprecated */\n" : "";
+      return `${deprecated}  ${operationId}(${args}): Promise<operations[${propertyKey(operationId)}]["response"]> {\n    const requestPath = ${queryExpression};${transportCheck}\n    return this.transport.${transport}(requestPath, { ${initParts.join(", ")} });\n  }`;
     })
     .join("\n\n");
 

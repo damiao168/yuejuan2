@@ -25,10 +25,25 @@ func TestPlatformSchoolsOpenAPIContract(t *testing.T) {
 		{"/api/v1/platform/schools/{tenant_id}/usage", "getPlatformSchoolUsage", []string{"200", "400", "401", "403", "404"}},
 		{"/api/v1/platform/schools/{tenant_id}/model-health", "getPlatformSchoolModelHealth", []string{"200", "401", "403", "404"}},
 		{"/api/v1/platform/schools/{tenant_id}/activity", "getPlatformSchoolActivity", []string{"200", "400", "401", "403", "404"}},
+		{"/api/v1/public/schools/{code}", "getPublicSchoolName", []string{"200", "400", "404", "429", "503"}},
 	}
 	seenOperationIDs := map[string]bool{}
 	for _, expected := range operations {
 		assertPlatformSchoolOperationContract(t, paths, seenOperationIDs, expected)
+	}
+
+	publicLookup := object(t, object(t, object(t, paths, "/api/v1/public/schools/{code}"), "get"), "responses")
+	for _, status := range []string{"429", "503"} {
+		response := object(t, publicLookup, status)
+		schema := object(t, object(t, object(t, response, "content"), "application/json"), "schema")
+		if schema["$ref"] != "#/components/schemas/ErrorResponse" {
+			t.Errorf("public school response %s must use the standard error envelope", status)
+		}
+	}
+	retryHeader := object(t, object(t, object(t, publicLookup, "429"), "headers"), "Retry-After")
+	delay, ok := object(t, retryHeader, "schema")["enum"].([]any)
+	if !ok || len(delay) != 1 || delay[0] != float64(60) {
+		t.Errorf("public school quota must advertise a 60-second retry interval, got %v", delay)
 	}
 
 	components := object(t, document, "components")

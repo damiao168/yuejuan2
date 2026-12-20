@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -39,6 +40,7 @@ type publicWebPageCache struct {
 	fetching    int
 	closedCtx   context.Context
 	closeCancel context.CancelFunc
+	reportPanic safego.Reporter
 }
 
 func newPublicWebPageCache() *publicWebPageCache {
@@ -47,11 +49,10 @@ func newPublicWebPageCache() *publicWebPageCache {
 		fetchSlots: semaphore.NewWeighted(publicWebPageMaxFlights), closedCtx: closedCtx, closeCancel: closeCancel}
 }
 
-func publicWebPageCacheKey(address string) [32]byte {
-	// URL 已由读取入口验证。片段不会发送到服务器；查询参数与顺序仍原样区分，避免误合并资料。
-	u, _ := url.Parse(address)
-	u.Fragment = ""
-	return sha256.Sum256([]byte(u.String()))
+func publicWebPageCacheKey(address url.URL) [32]byte {
+	// 片段不会发到服务器。查询参数及其顺序保留，避免合并不同地址的资料。
+	address.Fragment = ""
+	return sha256.Sum256([]byte(address.String()))
 }
 
 func (cache *publicWebPageCache) removeLocked(key [32]byte) {

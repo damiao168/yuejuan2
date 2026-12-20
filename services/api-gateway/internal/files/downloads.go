@@ -2,6 +2,9 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"mime"
@@ -29,24 +32,36 @@ func NewDownloadService(store Store, objects ObjectStorage) *DownloadService {
 }
 
 func (s *DownloadService) ReadDownload(ctx context.Context, user auth.User, id string) (binaryresource.Resource, error) {
+	return s.readDownload(ctx, user, id, false)
+}
+
+func (s *DownloadService) activeDownloadAsset(ctx context.Context, user auth.User, id string) (FileAsset, error) {
 	var asset FileAsset
 	var err error
 	if lifecycle, ok := s.store.(LifecycleStore); ok {
 		scope, exists := auth.AccessScopeFromContext(ctx)
 		if !exists {
-			return binaryresource.Resource{}, ErrForbidden
+			return FileAsset{}, ErrForbidden
 		}
 		asset, err = lifecycle.GetScoped(ctx, scope, id)
 	} else {
 		asset, err = s.store.Get(ctx, user.TenantID, id)
 	}
 	if err != nil {
-		return binaryresource.Resource{}, err
+		return FileAsset{}, err
 	}
 	if asset.Lifecycle != "" && asset.Lifecycle != LifecycleActive {
-		return binaryresource.Resource{}, ErrNotActive
+		return FileAsset{}, ErrNotActive
 	}
-	return binaryresource.Resource{
+	return asset, nil
+}
+
+func (s *DownloadService) readDownload(ctx context.Context, user auth.User, id string, workerDownload bool) (binaryresource.Resource, error) {
+	asset, err := s.activeDownloadAsset(ctx, user, id)
+	if err != nil {
+		return binaryresource.Resource{}, err
+	}
+	resource := binaryresource.Resource{
 		ContentType: asset.ContentType, Size: asset.SizeBytes,
 		Disposition: mime.FormatMediaType("attachment", map[string]string{"filename": asset.OriginalName}),
 		Open: func(ctx context.Context) (io.ReadCloser, error) {
@@ -56,7 +71,23 @@ func (s *DownloadService) ReadDownload(ctx context.Context, user auth.User, id s
 		OpenErrorMessage: "failed to read object storage",
 		AuditAction:      "file.downloaded", AuditTargetType: "file_asset", AuditTargetID: asset.ID,
 		AuditReason: "download private file",
-	}, nil
+	}
+	if workerDownload {
+		// 每次 Worker 下载都需校验当前租约；旧资产缺少有效摘要时也禁止缓存该响应。
+		resource.BodyCacheControl = workerFileCacheControl
+		if sum := fileSHA256(asset.HashSHA256); sum != nil {
+			resource.ContentDigest = "sha-256=:" + base64.StdEncoding.EncodeToString(sum) + ":"
+		}
+	}
+	return resource, nil
+}
+
+func fileSHA256(value string) []byte {
+	sum, err := hex.DecodeString(value)
+	if err != nil || len(sum) != sha256.Size {
+		return nil
+	}
+	return sum
 }
 
 func WriteDownloadError(w http.ResponseWriter, r *http.Request, err error) {

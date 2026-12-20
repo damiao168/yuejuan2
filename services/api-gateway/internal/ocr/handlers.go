@@ -231,49 +231,66 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
-// 完成前校验每个结果属于当前答题卡；配置 Runtime 时源任务和 Runtime 任务必须一起成功。
+// 首次完成校验结果所属答题卡。已成功的租约只核对持久化结果，页面后来失效也不会重复应用和审计。
 func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
+	taskID := r.PathValue("id")
 	var input CompleteTaskInput
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	task, err := h.store.GetTask(r.Context(), user.TenantID, r.PathValue("id"))
-	if err != nil {
-		writeStoreError(w, r, err)
+	capability, scoped := workerruntime.TaskCapabilityFromContext(r.Context())
+	if scoped && (input.RuntimeTaskID != capability.ID || input.RuntimeLeaseToken != capability.LeaseToken) {
+		writeStoreError(w, r, workerruntime.ErrLeaseMismatch)
 		return
 	}
-	pages, err := h.submissions.ListPages(r.Context(), user.TenantID, task.SubmissionID)
-	if err != nil {
-		writeStoreError(w, r, ErrInvalidInput)
-		return
-	}
-	allowedPages := map[string]bool{}
-	for _, page := range pages {
-		allowedPages[page.ID] = true
-	}
-	for _, result := range input.Results {
-		if !allowedPages[strings.TrimSpace(result.SubmissionPageID)] {
-			writeStoreError(w, r, ErrInvalidInput)
+	if !scoped || capability.Status != workerruntime.StatusSucceeded {
+		if err := h.checkCompletionPages(r.Context(), user.TenantID, taskID, input.Results); err != nil {
+			writeStoreError(w, r, err)
 			return
 		}
 	}
 	var out Task
+	var replayed bool
+	var err error
 	if h.runtime != nil {
 		if h.atomic == nil {
 			writeStoreError(w, r, errAtomicRuntimeUnavailable)
 			return
 		}
-		out, err = h.atomic.CompleteTask(r.Context(), user.TenantID, task.ID, input)
+		out, replayed, err = h.atomic.CompleteTask(r.Context(), user.TenantID, taskID, input)
 	} else {
-		out, err = h.store.CompleteTask(r.Context(), user.TenantID, task.ID, input)
+		out, err = h.store.CompleteTask(r.Context(), user.TenantID, taskID, input)
 	}
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
 	}
-	h.auditAction(r, "ocr.task_completed", "ocr_task", out.ID, "complete ocr task")
+	if !replayed {
+		h.auditAction(r, "ocr.task_completed", "ocr_task", out.ID, "complete ocr task")
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"task": out})
+}
+
+func (h *Handler) checkCompletionPages(ctx context.Context, tenantID, taskID string, results []ResultInput) error {
+	task, err := h.store.GetTask(ctx, tenantID, taskID)
+	if err != nil {
+		return err
+	}
+	pages, err := h.submissions.ListPages(ctx, tenantID, task.SubmissionID)
+	if err != nil {
+		return ErrInvalidInput
+	}
+	allowedPages := make(map[string]bool, len(pages))
+	for _, page := range pages {
+		allowedPages[page.ID] = true
+	}
+	for _, result := range results {
+		if !allowedPages[strings.TrimSpace(result.SubmissionPageID)] {
+			return ErrInvalidInput
+		}
+	}
+	return nil
 }
 
 func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {

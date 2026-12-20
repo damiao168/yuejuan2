@@ -46,6 +46,10 @@ export function ModelConfigDrawer({ open, afterOpenChange, rootStyle, styles, ..
 
   if (!container) return null;
   return <Drawer {...props} open={open} getContainer={container}
-    styles={{ ...styles, body: { ...styles?.body, overscrollBehavior: "contain" } }}
+    styles={(info) => {
+      const resolvedStyles = typeof styles === "function" ? styles(info) : styles;
+      // 保留调用方样式，并在侧栏滚到边界时阻止滚动传给页面。
+      return { ...resolvedStyles, body: { ...resolvedStyles?.body, overscrollBehavior: "contain" } };
+    }}
     rootStyle={{ ...rootStyle, position: "fixed" }} afterOpenChange={handleOpenChange} />;
 }

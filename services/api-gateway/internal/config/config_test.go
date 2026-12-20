@@ -25,6 +25,65 @@ func TestGetEnvOrFileReadsSecretAndRejectsAmbiguousSources(t *testing.T) {
 	}
 }
 
+func TestLoadWorkerOmitsGatewaySettingsButKeepsStorageRequirements(t *testing.T) {
+	setSecureProductionEnvironment(t)
+	t.Setenv("EDUGRADE_ENV", "production")
+	t.Setenv("EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY", "synthetic-independent-review-evidence-key")
+	t.Setenv("EDUGRADE_INTERNAL_TLS_PORT", "0")
+	t.Setenv("EDUGRADE_INTERNAL_TLS_CERT_FILE", "")
+	t.Setenv("EDUGRADE_INTERNAL_TLS_KEY_FILE", "")
+	t.Setenv("EDUGRADE_REDIS_PASSWORD", "")
+	t.Setenv("EDUGRADE_REDIS_TLS_ENABLED", "false")
+	t.Setenv("EDUGRADE_WECHAT_LOGIN_ENABLED", "true")
+	if cfg, err := LoadWorker(""); err != nil || !cfg.Auth.WechatEnabled || cfg.EnableEmbeddedWorkers {
+		t.Fatalf("worker requires gateway-only settings or lost cleanup configuration: %v", err)
+	}
+	t.Setenv("EDUGRADE_MINIO_USE_SSL", "false")
+	if _, err := LoadWorker(""); err == nil || !strings.Contains(err.Error(), "EDUGRADE_MINIO_USE_SSL") {
+		t.Fatalf("worker accepted insecure object storage: %v", err)
+	}
+}
+
+func TestLoadWorkerRejectsEmbeddedMode(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
+	t.Setenv("EDUGRADE_ENABLE_EMBEDDED_WORKERS", "true")
+	if _, err := LoadWorker(""); err == nil || !strings.Contains(err.Error(), "EDUGRADE_ENABLE_EMBEDDED_WORKERS") {
+		t.Fatalf("independent worker accepted embedded rollback mode: %v", err)
+	}
+}
+
+func TestLoadGatewayRequiresStandaloneWorkerWhenAIGradingEnabled(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
+	t.Setenv("EDUGRADE_AI_SERVICE_URL", "")
+	t.Setenv("EDUGRADE_AI_GRADING_ENABLED", "true")
+	t.Setenv("EDUGRADE_ENABLE_EMBEDDED_WORKERS", "true")
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "EDUGRADE_AI_GRADING_ENABLED requires EDUGRADE_ENABLE_EMBEDDED_WORKERS=false") {
+		t.Fatalf("gateway accepted AI grading without a standalone worker: %v", err)
+	}
+	t.Setenv("EDUGRADE_ENABLE_EMBEDDED_WORKERS", "false")
+	if cfg, err := LoadWorker(""); err != nil || !cfg.AIService.Enabled {
+		t.Fatalf("standalone worker did not load the enabled grading configuration: %v", err)
+	}
+	t.Setenv("EDUGRADE_ENABLE_EMBEDDED_WORKERS", "true")
+	t.Setenv("EDUGRADE_AI_GRADING_ENABLED", "false")
+	if cfg, err := Load(""); err != nil || !cfg.EnableEmbeddedWorkers {
+		t.Fatalf("embedded mode for non-AI jobs was rejected: %v", err)
+	}
+}
+
+func TestCaptureNativeMultipartRequiresTLS(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
+	t.Setenv("EDUGRADE_CAPTURE_NATIVE_MULTIPART", "true")
+	t.Setenv("EDUGRADE_MINIO_USE_SSL", "false")
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "EDUGRADE_CAPTURE_NATIVE_MULTIPART requires EDUGRADE_MINIO_USE_SSL") {
+		t.Fatalf("gateway accepted native capture over plaintext: %v", err)
+	}
+	t.Setenv("EDUGRADE_MINIO_USE_SSL", "true")
+	if cfg, err := Load(""); err != nil || !cfg.Files.CaptureNativeMultipart {
+		t.Fatalf("gateway did not load native capture with TLS: %v", err)
+	}
+}
+
 func TestLoadUsesDefaults(t *testing.T) {
 	t.Setenv("EDUGRADE_HTTP_PORT", "")
 	cfg, err := Load("")
@@ -49,6 +108,19 @@ func TestLoadUsesDefaults(t *testing.T) {
 	for _, extension := range []string{".tif", ".tiff", ".txt", ".md", ".markdown"} {
 		if !containsString(cfg.Files.AllowedExtensions, extension) {
 			t.Fatalf("default file extensions must include %s: %v", extension, cfg.Files.AllowedExtensions)
+		}
+	}
+}
+
+func TestRoutineImageAccessLogRequiresExplicitOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"true", true}} {
+		t.Setenv("EDUGRADE_ROUTINE_IMAGE_ACCESS_LOG", tc.value)
+		cfg, err := Load("")
+		if err != nil || cfg.Observability.RoutineImageAccessLog != tc.want {
+			t.Fatalf("%q enabled=%t, want %t (error %v)", tc.value, cfg.Observability.RoutineImageAccessLog, tc.want, err)
 		}
 	}
 }
@@ -176,6 +248,7 @@ func TestLoadRejectsInvalidTypedValuesInProductionLikeEnvironments(t *testing.T)
 		key, value string
 	}{
 		{"EDUGRADE_HTTP_PORT", "eighty-eighty"},
+		{"EDUGRADE_METRICS_PORT", "nine-thousand"},
 		{"EDUGRADE_MINIO_USE_SSL", "ture"},
 		{"EDUGRADE_HTTP_READ_TIMEOUT", "soon"},
 		{"EDUGRADE_AI_MIN_CONFIDENCE", "NaN"},
@@ -190,6 +263,31 @@ func TestLoadRejectsInvalidTypedValuesInProductionLikeEnvironments(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestPostgresPoolUsesServiceDefaultsAndRespectsOverrides(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
+	t.Setenv("EDUGRADE_ENABLE_EMBEDDED_WORKERS", "false")
+	t.Setenv("EDUGRADE_POSTGRES_MAX_OPEN_CONNS", "")
+	t.Setenv("EDUGRADE_POSTGRES_MAX_IDLE_CONNS", "")
+	assertPool := func(load func(string) (Config, error), open, idle int) {
+		t.Helper()
+		cfg, err := load("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Postgres.MaxOpenConns != open || cfg.Postgres.MaxIdleConns != idle {
+			t.Fatalf("connections open=%d idle=%d, want %d/%d", cfg.Postgres.MaxOpenConns, cfg.Postgres.MaxIdleConns, open, idle)
+		}
+	}
+	assertPool(Load, 10, 5)
+	assertPool(LoadWorker, 5, 2)
+	t.Setenv("EDUGRADE_POSTGRES_MAX_OPEN_CONNS", "3")
+	assertPool(Load, 3, 3)
+	assertPool(LoadWorker, 3, 2)
+	t.Setenv("EDUGRADE_POSTGRES_MAX_IDLE_CONNS", "0")
+	assertPool(Load, 3, 0)
+	assertPool(LoadWorker, 3, 0)
 }
 
 func TestLoadRejectsUnsafePostgresCapacityConfiguration(t *testing.T) {
@@ -218,10 +316,10 @@ func TestLoadReadsGovernedAIServiceConfiguration(t *testing.T) {
 	t.Setenv("EDUGRADE_AI_MODEL_VERSION", "model-v1")
 	t.Setenv("EDUGRADE_AI_PROMPT_VERSION", "prompt-v2")
 	t.Setenv("EDUGRADE_AI_MIN_CONFIDENCE", "0.75")
-	t.Setenv("EDUGRADE_AI_PROVIDER_KEY", "local")
-	t.Setenv("EDUGRADE_AI_DEPLOYMENT_KEY", "local-test-v1")
-	t.Setenv("EDUGRADE_AI_ADAPTER_TYPE", "local_llama_cpp")
-	t.Setenv("EDUGRADE_AI_DEPLOYMENT_REGION", "on_premise")
+	t.Setenv("EDUGRADE_AI_PROVIDER_KEY", "dashscope")
+	t.Setenv("EDUGRADE_AI_DEPLOYMENT_KEY", "api-test-v1")
+	t.Setenv("EDUGRADE_AI_ADAPTER_TYPE", "dashscope_native")
+	t.Setenv("EDUGRADE_AI_DEPLOYMENT_REGION", "external")
 	t.Setenv("EDUGRADE_AI_CAPABILITY_PROFILE", "local-pilot-v1")
 
 	cfg, err := Load("")
@@ -235,10 +333,10 @@ func TestLoadReadsGovernedAIServiceConfiguration(t *testing.T) {
 		cfg.AIService.ModelVersion != "model-v1" ||
 		cfg.AIService.PromptVersion != "prompt-v2" ||
 		cfg.AIService.MinConfidence != 0.75 ||
-		cfg.AIService.ProviderKey != "local" ||
-		cfg.AIService.DeploymentKey != "local-test-v1" ||
-		cfg.AIService.AdapterType != "local_llama_cpp" ||
-		cfg.AIService.DeploymentRegion != "on_premise" ||
+		cfg.AIService.ProviderKey != "dashscope" ||
+		cfg.AIService.DeploymentKey != "api-test-v1" ||
+		cfg.AIService.AdapterType != "dashscope_native" ||
+		cfg.AIService.DeploymentRegion != "external" ||
 		cfg.AIService.CapabilityProfile != "local-pilot-v1" {
 		t.Fatalf("unexpected AI service configuration: %#v", cfg.AIService)
 	}
@@ -272,14 +370,31 @@ func TestLoadRejectsAIServiceWithoutStrongServiceToken(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsHTTPWriteTimeoutShorterThanAIRequest(t *testing.T) {
+func TestLoadSeparatesHTTPWriteTimeoutFromAIRequest(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
 	t.Setenv("EDUGRADE_AI_GRADING_ENABLED", "true")
 	t.Setenv("EDUGRADE_AI_SERVICE_URL", "http://grading-agent:8100")
 	t.Setenv("EDUGRADE_GRADING_AGENT_TOKEN", "test-service-token-with-at-least-32-characters")
 	t.Setenv("EDUGRADE_AI_SERVICE_TIMEOUT", "250s")
-	t.Setenv("EDUGRADE_HTTP_WRITE_TIMEOUT", "15s")
-	if _, err := Load(""); err == nil {
-		t.Fatal("HTTP write timeout must outlive the synchronous grading request")
+	for _, profile := range []struct {
+		env  string
+		want time.Duration
+	}{{"", time.Minute}, {"15s", 15 * time.Second}, {"780s", 780 * time.Second}} {
+		t.Setenv("EDUGRADE_HTTP_WRITE_TIMEOUT", profile.env)
+		cfg, err := Load("")
+		if err != nil || cfg.Service.WriteTimeout != profile.want || cfg.AIService.Timeout != 250*time.Second {
+			t.Fatalf("write timeout %q: got HTTP=%v AI=%v err=%v", profile.env, cfg.Service.WriteTimeout, cfg.AIService.Timeout, err)
+		}
+	}
+}
+
+func TestLoadRejectsNonPositiveHTTPWriteTimeout(t *testing.T) {
+	t.Setenv("EDUGRADE_ENV", "test")
+	for _, value := range []string{"0s", "-1s"} {
+		t.Setenv("EDUGRADE_HTTP_WRITE_TIMEOUT", value)
+		if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "EDUGRADE_HTTP_WRITE_TIMEOUT must be positive") {
+			t.Fatalf("write timeout %q accepted or returned unrelated error: %v", value, err)
+		}
 	}
 }
 

@@ -1,20 +1,27 @@
 import { useDesktopSessionVerification } from "./useDesktopSessionVerification";
 import { useDesktopLoginForm } from "./useDesktopLoginForm";
 import { useDesktopCredentialStore, loginCredentialPersistence, type CredentialPersistence } from "./useDesktopCredentialStore";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { login, logout } from "../../api/auth";
 import { DesktopApiClient, normalizeBaseUrl } from "../../api/client";
 import { getUserErrorMessage } from "../../api/userError";
-import { authorizeOfflineAccess, bindDurableSession, clearDurableSession, readOfflineAccess, revokeOfflineAccess, unlockOfflineAccess, type OfflineAccess } from "../../lib/durableStore";
+import { authorizeOfflineAccess, bindDurableSession, clearDurableSession, revokeOfflineAccess, unlockOfflineAccess, type OfflineAccess } from "../../lib/durableStore";
 import {
   deleteStoredCredentials,
   isTauriRuntime,
+  listRememberedDesktopAccounts,
   loadStoredCredentials,
+  type DesktopAccountScope,
+  type RememberedDesktopAccount,
   type StoredDesktopCredentials
 } from "../../lib/localRuntime";
 import type { AuthUser, LocalLogEntry, LoginResult } from "../../types";
 
 type LogEvent = (level: LocalLogEntry["level"], message: string, context?: string) => Promise<void>;
+function sameAccount(left: DesktopAccountScope | null, right: DesktopAccountScope) {
+  return left?.tenantId === right.tenantId && left.actorId === right.actorId && left.server === right.server;
+}
+
 function logoutErrorMessage(clearError: string | null, revokeError: string | null): string | null {
   // 本机清理失败优先显示；退出流程仍用原有日志记录未完整完成。
   if (clearError) return "本地保存的会话清理失败，请检查本机凭据存储。";
@@ -27,28 +34,79 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
     username, setUsername, password, setPassword, confirmServerUrl } = useDesktopLoginForm(defaultServer);
   const { rememberLogin, setRememberLogin, credentialStoreMessage, setCredentialStoreMessage,
     credentialStoreReady, setCredentialStoreReady, persistLoginCredentials } = useDesktopCredentialStore();
-  const [token, setToken] = useState<string | null>(null);
+  const [token, publishToken] = useState<string | null>(null);
+  const tokenRef = useRef<string | null>(null);
+  const setToken = useCallback((nextToken: string | null) => {
+    // 在 React 提交前先作废旧客户端，随后返回的并发 401 不能再清理或打断重登。
+    tokenRef.current = nextToken;
+    publishToken(nextToken);
+  }, []);
   const [durableSessionKey, setDurableSessionKey] = useState<string | null>(null);
   const [authenticatedServerUrl, setAuthenticatedServerUrl] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [enableOfflineAccess, setEnableOfflineAccess] = useState(false);
   const [offlineAccess, setOfflineAccess] = useState<OfflineAccess | null>(null);
   const [offlineAccessMessage, setOfflineAccessMessage] = useState<string | null>(null);
   const [offlineUnlocked, setOfflineUnlocked] = useState(false);
+  const [rememberedAccounts, setRememberedAccounts] = useState<RememberedDesktopAccount[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const selectedAccount = rememberedAccounts.find((account) => account.id === selectedAccountId);
+  const accountScopeRef = useRef<DesktopAccountScope | null>(null);
   const autoLoginStartedRef = useRef(false);
   const loginAttemptRef = useRef(0);
-  // 退出也会递增登录序号，让退出前尚未完成的登录和身份检查结果失效。
+  // 退出和会话失效都会递增登录序号，阻止尚未完成的登录和身份检查回写。
   const logoutInProgressRef = useRef(false);
   const renewalInProgressRef = useRef(false);
   const renewalIdentityRef = useRef({ server: authenticatedServerUrl, tenantId: user?.tenant_id, actorId: user?.id, lease: durableSessionKey });
   renewalIdentityRef.current = { server: authenticatedServerUrl, tenantId: user?.tenant_id, actorId: user?.id, lease: durableSessionKey };
 
+  const clearLocalIdentity = useCallback(() => {
+    accountScopeRef.current = null;
+    setToken(null);
+    setUser(null);
+    setDurableSessionKey(null);
+    setAuthenticatedServerUrl(null);
+    setExpiresAt(null);
+    setOfflineUnlocked(false);
+    setIsLoggingIn(false);
+  }, [setToken]);
+
+  const expireOnlineSession = useCallback((expiredToken: string | null) => {
+    if (!expiredToken || expiredToken !== tokenRef.current || logoutInProgressRef.current) return;
+    ++loginAttemptRef.current;
+    clearLocalIdentity();
+    setPassword("");
+    setAuthError("登录状态已失效，请重新登录");
+    setSessionExpired(true);
+    // 原生层立即作废当前租约，稍后串行清理绑定；保存的扫描队列、草稿和离线授权仍可按账号恢复。
+    void clearDurableSession().catch((error) => {
+      void logEvent("warning", "expired session cleanup failed", getUserErrorMessage(error, "本地会话清理失败")).catch(() => undefined);
+    });
+  }, [clearLocalIdentity, logEvent, setPassword]);
+
   // 地址输入允许暂时为空或不完整；只有显式校验通过的地址才能改变网络客户端，避免渲染时抛错。
-  const client = useMemo(() => new DesktopApiClient({ baseUrl: authenticatedServerUrl ?? confirmedServerUrl, getToken: () => token }), [authenticatedServerUrl, confirmedServerUrl, token]);
+  const client = useMemo(() => new DesktopApiClient({
+    baseUrl: authenticatedServerUrl ?? confirmedServerUrl,
+    getToken: () => tokenRef.current === token ? token : null,
+    onSessionExpired: () => expireOnlineSession(token)
+  }), [authenticatedServerUrl, confirmedServerUrl, expireOnlineSession, token]);
+  const refreshRememberedAccounts = useCallback(async (isCurrent: () => boolean, scope?: DesktopAccountScope) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const accounts = await listRememberedDesktopAccounts();
+      if (!isCurrent()) return;
+      setRememberedAccounts(accounts);
+      if (scope) setSelectedAccountId(accounts.find((account) => sameAccount(account.scope, scope))?.id ?? null);
+    } catch {
+      // 保存和撤销已经各自返回结果；索引刷新失败不改变当前在线会话。
+    }
+  }, []);
+
   const syncLoginOfflineAccess = useCallback(async (
     credentials: StoredDesktopCredentials,
     result: LoginResult,
@@ -68,7 +126,7 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
         setOfflineAccess(access);
         setOfflineAccessMessage(`已允许本机离线解锁至 ${new Date(access.expiresAt).toLocaleString("zh-CN")}。授权只保护本机草稿，上传和获取任务仍须在线登录。`);
       } else {
-        await revokeOfflineAccess(sessionKey);
+        await revokeOfflineAccess({ server: credentials.server_url, tenantId: result.user.tenant_id, actorId: result.user.id }, sessionKey);
         if (!isCurrent()) return false;
         setOfflineAccess(null);
         setOfflineAccessMessage("本次未启用跨重启离线解锁；可勾选后重新登录建立授权。");
@@ -84,18 +142,21 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
   const performLogin = useCallback(async (
     credentials: StoredDesktopCredentials,
     persistence: CredentialPersistence,
-    allowOffline = enableOfflineAccess
+    options: { allowOffline?: boolean; expectedScope?: DesktopAccountScope | null; migrateLegacy?: boolean }
   ) => {
     try { credentials = { ...credentials, server_url: normalizeBaseUrl(credentials.server_url) }; }
     catch (error) { setAuthError(getUserErrorMessage(error, "学校服务器地址无效，请修改后重试。")); return false; }
     const attempt = ++loginAttemptRef.current;
+    const isCurrent = () => attempt === loginAttemptRef.current;
     setAuthError(null);
+    const previousScope = accountScopeRef.current;
+    if (previousScope && (!options.expectedScope || !sameAccount(options.expectedScope, previousScope))) {
+      // 切换账号失败后，登录页也不能沿用上一会话的快捷解锁入口。
+      setOfflineAccess(null);
+      setOfflineAccessMessage(null);
+    }
+    clearLocalIdentity();
     setIsLoggingIn(true);
-    setOfflineUnlocked(false);
-    setToken(null);
-    setUser(null);
-    setDurableSessionKey(null);
-    setAuthenticatedServerUrl(null);
     try {
       await clearDurableSession();
       if (attempt !== loginAttemptRef.current) return false;
@@ -104,26 +165,40 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
         username: credentials.username.trim(),
         password: credentials.password
       });
-      if (attempt !== loginAttemptRef.current) return false;
+      if (!isCurrent()) return false;
+      const scope = { server: credentials.server_url, tenantId: result.user.tenant_id, actorId: result.user.id };
+      if (options.expectedScope && !sameAccount(options.expectedScope, scope)) {
+        // 登录名可能已改绑到其他人；保存的密码只能恢复原账号。
+        void logout(new DesktopApiClient({ baseUrl: scope.server, getToken: () => result.access_token })).catch(() => undefined);
+        throw new Error("保存的登录信息与服务器返回的账号不一致，请手动登录。");
+      }
       // 在线认证与本机账号绑定都完成后才发布身份，旧登录的结果不能安装到新账号。
       const sessionKey = await bindDurableSession(credentials.server_url, result.user.tenant_id, result.user.id);
-      if (attempt !== loginAttemptRef.current) return false;
+      if (!isCurrent()) return false;
+      accountScopeRef.current = scope;
       setServerUrl(credentials.server_url);
       setConfirmedServerUrl(credentials.server_url);
       setAuthenticatedServerUrl(credentials.server_url);
       setTenantCode(credentials.tenant_code.trim());
       setUsername(credentials.username.trim());
       setToken(result.access_token);
+      setSessionExpired(false);
       setDurableSessionKey(sessionKey);
       setExpiresAt(result.expires_at);
       setUser(result.user);
-      if (!await syncLoginOfflineAccess(credentials, result, sessionKey, allowOffline, () => attempt === loginAttemptRef.current)) return false;
-      await persistLoginCredentials(credentials, persistence);
+      if (options.allowOffline !== undefined
+        && !await syncLoginOfflineAccess(credentials, result, sessionKey, options.allowOffline, isCurrent)) return false;
+      await persistLoginCredentials(credentials, persistence, scope, sessionKey, isCurrent, options.migrateLegacy);
+      if (!isCurrent()) return false;
+      await refreshRememberedAccounts(isCurrent, scope);
+      if (!isCurrent()) return false;
       await logEvent("info", "login succeeded", `${result.user.username}@${result.user.tenant_code}`);
-      return true;
+      // 日志也可能晚于会话失效，旧登录的成功结果不能再发起导航。
+      return isCurrent();
     } catch (error) {
       if (attempt !== loginAttemptRef.current) return false;
       await clearDurableSession().catch(() => undefined);
+      if (!isCurrent()) return false;
       const message = getUserErrorMessage(error, "登录请求失败");
       setAuthError(message);
       await logEvent("error", "login failed", message);
@@ -134,12 +209,88 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
         setIsLoggingIn(false);
       }
     }
-  }, [enableOfflineAccess, logEvent, persistLoginCredentials, syncLoginOfflineAccess, setConfirmedServerUrl, setPassword, setServerUrl, setTenantCode, setUsername]);
+  }, [clearLocalIdentity, logEvent, persistLoginCredentials, refreshRememberedAccounts, syncLoginOfflineAccess, setConfirmedServerUrl, setPassword, setServerUrl, setTenantCode, setToken, setUsername]);
 
   const handleLogin = useCallback(() => logoutInProgressRef.current ? Promise.resolve(false) : performLogin(
     { server_url: serverUrl, tenant_code: tenantCode, username, password },
-    loginCredentialPersistence(rememberLogin, credentialStoreReady)
-  ), [credentialStoreReady, password, performLogin, rememberLogin, serverUrl, tenantCode, username]);
+    loginCredentialPersistence(rememberLogin, credentialStoreReady),
+    { allowOffline: enableOfflineAccess, expectedScope: selectedAccount?.scope }
+  ), [credentialStoreReady, enableOfflineAccess, password, performLogin, rememberLogin, selectedAccount, serverUrl, tenantCode, username]);
+
+  const publishRememberedSelection = useCallback((account: RememberedDesktopAccount | undefined) => {
+    setSelectedAccountId(account?.id ?? null);
+    setPassword("");
+    setRememberLogin(account?.savedLogin ?? false);
+    const access = account?.offlineAccess ?? null;
+    setOfflineAccess(access);
+    setEnableOfflineAccess(Boolean(access));
+    setOfflineAccessMessage(access
+      ? `本机可解锁 ${access.username}（${access.tenantCode}）的已保存草稿，有效至 ${new Date(access.expiresAt).toLocaleString("zh-CN")}。`
+      : null);
+    if (account) {
+      setServerUrl(account.serverUrl);
+      setTenantCode(account.tenantCode);
+      setUsername(account.username);
+    }
+  }, [setPassword, setRememberLogin, setServerUrl, setTenantCode, setUsername]);
+
+  const selectRememberedAccount = useCallback((id?: string) => {
+    if (logoutInProgressRef.current || accountScopeRef.current) return;
+    ++loginAttemptRef.current;
+    setIsLoggingIn(false);
+    setAuthError(null);
+    setCredentialStoreMessage(null);
+    publishRememberedSelection(rememberedAccounts.find((account) => account.id === id));
+  }, [publishRememberedSelection, rememberedAccounts, setCredentialStoreMessage]);
+
+  const editLoginField = (setField: Dispatch<SetStateAction<string>>): Dispatch<SetStateAction<string>> => (value) => {
+    // 手动改填学校或账号后，原账号的离线同意不应带到新账号。
+    if (accountScopeRef.current) {
+      // 保留这次会话正在使用的离线凭据，续期仍绑定原账号。
+      setSelectedAccountId(null);
+      setRememberLogin(false);
+      setEnableOfflineAccess(false);
+    } else if (selectedAccountId) {
+      selectRememberedAccount();
+    }
+    setField(value);
+  };
+
+  const loginSavedAccount = useCallback(async (
+    account: RememberedDesktopAccount,
+    choice?: { keepLogin: boolean; allowOffline: boolean }
+  ) => {
+    if (!account.savedLogin || logoutInProgressRef.current) return false;
+    if (!navigator.onLine) {
+      setCredentialStoreMessage("当前离线，已暂停已保存账号的在线登录。"); return false;
+    }
+    const attempt = ++loginAttemptRef.current;
+    setIsLoggingIn(true);
+    try {
+      const stored = await loadStoredCredentials(account.id);
+      if (attempt !== loginAttemptRef.current) return false;
+      if (!stored) throw new Error("所选账号的登录信息已被清除。");
+      setCredentialStoreMessage("正在使用 Windows 系统凭据库保存的登录信息。");
+      const keepLogin = choice?.keepLogin ?? true;
+      const persistence = keepLogin ? (account.scope ? "none" : "save") : "delete";
+      // 旧密码在登录前没有已确认的账号，未勾选离线时保留该账号可能有的独立授权。
+      const allowOffline = account.scope
+        ? choice?.allowOffline ?? (account.offlineAccess ? true : undefined)
+        : choice?.allowOffline || undefined;
+      const success = await performLogin(stored, persistence, {
+        expectedScope: account.scope,
+        allowOffline,
+        migrateLegacy: keepLogin && !account.scope
+      });
+      if (success && account.scope && keepLogin) setCredentialStoreMessage("已使用 Windows 系统凭据库登录。");
+      return success;
+    } catch (error) {
+      if (attempt === loginAttemptRef.current) setCredentialStoreMessage(getUserErrorMessage(error, "本机已保存的登录信息读取失败。"));
+      return false;
+    } finally {
+      if (attempt === loginAttemptRef.current) setIsLoggingIn(false);
+    }
+  }, [performLogin, setCredentialStoreMessage]);
 
   useEffect(() => {
     if (autoLoginStartedRef.current) return;
@@ -150,30 +301,21 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
       return;
     }
     const initialAttempt = loginAttemptRef.current;
-    void Promise.all([loadStoredCredentials(), readOfflineAccess().catch((error) => {
-      setOfflineAccessMessage(getUserErrorMessage(error, "本机离线授权读取失败，请联网登录。")); return null;
-    })])
-      .then(async ([stored, access]) => {
+    void listRememberedDesktopAccounts()
+      .then(async (accounts) => {
         // 启动读取可能慢于教师手动登录；迟到的旧凭据不能把新账号改回启动时保存的账号。
         if (initialAttempt !== loginAttemptRef.current) return;
-        setOfflineAccess(access);
-        setEnableOfflineAccess(Boolean(access));
-        if (access) setOfflineAccessMessage(`本机可解锁 ${access.username}（${access.tenantCode}）的已保存草稿，有效至 ${new Date(access.expiresAt).toLocaleString("zh-CN")}。`);
+        setRememberedAccounts(accounts);
         setCredentialStoreReady(true);
-        if (!stored) {
+        if (accounts.length === 0) {
           setCredentialStoreMessage("Windows 系统凭据库可用，当前没有保存的登录信息。");
           return;
         }
-        setServerUrl(stored.server_url);
-        setTenantCode(stored.tenant_code);
-        setUsername(stored.username);
-        setRememberLogin(true);
-        if (!navigator.onLine) {
-          setCredentialStoreMessage("当前离线，自动登录已暂停。可使用有效本机授权解锁已保存草稿。"); return;
-        }
-        setCredentialStoreMessage("已从 Windows 系统凭据库读取登录信息，正在自动登录。");
-        if (await performLogin(stored, "none", Boolean(access))) {
-          setCredentialStoreMessage("已使用 Windows 系统凭据库自动登录。");
+        // 多个账号的设备需先选择账号，启动查询只向登录页返回显示信息。
+        if (accounts.length === 1) {
+          const account = accounts[0];
+          publishRememberedSelection(account);
+          if (account.savedLogin) await loginSavedAccount(account);
         }
       })
       .catch((error) => {
@@ -181,16 +323,17 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
         setCredentialStoreReady(false);
         setCredentialStoreMessage(getUserErrorMessage(error, "Windows 系统凭据库不可用；已停止自动登录。"));
       });
-  }, [performLogin, setCredentialStoreMessage, setCredentialStoreReady, setRememberLogin, setServerUrl, setTenantCode, setUsername]);
+  }, [loginSavedAccount, publishRememberedSelection, setCredentialStoreMessage, setCredentialStoreReady]);
 
   const handleUnlockOffline = useCallback(async () => {
-    if (!offlineAccess || isLoggingIn || logoutInProgressRef.current) return false;
+    if (!offlineAccess || accountScopeRef.current || isLoggingIn || logoutInProgressRef.current) return false;
     const attempt = ++loginAttemptRef.current;
     setAuthError(null); setIsLoggingIn(true);
     try {
       const result = await unlockOfflineAccess(offlineAccess);
       if (attempt !== loginAttemptRef.current) return false;
       const access = result.access;
+      accountScopeRef.current = { server: access.server, tenantId: access.tenantId, actorId: access.actorId };
       setServerUrl(access.server); setAuthenticatedServerUrl(access.server);
       setTenantCode(access.tenantCode); setUsername(access.username);
       // 本机身份只用于账号隔离，不携带服务端权限或 bearer；网络操作仍由 token 门禁拒绝。
@@ -203,7 +346,7 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
       if (attempt !== loginAttemptRef.current) return false;
       setAuthError(getUserErrorMessage(error, "本机解锁失败，请联网登录后续期。")); return false;
     } finally { if (attempt === loginAttemptRef.current) setIsLoggingIn(false); }
-  }, [isLoggingIn, offlineAccess, setServerUrl, setTenantCode, setUsername]);
+  }, [isLoggingIn, offlineAccess, setServerUrl, setTenantCode, setToken, setUsername]);
 
   useEffect(() => {
     if (!offlineUnlocked || !offlineAccess) return;
@@ -250,7 +393,7 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
           authorizedAt: new Date().toISOString(), expiresAt: result.expires_at }, sessionKey);
       } catch (error) { accessError = getUserErrorMessage(error, "本机离线授权续期失败"); }
       if (!isCurrent()) return false;
-      setToken(result.access_token); setDurableSessionKey(sessionKey); setExpiresAt(result.expires_at); setUser(result.user); setOfflineUnlocked(false);
+      setToken(result.access_token); setSessionExpired(false); setDurableSessionKey(sessionKey); setExpiresAt(result.expires_at); setUser(result.user); setOfflineUnlocked(false);
       if (access) setOfflineAccess(access);
       setOfflineAccessMessage(accessError ? `已重新在线登录，可加密保存当前输入；${accessError}，重启离线恢复前请重试续期。`
         : `本账号已续期至 ${new Date(access!.expiresAt).toLocaleString("zh-CN")}；当前评分输入保留，请加密保存草稿。`);
@@ -262,27 +405,60 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
       renewalInProgressRef.current = false;
       if (attempt === loginAttemptRef.current) { setPassword(""); setIsLoggingIn(false); }
     }
-  }, [isLoggingIn, offlineAccess, setPassword]);
+  }, [isLoggingIn, offlineAccess, setPassword, setToken]);
 
   const forgetStoredLogin = useCallback(async () => {
+    if (logoutInProgressRef.current || isLoggingIn) return;
+    const activeScope = accountScopeRef.current;
+    const reference = activeScope ?? (selectedAccount ? { id: selectedAccount.id } : null);
+    if (!reference) return;
+    const scope = activeScope ?? selectedAccount?.scope;
+    const attempt = ++loginAttemptRef.current;
+    const isCurrent = () => attempt === loginAttemptRef.current;
+    let cleanupError: string | null = null;
     try {
-      await deleteStoredCredentials();
-      if (isTauriRuntime()) { await revokeOfflineAccess(); setOfflineAccess(null); }
-      if (offlineUnlocked) {
-        await clearDurableSession(); setOfflineUnlocked(false); setUser(null); setDurableSessionKey(null); setAuthenticatedServerUrl(null); setExpiresAt(null);
+      if (scope) {
+        try {
+          if (offlineUnlocked) {
+            // 离线工作台退出与授权撤销由同一原生操作处理，撤销失败也应先锁住本机草稿。
+            clearLocalIdentity();
+            await clearDurableSession(scope);
+          } else {
+            await revokeOfflineAccess(scope, durableSessionKey ?? undefined);
+          }
+          if (isCurrent()) {
+            setOfflineAccess(null);
+            setEnableOfflineAccess(false);
+            setOfflineAccessMessage(null);
+          }
+        } catch (error) {
+          cleanupError = getUserErrorMessage(error, "本机离线授权撤销失败。");
+        }
       }
-      setRememberLogin(false);
-      setCredentialStoreMessage("已从 Windows 系统凭据库清除保存的登录信息。");
-    } catch (error) {
-      setCredentialStoreMessage(getUserErrorMessage(error, "系统凭据清除失败。"));
+      try {
+        // 密码和离线授权独立保存，其中一项失败时仍应尝试清除另一项。
+        await deleteStoredCredentials(reference);
+      } catch (error) {
+        cleanupError ??= getUserErrorMessage(error, "系统凭据清除失败。");
+      }
+      if (isCurrent()) {
+        if (!cleanupError) {
+          setRememberLogin(false);
+          setSelectedAccountId(null);
+        }
+        setCredentialStoreMessage(cleanupError ?? "已从 Windows 系统凭据库清除本账号保存的登录信息。");
+      }
+    } finally {
+      await refreshRememberedAccounts(isCurrent);
     }
-  }, [offlineUnlocked, setCredentialStoreMessage, setRememberLogin]);
+  }, [clearLocalIdentity, durableSessionKey, isLoggingIn, offlineUnlocked, refreshRememberedAccounts, selectedAccount, setCredentialStoreMessage, setRememberLogin]);
 
   const handleLogout = useCallback(async () => {
     if (logoutInProgressRef.current) return;
     logoutInProgressRef.current = true;
     setIsLoggingOut(true);
-    ++loginAttemptRef.current;
+    const attempt = ++loginAttemptRef.current;
+    const currentScope = accountScopeRef.current;
     const currentToken = token;
     const currentServerUrl = authenticatedServerUrl ?? serverUrl;
     let revokeError: string | null = null;
@@ -298,38 +474,40 @@ export function useDesktopSession(defaultServer: string, logEvent: LogEvent) {
     } finally {
       window.clearTimeout(timeout);
       // 服务端吊销超时也必须清空本机身份；吊销是否成功单独提示，不能阻止用户退出本机。
-      setToken(null);
-      setOfflineUnlocked(false);
-      setUser(null);
-      setDurableSessionKey(null);
-      setAuthenticatedServerUrl(null);
-      setExpiresAt(null);
-      setIsLoggingIn(false);
+      clearLocalIdentity();
+      setPassword("");
+      setOfflineAccess(null);
+      setEnableOfflineAccess(false);
+      setOfflineAccessMessage(null);
+      setCredentialStoreMessage(null);
       try {
-        await clearDurableSession();
+        await clearDurableSession(currentScope ?? undefined);
       } catch (error) {
         clearError = getUserErrorMessage(error, "本地会话清理失败");
       }
-      // 会话清理失败也继续撤销跨重启授权，避免下一次启动仍能解锁刚退出的账号。
-      if (isTauriRuntime()) {
-        try { await revokeOfflineAccess(); setOfflineAccess(null); }
-        catch (error) { clearError = getUserErrorMessage(error, "本机离线授权撤销失败"); }
-      }
+      setSelectedAccountId(null);
+      setRememberLogin(false);
+      await refreshRememberedAccounts(() => loginAttemptRef.current === attempt);
       setAuthError(logoutErrorMessage(clearError, revokeError));
       await logEvent(revokeError || clearError ? "warning" : "info", revokeError || clearError ? "session logout incomplete" : "session logged out", clearError ?? revokeError ?? undefined).catch(() => undefined);
       setIsLoggingOut(false);
       logoutInProgressRef.current = false;
     }
-  }, [authenticatedServerUrl, logEvent, serverUrl, token]);
+  }, [authenticatedServerUrl, clearLocalIdentity, logEvent, refreshRememberedAccounts, serverUrl, setCredentialStoreMessage, setPassword, setRememberLogin, token]);
 
   const checkSession = useDesktopSessionVerification({ client, token, user, loginAttemptRef, setAuthError,
-    setToken, setUser, setDurableSessionKey, setAuthenticatedServerUrl, logEvent });
+    clearLocalIdentity, setUser, logEvent });
 
   return {
-    client, serverUrl, setServerUrl, confirmServerUrl, tenantCode, setTenantCode, username, setUsername,
+    client, serverUrl, setServerUrl: editLoginField(setServerUrl), confirmServerUrl,
+    tenantCode, setTenantCode: editLoginField(setTenantCode), username, setUsername: editLoginField(setUsername),
     password, setPassword, rememberLogin, setRememberLogin, credentialStoreMessage,
-    credentialStoreReady, token, expiresAt, user, authError, isLoggingIn, isLoggingOut,
+    credentialStoreReady, token, expiresAt, user, authError, sessionExpired, isLoggingIn, isLoggingOut,
     enableOfflineAccess, setEnableOfflineAccess, offlineAccess, offlineAccessMessage, offlineUnlocked, handleUnlockOffline,
+    rememberedAccounts, selectedAccount, selectRememberedAccount,
+    handleSavedLogin: () => selectedAccount && !accountScopeRef.current
+      ? loginSavedAccount(selectedAccount, { keepLogin: rememberLogin, allowOffline: enableOfflineAccess })
+      : Promise.resolve(false),
     handleRenewOfflineAccess,
     // 编辑器按已认证账号挂载，租约续期只替换读写凭证；换账号仍会创建新的编辑器。
     editorAccountKey: user && authenticatedServerUrl ? JSON.stringify([authenticatedServerUrl, user.tenant_id, user.id]) : "",

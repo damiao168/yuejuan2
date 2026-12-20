@@ -1,5 +1,25 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { createGradingWorkbenchMockState, installGradingWorkbenchMocks, subjectFixtures } from "../fixtures/gradingWorkbenchMocks";
+
+async function chooseTaskStatus(filter: Locator, label: string) {
+  await filter.press("ArrowDown");
+  await expect(filter).toHaveAttribute("aria-expanded", "true");
+  await expect(filter).toHaveAttribute("aria-activedescendant", /.+/);
+
+  // 虚拟列表滚动时会移动选项。用当前高亮名称确认键盘选择，避免落在相邻状态上。
+  const visited = new Set<string>();
+  for (;;) {
+    const id = await filter.getAttribute("aria-activedescendant");
+    if (!id || visited.has(id)) throw new Error(`任务状态列表中没有找到「${label}」`);
+    visited.add(id);
+    const option = filter.page().locator(`[id="${id}"]`);
+    if (await option.getAttribute("aria-label") === label) break;
+    await filter.press("ArrowDown");
+    await expect(filter).not.toHaveAttribute("aria-activedescendant", id);
+  }
+  await filter.press("Enter");
+  await expect(filter).toHaveAttribute("aria-expanded", "false");
+}
 
 test("120 份任务跨三页确认提交并翻页到最后，进度与下一份无重复遗漏", async ({ page }) => {
   test.setTimeout(420_000);
@@ -98,13 +118,11 @@ test("任务转派后重新分页，筛选与服务端进度同步", async ({ pa
 
   await page.getByRole("button", { name: "任务", exact: true }).click();
   const statusFilter = taskDrawer.getByRole("combobox", { name: "任务状态", exact: true });
-  await statusFilter.press("ArrowDown");
-  await page.getByText("已提交", { exact: true }).last().click({ timeout: 5_000 });
+  await chooseTaskStatus(statusFilter, "已提交");
   await expect(taskDrawer.locator(".grading-task-item")).toHaveCount(1);
   await expect(taskDrawer.locator(".grading-task-item")).toContainText("fixture-01");
 
-  await statusFilter.press("ArrowDown");
-  await page.getByText("可处理", { exact: true }).last().click({ timeout: 5_000 });
+  await chooseTaskStatus(statusFilter, "可处理");
   await expect(taskDrawer.locator(".grading-task-item")).toHaveCount(118);
   await expect(page.locator(".grading-work-title")).toContainText("已完成 1/119");
 });

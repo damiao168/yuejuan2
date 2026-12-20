@@ -1,10 +1,12 @@
 package modelgovernance
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 func (h *Handler) ListSandboxApprovals(w http.ResponseWriter, r *http.Request) {
@@ -12,7 +14,8 @@ func (h *Handler) ListSandboxApprovals(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := h.store.ListSandboxApprovals(r.Context(), tenantID)
+	// 平台代管通过授权后只为存储调用绑定目标租户，审计仍使用登录身份。
+	items, err := h.store.ListSandboxApprovals(db.WithTenant(r.Context(), tenantID), tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "sandbox_approval_list_failed", "failed to list sandbox approvals")
 		return
@@ -38,7 +41,7 @@ func (h *Handler) CreateSandboxApproval(w http.ResponseWriter, r *http.Request) 
 	if tenantID != user.TenantID {
 		actorID = ""
 	}
-	item, err := h.store.CreateSandboxApproval(r.Context(), tenantID, actorID, input)
+	item, err := h.store.CreateSandboxApproval(db.WithTenant(r.Context(), tenantID), tenantID, actorID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "sandbox_approval_create_failed", "failed to create sandbox approval")
 		return
@@ -72,7 +75,7 @@ func (h *Handler) RevokeSandboxApproval(w http.ResponseWriter, r *http.Request) 
 		actorID = ""
 	}
 	item, err := h.store.RevokeSandboxApproval(
-		r.Context(), tenantID, actorID, r.PathValue("id"), input.Reason,
+		db.WithTenant(r.Context(), tenantID), tenantID, actorID, r.PathValue("id"), input.Reason,
 	)
 	if err != nil {
 		writeStoreError(w, r, err, "sandbox_approval_revoke_failed", "failed to revoke sandbox approval")
@@ -91,7 +94,8 @@ func (h *Handler) ListModelApprovals(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := h.store.ListModelApprovals(r.Context(), tenantID)
+	// 平台代管已通过目标租户授权，审批查询使用该租户的连接作用域。
+	items, err := h.store.ListModelApprovals(db.WithTenant(r.Context(), tenantID), tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_approval_list_failed", "failed to list model approvals")
 		return
@@ -117,7 +121,8 @@ func (h *Handler) CreateModelApproval(w http.ResponseWriter, r *http.Request) {
 	if tenantID != user.TenantID {
 		actorID = ""
 	}
-	item, err := h.store.CreateModelApproval(r.Context(), tenantID, actorID, input)
+	// 创建审批及其触发器都要读取目标学校的评估来源，审计仍记录登录人。
+	item, err := h.store.CreateModelApproval(db.WithTenant(r.Context(), tenantID), tenantID, actorID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_approval_create_failed", "failed to create model approval")
 		return
@@ -154,7 +159,7 @@ func (h *Handler) RevokeModelApproval(w http.ResponseWriter, r *http.Request) {
 		actorID = ""
 	}
 	item, err := h.store.RevokeModelApproval(
-		r.Context(), tenantID, actorID, r.PathValue("id"), input,
+		db.WithTenant(r.Context(), tenantID), tenantID, actorID, r.PathValue("id"), input,
 	)
 	if err != nil {
 		writeStoreError(w, r, err, "model_approval_revoke_failed", "failed to revoke model approval")

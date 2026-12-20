@@ -13,7 +13,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
   useInfiniteQuery: () => ({ data: { pages: [{ total_count: 4, items: [...["processable", "submitted", "archived"].map(state => ({ id: state, task_id: `task-${state}`, state, exam_id: "exam", exam_name: "合成考试", question_no: "1", anonymous_code: state })), { id: "other", task_id: "task/other", state: "processable", exam_id: "other-exam", exam_name: "另一场考试", question_no: "2" }] }] } })
 }));
-vi.mock("../../../../components/InternalRouteButton", () => ({ InternalRouteButton: ({ children, href, onClick }: { children: ReactNode; href: string; onClick: (event: MouseEvent<HTMLAnchorElement>) => void }) => <a href={href} onClick={event => { onClick(event); if (!event.defaultPrevented) navigation(href); event.preventDefault(); }}>{children}</a> }));
+vi.mock("../../../../components/common/InternalRouteButton", () => ({ InternalRouteButton: ({ children, href, onClick }: { children: ReactNode; href: string; onClick: (event: MouseEvent<HTMLAnchorElement>) => void }) => <a href={href} onClick={event => { onClick(event); if (!event.defaultPrevented) navigation(href); event.preventDefault(); }}>{children}</a> }));
 vi.mock("antd", () => ({
   App: { useApp: () => ({ modal: { confirm: vi.fn() } }) },
   Drawer: ({ children }: { children: ReactNode }) => <div>{children}</div>,

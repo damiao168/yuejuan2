@@ -255,13 +255,16 @@ export const examWorkspaceRoute: AppRoute = {
   experiences: { admin: { title: "考试工作区", group: "考试组织" } }
 };
 
-export const examWorkspaceSections: Record<ProductExperience, readonly string[]> = {
+export const examWorkspaceSections = {
   admin: ["overview", "students", "paper", "questions", "template", "capture", "processing", "grading", "quality", "scores", "appeals", "reports", "settings"],
   teacher: [], auditor: [], student: []
-};
+} as const satisfies Record<ProductExperience, readonly string[]>;
 
-export function hasExamWorkspaceSectionAccess(experience: ProductExperience, section: string): boolean {
-  return examWorkspaceSections[experience].includes(section);
+export type ExamWorkspaceSection = (typeof examWorkspaceSections)[ProductExperience][number];
+
+export function hasExamWorkspaceSectionAccess(experience: ProductExperience, section: string): section is ExamWorkspaceSection {
+  const sections: readonly string[] = examWorkspaceSections[experience];
+  return sections.includes(section);
 }
 
 export const forbiddenRoute: AppRoute = {

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_by": "python scripts/evals/check_template_analysis_prompt_manifest.py --write",
+  "generated_by": "python -m lab.evals.template_analysis.check_template_analysis_prompt_manifest --write",
   "default_prompt_variant": "v7-evidence",
   "system_prompt_encoding": "UTF-8",
   "reference_schema": {

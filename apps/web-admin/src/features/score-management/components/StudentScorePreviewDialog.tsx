@@ -5,9 +5,9 @@ import {
   type ScoreRelease, type ScoreReleaseDetail, type StudentScorePreviewResult
 } from "../../../api/scoreReleases";
 import { getUserErrorMessage } from "../../../api/client";
-import { MathMarkdown } from "../../../components/MathMarkdown";
+import { MathMarkdown } from "../../../components/common/MathMarkdown";
 import { visibleReleaseContent } from "../hooks/useScoreReleaseWorkflow";
-import "./student-score-preview.css";
+import styles from "./student-score-preview.module.css";
 
 function StudentScorePreviewStatistics({ reference }: Readonly<{ reference: NonNullable<StudentScorePreviewResult["reference"]> }>) {
   if (!reference.statistics_available) {
@@ -44,13 +44,13 @@ function studentPreviewCurrentVersionText(releaseVersion: number, currentVersion
 
 export function StudentScorePreviewContent({ result }: Readonly<{ result: StudentScorePreviewResult }>) {
   const reference = result.reference;
-  return <div className="student-score-preview-content">
+  return <div className={styles.content}>
     <h3>冻结成绩 V{result.release_version} · {result.total_score} / {result.max_score} 分</h3>
     {reference ? <section aria-label="公开成绩统计">
       <h4>本版本考试统计 · {reference.sample_size} 人</h4>
       <StudentScorePreviewStatistics reference={reference} />
     </section> : null}
-    {result.questions ? result.questions.map((question) => <section key={question.question_id} className="student-score-preview-question">
+    {result.questions ? result.questions.map((question) => <section key={question.question_id} className={styles.question}>
       <h4>第 {question.question_no} 题 · {question.score} / {question.max_score} 分</h4>
       {result.appeal_window.open ? <p><strong>申请本题成绩复核</strong> · 正式发布后，学生在本题详情选择复核原因、填写说明，再确认提交。</p> : null}
       {question.stem ? <><strong>题目原文</strong><MathMarkdown>{question.stem}</MathMarkdown></> : null}
@@ -145,7 +145,7 @@ export function StudentScorePreviewDialog({ release, currentVersion, portalUrl, 
       : <Alert type="warning" showIcon message="待发布成绩已更新" description="请核对更新后的成绩。确认后系统只发布你刚核对的版本。" /> : null}
     <p>公开策略：{visibleItems.join("、") || "仅总分"}</p>
     <p>学生端入口{portalUrl ? <> · <a href={portalUrl} target="_blank" rel="noreferrer">{portalUrl}</a></> : " · 尚未配置入口链接，请使用学校发放的学生端地址"}</p>
-    {loading ? <Spin tip="正在读取冻结学生名单"><div style={{ minHeight: 70 }} /></Spin> : <div className="student-score-preview-student-selector">
+    {loading ? <Spin tip="正在读取冻结学生名单"><div style={{ minHeight: 70 }} /></Spin> : <div className={styles.studentSelector}>
       <label htmlFor="score-preview-student">选择冻结名单中的学生</label>
       <Select id="score-preview-student" showSearch optionFilterProp="label" placeholder="选择学生" value={studentId || undefined} options={studentOptions} onChange={(nextStudentId) => {
         // 切换后立即禁用确认，避免在下一次异步预览开始前点击旧学生的确认按钮。

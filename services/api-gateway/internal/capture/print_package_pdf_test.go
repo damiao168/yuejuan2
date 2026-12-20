@@ -2,6 +2,9 @@ package capture
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -81,4 +84,43 @@ func TestRenderStudentPrintPackageRejectsInvalidLedger(t *testing.T) {
 	if _, _, err := RenderStudentPrintPackage(StudentPrintPackage{}); err == nil {
 		t.Fatal("empty print ledger must be rejected")
 	}
+}
+
+type printPackageTestOutput func([]byte) (int, error)
+
+func (out printPackageTestOutput) Write(data []byte) (int, error) { return out(data) }
+
+func TestWriteStudentPrintPackageRejectsPartialArtifact(t *testing.T) {
+	pkg := printDownloadFixture()
+	pkg.background = samplePrintBackground(t)
+
+	t.Run("incomplete write", func(t *testing.T) {
+		// 写入 PDF 对象开头时，底层库可能忽略这一次短写。后续写入即使可用也不能返回摘要。
+		failed := false
+		out := printPackageTestOutput(func(data []byte) (int, error) {
+			if !failed && bytes.HasSuffix(data, []byte(" 0 obj\n")) {
+				failed = true
+				return len(data) / 2, nil
+			}
+			return len(data), nil
+		})
+		size, digest, err := writeStudentPrintPackage(t.Context(), out, pkg)
+		if !errors.Is(err, io.ErrShortWrite) || size != 0 || digest != "" {
+			t.Fatalf("size=%d digest=%q error=%v", size, digest, err)
+		}
+	})
+	t.Run("canceled after writing", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var written int
+		out := printPackageTestOutput(func(data []byte) (int, error) {
+			written += len(data)
+			cancel()
+			return len(data), nil
+		})
+		size, digest, err := writeStudentPrintPackage(ctx, out, pkg)
+		if written == 0 || !errors.Is(err, context.Canceled) || size != 0 || digest != "" {
+			t.Fatalf("written=%d size=%d digest=%q error=%v", written, size, digest, err)
+		}
+	})
 }

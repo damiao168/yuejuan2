@@ -8,7 +8,11 @@ import (
 func TestMain(m *testing.M) {
 	// 配置测试显式注入合成密钥；产品默认配置仍必须拒绝缺失密钥。
 	_ = os.Setenv("EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY", "synthetic-test-only-model-key-32-characters")
+	_ = os.Unsetenv("EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY_FILE")
+	_ = os.Unsetenv("EDUGRADE_MODEL_CREDENTIAL_KEYS")
+	_ = os.Unsetenv("EDUGRADE_MODEL_CREDENTIAL_KEYS_FILE")
 	_ = os.Setenv("EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY", "synthetic-test-only-review-key-32-characters")
+	_ = os.Unsetenv("EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY_FILE")
 	os.Exit(m.Run())
 }
 

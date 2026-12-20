@@ -295,7 +295,11 @@ func TestPostgresGateEvidenceReadsUseStoredPolicyAndApprovalScope(t *testing.T) 
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	evidence := Evidence{TenantID: "tenant", ExamID: "exam", ReleaseID: "release", Phase: EvidencePublish, CreatedBy: "manager", CreatedAt: now,
 		Evaluation: Evaluation{Policy: Policy{ID: "policy", Version: "school-v2"}, BaseGate: scorerelease.Gate{Version: "A18", Passed: false, Blocking: []scorerelease.GateIssue{{Code: "question_coverage_incomplete", Blocking: true, Count: 2}}}}}
-	evidence.Hash = evidenceHash(evidence)
+	var err error
+	evidence.Hash, err = evidenceHash(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
 	payload, err := json.Marshal(evidence.Evaluation)
 	if err != nil {
 		t.Fatal(err)

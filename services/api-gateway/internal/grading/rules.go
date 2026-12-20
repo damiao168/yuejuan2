@@ -10,6 +10,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 var ErrRevisionConflict = errors.New("grading revision conflict")
@@ -87,12 +89,16 @@ RETURNING id::text, tenant_id::text, exam_id::text, question_id::text, version,
 }
 
 func (s *PostgresStore) ListScoringRules(ctx context.Context, tenantID, questionID string) ([]ScoringRule, error) {
+	// 旧文本查询只匹配规范 UUID。空值和非规范写法继续返回空列表。
+	if !db.IsCanonicalUUID(questionID) {
+		return []ScoringRule{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, question_id::text, version,
   rule_type, config, status, revision, content_hash, created_by::text,
   COALESCE(published_by::text, ''), published_at, created_at, updated_at
 FROM scoring_rule
-WHERE tenant_id = $1 AND question_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND question_id = $2::uuid AND deleted_at IS NULL
 ORDER BY version DESC
 `, tenantID, questionID)
 	if err != nil {
@@ -114,8 +120,11 @@ func (s *PostgresStore) UpdateScoringRule(ctx context.Context, tenantID, id stri
 	if input.ExpectedRevision < 1 || input.Config == nil {
 		return ScoringRule{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(id) {
+		return ScoringRule{}, ErrNotFound
+	}
 	var ruleType string
-	if err := s.db.QueryRowContext(ctx, `SELECT rule_type FROM scoring_rule WHERE tenant_id=$1 AND id::text=$2 AND status='draft' AND deleted_at IS NULL`, tenantID, id).Scan(&ruleType); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT rule_type FROM scoring_rule WHERE tenant_id=$1 AND id=$2::uuid AND status='draft' AND deleted_at IS NULL`, tenantID, id).Scan(&ruleType); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ScoringRule{}, ErrNotFound
 		}
@@ -127,7 +136,7 @@ func (s *PostgresStore) UpdateScoringRule(ctx context.Context, tenantID, id stri
 	config, hash, _ := marshalRule(ruleType, input.Config)
 	rule, err := scanScoringRule(s.db.QueryRowContext(ctx, `
 UPDATE scoring_rule SET config=$3, content_hash=$4, revision=revision+1, updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND status='draft' AND revision=$5 AND deleted_at IS NULL
+WHERE tenant_id=$1 AND id=$2::uuid AND status='draft' AND revision=$5 AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, exam_id::text, question_id::text, version,
   rule_type, config, status, revision, content_hash, created_by::text,
   COALESCE(published_by::text, ''), published_at, created_at, updated_at
@@ -139,6 +148,10 @@ RETURNING id::text, tenant_id::text, exam_id::text, question_id::text, version,
 }
 
 func (s *PostgresStore) PublishScoringRule(ctx context.Context, tenantID, id, actorID string) (ScoringRule, error) {
+	// 如果把无连字符或大写标识交给数据库转换，原来不能匹配的规则会被锁定和发布。
+	if !db.IsCanonicalUUID(id) {
+		return ScoringRule{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ScoringRule{}, err
@@ -149,7 +162,7 @@ func (s *PostgresStore) PublishScoringRule(ctx context.Context, tenantID, id, ac
 	var configRaw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT sr.question_id::text,sr.rule_type,sr.config,q.question_type,q.score::float8
 FROM scoring_rule sr JOIN question q ON q.tenant_id=sr.tenant_id AND q.id=sr.question_id AND q.deleted_at IS NULL AND q.status<>'deleted'
-WHERE sr.tenant_id=$1 AND sr.id::text=$2 AND sr.status='draft' AND sr.deleted_at IS NULL FOR UPDATE OF sr,q`, tenantID, id).Scan(&questionID, &ruleType, &configRaw, &questionType, &questionScore); err != nil {
+WHERE sr.tenant_id=$1 AND sr.id=$2::uuid AND sr.status='draft' AND sr.deleted_at IS NULL FOR UPDATE OF sr,q`, tenantID, id).Scan(&questionID, &ruleType, &configRaw, &questionType, &questionScore); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ScoringRule{}, ErrNotFound
 		}
@@ -163,12 +176,12 @@ WHERE sr.tenant_id=$1 AND sr.id::text=$2 AND sr.status='draft' AND sr.deleted_at
 	if !scoringRuleMatchesQuestion(ruleType, config, questionType, questionScore) {
 		return ScoringRule{}, ErrStaleScoringRule
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE scoring_rule SET status='retired', updated_at=now() WHERE tenant_id=$1 AND question_id::text=$2 AND status='published' AND deleted_at IS NULL`, tenantID, questionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE scoring_rule SET status='retired', updated_at=now() WHERE tenant_id=$1 AND question_id=$2::uuid AND status='published' AND deleted_at IS NULL`, tenantID, questionID); err != nil {
 		return ScoringRule{}, err
 	}
 	rule, err := scanScoringRule(tx.QueryRowContext(ctx, `
 UPDATE scoring_rule SET status='published', published_by=$3, published_at=now(), revision=revision+1, updated_at=now()
-WHERE tenant_id=$1 AND id::text=$2 AND status='draft' AND deleted_at IS NULL
+WHERE tenant_id=$1 AND id=$2::uuid AND status='draft' AND deleted_at IS NULL
 RETURNING id::text, tenant_id::text, exam_id::text, question_id::text, version,
   rule_type, config, status, revision, content_hash, created_by::text,
   COALESCE(published_by::text, ''), published_at, created_at, updated_at

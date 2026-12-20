@@ -17,13 +17,16 @@ func TestPostgresMixedDuplicateUploadGroupCanExitAndReplace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, db := captureRecoveryRemediationDB(t)
 			// 全部读写都使用随机 schema 的空表；仅复制正式结构，不能回退查询公共业务表。
-			for _, table := range []string{"exam", "capture_collection", "exam_answer_sheet_template_binding", "answer_sheet_template", "exam_candidate_snapshot", "submission_page", "capture_upload_session", "page_template_match_run", "answer_segment", "ai_grade", "human_grade", "question_grade", "final_grade", "subjective_grading_run", "scoring_run_item", "capture_operation", "submission_page_quality_run"} {
+			for _, table := range []string{"exam", "capture_collection", "exam_answer_sheet_template_binding", "answer_sheet_template", "exam_candidate_snapshot", "submission_page", "capture_upload_session", "page_template_match_run", "page_registration_correction", "answer_segment", "ai_grade", "human_grade", "question_grade", "final_grade", "subjective_grading_run", "scoring_run_item", "capture_operation", "submission_page_quality_run"} {
 				if _, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (LIKE public."+table+" INCLUDING ALL)"); err != nil {
 					t.Fatal(err)
 				}
 			}
 			tenant, actor, exam := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			if _, err := db.ExecContext(ctx, `INSERT INTO exam(id,tenant_id,school_id,name,subject,exam_type,total_score,status,grading_mode,publish_policy,created_by) VALUES($1,$2,$3,'Synthetic duplicate recovery','physics','',10,'collecting','human_review_required','manual_after_confirmation',$4)`, exam, tenant, uuid.NewString(), actor); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO capture_collection(tenant_id,exam_id) VALUES($1,$2)`, tenant, exam); err != nil {
 				t.Fatal(err)
 			}
 			store := NewPostgresStore(db)

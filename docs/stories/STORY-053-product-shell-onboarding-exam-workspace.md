@@ -93,7 +93,7 @@ Approved
 - `apps/web-admin/src/router/*`
 - `apps/web-admin/src/styles.css`
 - `docs/stories/README.md`
-- `scripts/check-story053-product-shell.mjs`
+- [历史工作台检查脚本](../../scripts/ci/archive/check-story053-product-shell.mjs)
 - 相关 Go/TypeScript/Playwright 测试
 
 ## Acceptance Criteria

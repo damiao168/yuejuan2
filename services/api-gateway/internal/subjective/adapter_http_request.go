@@ -78,14 +78,7 @@ func (a *HTTPAdapter) buildRequest(requestID string, input AdapterInput) (gradin
 // grading-agent 协议与评估领域使用相同的标准词汇。
 // 旧别名仅在此适配器边界接受，避免旧调用方将非标准值带入 agent 契约。
 func gradingAgentSubject(subject string) string {
-	switch strings.ToLower(strings.TrimSpace(subject)) {
-	case "math":
-		return "mathematics"
-	case "politics", "civics":
-		return "ethics_politics"
-	default:
-		return strings.ToLower(strings.TrimSpace(subject))
-	}
+	return canonicalGradingSubject(strings.ToLower(strings.TrimSpace(subject)))
 }
 
 func gradingAgentGradeLevel(stage string) string {

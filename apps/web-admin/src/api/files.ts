@@ -1,4 +1,5 @@
-import { apiClient, ApiClientError, type ApiErrorPayload } from "./client";
+import type { ApiBlobResponse } from "@edugrade/sdk";
+import { apiClient } from "./client";
 
 export interface FileAsset {
   id: string;
@@ -25,12 +26,7 @@ export interface FileUploadMetadata {
   submission_id?: string;
 }
 
-export interface FileDownload {
-  blob: Blob;
-  contentType: string;
-  filename?: string;
-  watermark?: string;
-}
+export type FileDownload = ApiBlobResponse;
 
 function fileForm(file: File, metadata: FileUploadMetadata) {
   const body = new FormData();
@@ -59,46 +55,9 @@ export async function uploadFile(file: File, metadata: FileUploadMetadata) {
 }
 
 export function uploadFileWithProgress(file: File, metadata: FileUploadMetadata, onProgress: (percent: number) => void) {
-  // XHR 用于报告请求体上传进度；到达 100% 仍需等待服务端响应后才算上传成功。
-  return new Promise<{ file: FileAsset }>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", apiClient.url("/api/v1/files"));
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("Accept", "application/json");
-    xhr.setRequestHeader("X-EduGrade-CSRF", "1");
-    xhr.setRequestHeader("Idempotency-Key", crypto.randomUUID());
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as { file: FileAsset });
-        } catch {
-          reject(new ApiClientError(xhr.status, "invalid_response", "文件上传响应无法解析"));
-        }
-        return;
-      }
-      reject(errorFromXHR(xhr));
-    };
-    xhr.onerror = () => reject(new ApiClientError(0, "network_error", "文件上传网络错误"));
-    xhr.send(fileForm(file, metadata));
-  });
+  return apiClient.upload<{ file: FileAsset }>("/api/v1/files", fileForm(file, metadata), onProgress);
 }
 
 export async function downloadFileBlob(fileId: string): Promise<FileDownload> {
   return apiClient.requestBlob(`/api/v1/files/${encodeURIComponent(fileId)}/download`);
-}
-
-function errorFromXHR(xhr: XMLHttpRequest) {
-  try {
-    const payload = JSON.parse(xhr.responseText) as ApiErrorPayload;
-    const code = payload.error?.code ?? payload.code ?? "request_failed";
-    const message = payload.error?.message ?? payload.message ?? xhr.statusText;
-    return new ApiClientError(xhr.status, code, message);
-  } catch {
-    return new ApiClientError(xhr.status, "request_failed", xhr.statusText);
-  }
 }

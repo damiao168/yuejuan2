@@ -3,9 +3,9 @@ import { Button, Segmented, Space, Tooltip } from "antd";
 import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { canSegmentAnswerImage, planImageReadingLayout } from "../imageReadingLayout";
 import type { AnswerEvidencePaneProps } from "./AnswerEvidencePane";
-import type { ReviewAnnotationCanvasControls } from "../../../../components/features/review-annotation";
+import type { ReviewAnnotationCanvasControls } from "../../../review-annotation";
 import { AnswerImageAnnotationLayer } from "./AnswerImageAnnotationLayer";
-import "./answer-image-reading.css";
+import styles from "./answer-image-reading.module.css";
 
 type Props = Pick<AnswerEvidencePaneProps, "scale" | "autoFit" | "imageSize" | "rotation" | "offset" | "dragging" | "viewportRef" | "onZoom" | "onFit" | "onPointerDown" | "onPointerMove" | "onPointerUp" | "onImageLoad" | "mathSelection"> & {
   source: string; label: string; helpId: string; questionType?: string; onResetView?: () => void; controls?: ReactNode; annotations?: ReviewAnnotationCanvasControls;
@@ -77,7 +77,7 @@ export function AdaptiveAnswerImage(props: Readonly<Props>) {
   const changeLayout = (next: "smart" | "whole") => { manualSelection.current = selectionKey; setLayout(next); onFit(); viewport.current?.scrollTo?.({ top: 0, left: 0 }); };
   const resetView = () => { manualSelection.current = selectionKey; setLayout("smart"); (props.onResetView ?? onFit)(); viewport.current?.scrollTo?.({ top: 0, left: 0 }); };
   const imageStyle: CSSProperties | undefined = imageSize ? { width: imageSize.width * scale, height: imageSize.height * scale } : undefined;
-  return <div className="answer-image-reading">
+  return <div className={`answer-image-reading ${styles.reading}`}>
     <div className="answer-reading-toolbar">
       <Space size={6} wrap>
         {props.controls}

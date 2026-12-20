@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type MemoryStore struct {
@@ -17,7 +19,7 @@ type MemoryStore struct {
 	devices          map[string]memoryDeviceBinding
 	riskEvents       []RiskEvent
 	wechatChallenges map[string]WechatLoginChallenge
-	wechatIdentities map[string]struct{ TenantID, UserID string }
+	wechatIdentities map[string]memoryWechatBinding
 	boundaries       map[string]ResourceBoundary
 	audits           []AuditRecord
 	auditSeq         int
@@ -36,13 +38,16 @@ func NewMemoryStore() *MemoryStore {
 		devices:          map[string]memoryDeviceBinding{},
 		riskEvents:       []RiskEvent{},
 		wechatChallenges: map[string]WechatLoginChallenge{},
-		wechatIdentities: map[string]struct{ TenantID, UserID string }{},
+		wechatIdentities: map[string]memoryWechatBinding{},
 		boundaries:       map[string]ResourceBoundary{},
 		audits:           []AuditRecord{},
 	}
 }
 
-func (s *MemoryStore) FindUserByID(_ context.Context, tenantID, userID string) (UserWithPassword, error) {
+func (s *MemoryStore) FindUserByID(ctx context.Context, tenantID, userID string) (UserWithPassword, error) {
+	if bound, ok := db.TenantFromContext(ctx); ok && bound != tenantID {
+		return UserWithPassword{}, ErrInvalidCredentials
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, user := range s.users {
@@ -92,7 +97,7 @@ func (s *MemoryStore) AddRole(tenantID string, role AssignableRole) {
 	s.roles[tenantID][role.Code] = role
 }
 
-func (s *MemoryStore) FindUserByLogin(_ context.Context, tenantCode string, username string) (UserWithPassword, error) {
+func (s *MemoryStore) FindUserByLogin(ctx context.Context, tenantCode string, username string) (UserWithPassword, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var found UserWithPassword
@@ -108,7 +113,7 @@ func (s *MemoryStore) FindUserByLogin(_ context.Context, tenantCode string, user
 		}
 	}
 	// 不同登录别名若命中多个人，拒绝登录，不能任意选择其中一个账户。
-	if matches != 1 {
+	if bound, ok := db.TenantFromContext(ctx); matches != 1 || (ok && bound != found.TenantID) {
 		return UserWithPassword{}, ErrInvalidCredentials
 	}
 	return found, nil

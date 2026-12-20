@@ -12,13 +12,10 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
-// startWorkerExhaustionRecovery 用网关进程的维护上下文扫描失败来源。所有结算仍按记录租户执行，
-// 也不依赖 Worker 继续轮询。关停时先取消扫描，数据库连接在它退出后才释放。
-func (i *Infrastructure) startWorkerExhaustionRecovery() {
-	ctx, cancel := context.WithCancel(db.WithTenantMaintenance(context.Background()))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+// startWorkerExhaustionRecovery 用后台进程的维护上下文扫描失败来源。所有结算仍按记录租户执行，
+// 也不依赖 Worker 继续轮询。关停前取消扫描并等待循环退出。
+func (i *Infrastructure) startWorkerExhaustionRecovery(workers *backgroundWorkers) {
+	workers.start("worker_exhaustion_recovery", func(ctx context.Context) {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		var after workerruntime.ExhaustedSourceTask
@@ -33,15 +30,6 @@ func (i *Infrastructure) startWorkerExhaustionRecovery() {
 				return
 			case <-ticker.C:
 			}
-		}
-	}()
-	i.cleanup = append(i.cleanup, func() error {
-		cancel()
-		select {
-		case <-done:
-			return nil
-		case <-time.After(5 * time.Second):
-			return context.DeadlineExceeded
 		}
 	})
 }

@@ -18,7 +18,7 @@ export function ObjectiveGridDrawer({ grid, imageURL, pageNo, readonly }: {
     extra={<Button type="primary" disabled={disabled || !grid.reviewed || (grid.partialDetection && !grid.partialReviewed) || Boolean(grid.validationError) || !grid.analysis} onClick={grid.apply}>应用到草稿</Button>}>
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       <Alert type="info" showIcon message="框住一个完整的选择题大区，选择本区全部题目，再定位填涂格"
-        description="“定位填涂格”查找每题 A/B/C/D 的实际位置；“识别题号”只读数字供核对，不会补格或自动关联。请核对题数和框的位置，漏检题目需另行补框。不同选项数的题目请分区处理。" />
+        description="“定位填涂格”查找每题 A/B/C/D 的实际位置；“识别题号”使用多模态模型读取题号，结果供人工核对。请核对题数和框的位置，漏检题目需另行补框。不同选项数的题目请分区处理。" />
       <label>本大区包含题目（含未识别到的题）
         <Select aria-label="本大区题目" mode="multiple" value={grid.questionIds} disabled={disabled} style={{ width: "100%" }}
           options={options} onChange={grid.changeQuestionIds} placeholder="对照原图选择本区全部题号，用于核对是否漏题" />

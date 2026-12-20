@@ -7,8 +7,9 @@ import { ApiClientError, getUserErrorMessage } from "../../../api/client";
 import type { AnswerSheetTemplate, LayoutRegion, TemplateLayout } from "../../../api/configuration";
 import type { PaperVersion, Question } from "../../../api/papers";
 import type { TemplateLayoutAction } from "./templateLayoutReducer";
-import { buildObjectiveGridRegions, isObjectiveQuestion, objectiveBoxesOverlap, orderObjectiveGroups, validObjectiveBox, type ObjectiveReadOrder } from "./objectiveGridGeometry";
+import { buildObjectiveGridRegions, containsObjectiveBox, isObjectiveQuestion, objectiveBoxesOverlap, orderObjectiveGroups, validObjectiveBox, type ObjectiveReadOrder } from "./objectiveGridGeometry";
 import { objectiveGridPageImage } from "./objectiveGridPageImage";
+import type { RemotePageAnalyzer } from "./analyzeTemplatePage";
 
 interface GridDraft {
   open: boolean; busy: boolean; ocrBusy: boolean; applying: boolean;
@@ -33,10 +34,11 @@ function detectionState(result?: ObjectiveGridAnalysis, expectedCount = 0) {
   return { blocked, partial: !blocked && (countMismatch || globalReasons.some(code => partialCodes.includes(code))) };
 }
 
-export function useObjectiveGrid({ selectedTemplate, revision, selectedPaper, pageNo, imageURL, readonly, layout, questions, pdfRef, dispatchLayout, onApplied }: {
+export function useObjectiveGrid({ selectedTemplate, revision, selectedPaper, pageNo, imageURL, readonly, layout, questions, pdfRef, dispatchLayout, analyzePage, onApplied }: {
   selectedTemplate?: AnswerSheetTemplate; revision: number; selectedPaper?: PaperVersion; pageNo: number; imageURL?: string;
   readonly: boolean; layout: TemplateLayout; questions: Question[]; pdfRef: RefObject<PDFDocumentProxy | undefined>;
   dispatchLayout: Dispatch<TemplateLayoutAction>;
+  analyzePage?: RemotePageAnalyzer;
   onApplied?: (block: AnalysisBox, pageNo: number) => void;
 }) {
   const { message, modal } = App.useApp();
@@ -48,7 +50,6 @@ export function useObjectiveGrid({ selectedTemplate, revision, selectedPaper, pa
   const generation = useRef(0);
   const mounted = useRef(true);
   const abort = useRef<AbortController | undefined>(undefined);
-  const stopOCR = useRef<(() => Promise<void>) | undefined>(undefined);
   const identity = `${selectedTemplate?.exam_id}:${selectedPaper?.id}:${selectedPaper?.file.hash_sha256}:${selectedTemplate?.id}:${revision}:${pageNo}:${readonly}:${questions.map(q => `${q.id}:${q.question_type}:${q.options?.length ?? 0}`).join("|")}`;
   const scope = useRef(identity);
   if (scope.current !== identity) { scope.current = identity; generation.current++; }
@@ -56,7 +57,7 @@ export function useObjectiveGrid({ selectedTemplate, revision, selectedPaper, pa
     draftRef.current = { ...draftRef.current, ...patch };
     setDraft(draftRef.current);
   };
-  const cancel = () => { generation.current++; abort.current?.abort(); void stopOCR.current?.(); pendingApply.current = undefined; };
+  const cancel = () => { generation.current++; abort.current?.abort(); pendingApply.current = undefined; };
   // 页码、来源、版本或权限变化后，本次框选和异步候选都不能套到另一张页面。
   // biome-ignore lint/correctness/useExhaustiveDependencies: identity 是完整的分析作用域，变化时清空候选并取消请求。
   useEffect(() => {
@@ -141,31 +142,26 @@ export function useObjectiveGrid({ selectedTemplate, revision, selectedPaper, pa
     const controller = new AbortController(); abort.current = controller;
     const current = () => scope.current === identity && generation.current === requestGeneration && draftRef.current.open;
     update({ ocrBusy: true, error: undefined, numberHints: undefined });
-    let ocr: Awaited<ReturnType<typeof import("./answerSheetOCR")["createAnswerSheetOCR"]>> | undefined;
     try {
-      const image = await objectiveGridPageImage(pdfRef.current, pageNo, imageURL);
+      if (!analyzePage) throw new Error("多模态题号识别尚未就绪，可继续手动关联题目");
+      const page = await pdfRef.current?.getPage(pageNo);
+      const { renderAnswerSheetPage } = await import("./renderAnswerSheetPage");
+      const canvas = await renderAnswerSheetPage(page, imageURL);
       if (!current()) return;
-      const crop = document.createElement("canvas");
-      crop.width = Math.max(1, Math.round(block.width * image.width)); crop.height = Math.max(1, Math.round(block.height * image.height));
-      const context = crop.getContext("2d");
-      if (!context) throw new Error("浏览器无法读取选择题局部图像");
-      context.drawImage(image.canvas, block.x * image.width, block.y * image.height, block.width * image.width, block.height * image.height, 0, 0, crop.width, crop.height);
-      const { createAnswerSheetOCR } = await import("./answerSheetOCR");
-      ocr = await createAnswerSheetOCR(controller.signal);
+      // 分析接口校验整页图像与来源版本。大区只用于筛选返回的题号，提示不会改动题号映射或填涂格。
+      const result = await analyzePage({ canvas, pageNo, frames: [block], signal: controller.signal });
       if (!current()) return;
-      stopOCR.current = ocr.terminate;
-      const words = await ocr.recognize(crop);
-      if (!current()) return;
-      const numbers = [...new Set(words.filter(word => word.confidence >= 55).flatMap(word => {
-        const matched = /^\(?(\d{1,3})\)?[.、:]?$/.exec(word.text.normalize("NFKC").trim());
-        return matched ? [matched[1]] : [];
-      }))];
-      update({ numberHints: numbers.length ? `读到题号提示：${numbers.join("、")}。仅供核对，不会定位填涂格或自动关联。` : "未读到可靠题号。此操作只读取数字，不会修复漏掉的填涂格；请对照原图选择题号。" });
+      if (result.processingSucceeded === false) {
+        update({ numberHints: result.notice ?? "多模态题号识别未完成，可继续手动关联题目" });
+        return;
+      }
+      const numbers = [...new Set(result.objectiveNumberHints?.filter(hint => containsObjectiveBox(block, hint.box)).map(hint => hint.questionNo))];
+      update({ numberHints: numbers.length ? `多模态识别题号：${numbers.join("、")}。请对照原图核对。`
+        : "本区未识别到可靠题号，请对照原图选择题号。" });
     } catch (error) {
-      if (current()) update({ numberHints: getUserErrorMessage(error, "题号辅助识别未完成，可继续手动关联题目") });
+      if (current()) update({ numberHints: getUserErrorMessage(error, "多模态题号识别未完成，可继续手动关联题目") });
     } finally {
-      await ocr?.terminate().catch(() => undefined);
-      if (current()) { stopOCR.current = undefined; update({ ocrBusy: false }); }
+      if (current()) update({ ocrBusy: false });
     }
   };
   const groups = orderObjectiveGroups(draft.analysis?.analysis.groups ?? [], draft.readOrder);

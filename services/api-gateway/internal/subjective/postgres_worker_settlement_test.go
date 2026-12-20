@@ -76,6 +76,14 @@ func TestPostgresWorkerCompletionKeepsGradeTaskAndRunInOneTransaction(t *testing
 					}
 					return nil
 				}
+				updated := run
+				updated.Status, updated.GradeID = RunSucceeded, grade.ID
+				update := imageQuery("UPDATE subjective_grading_run", gradingSQLRun(updated)...)
+				update.check = gradingSQLArgs(run.TenantID, run.ID, RunSucceeded, grade.ID, "", int64(1), nil)
+				if tc.failure == "run" {
+					update.err = injected
+				}
+				steps = append(steps, imageQuery("FROM scoring_ai_trial", false), insert, update)
 				closedTask := imageQuery("SET status = 'succeeded'", gradingSQLTask(run, workerruntime.StatusSucceeded, input.LeaseToken, run.ID, 1)...)
 				closedTask.check = func(_ string, args []driver.NamedValue) error {
 					var output map[string]any
@@ -87,21 +95,22 @@ func TestPostgresWorkerCompletionKeepsGradeTaskAndRunInOneTransaction(t *testing
 						output["worker_result_hash"] != resultHash || args[3].Value != input.ResultSchemaVersion {
 						return errors.New("worker completion was not bound to the persisted grade and full input")
 					}
+					var snapshot workerCompletionSnapshot
+					response, ok := output[workerCompletionSnapshotKey].(string)
+					if !ok || json.Unmarshal([]byte(response), &snapshot) != nil || snapshot.Run.Status != RunSucceeded ||
+						snapshot.Run.GradeID != grade.ID || snapshot.Grade.ID != grade.ID {
+						return errors.New("worker receipt did not freeze the committed run and grade")
+					}
 					return nil
 				}
 				if tc.failure == "task" {
 					closedTask.err = injected
 				}
-				steps = append(steps, imageQuery("FROM scoring_ai_trial", false), insert, lockedTask, clock, closedTask)
-				if tc.failure != "task" {
-					updated := run
-					updated.Status, updated.GradeID = RunSucceeded, grade.ID
-					update := imageQuery("UPDATE subjective_grading_run", gradingSQLRun(updated)...)
-					update.check = gradingSQLArgs(run.TenantID, run.ID, RunSucceeded, grade.ID, "", int64(1), nil)
-					if tc.failure == "run" {
-						update.err = injected
+				if tc.failure != "run" {
+					steps = append(steps, lockedTask, clock, closedTask)
+					if tc.failure != "task" {
+						steps = append(steps, imageSQLStep{kind: "exec", contains: "UPDATE agent_worker_task_attempt"})
 					}
-					steps = append(steps, imageSQLStep{kind: "exec", contains: "UPDATE agent_worker_task_attempt"}, update)
 				}
 			}
 			end := imageSQLStep{kind: "commit"}

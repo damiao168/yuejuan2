@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getOnboardingReadiness } from "../../api/onboarding";
-
-export const onboardingQueryKey = ["onboarding", "readiness"] as const;
+import { onboardingQueryKey } from "../shared/onboardingQueryKey";
 
 export function useOnboardingReadiness(enabled = true) {
   return useQuery({

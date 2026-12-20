@@ -95,7 +95,7 @@ func TestSecretReferencesPreserveDocumentedSchemesThroughProviderHandler(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler := NewHandler(NewMemoryStore(), nil, resolver, testBaseline())
+			handler := NewHandler(NewMemoryStore(), nil, resolver)
 			user := auth.User{ID: "round20-actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 			response := performHandlerRequest(t, user, http.MethodPost, "/api/v1/model-providers", string(body), handler.CreateProvider)
 			if response.Code != http.StatusCreated {

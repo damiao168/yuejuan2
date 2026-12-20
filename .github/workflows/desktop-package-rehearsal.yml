@@ -1,0 +1,29 @@
+name: Windows desktop package rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # 仅在分支上检验打包，安装包留在临时运行器，日志记录校验和。
+    if: github.ref_type == 'branch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.1
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - name: Build and inventory unsigned installers
+        shell: pwsh
+        run: ./apps/desktop-client/scripts/package-rehearsal.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'desktop-package-rehearsal')

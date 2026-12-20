@@ -2,6 +2,7 @@ package score
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/appeal"
@@ -28,6 +29,38 @@ func TestPostgresHistoricalPublicationRemainsReadableUntilFormalVersion(t *testi
 	if err != nil || legacy.TotalScore != 8 || len(legacy.Items) != 3 {
 		t.Fatalf("upgraded server could not read an already published grade: %+v, %v", legacy, err)
 	}
+	t.Run("UUID equality preserves historical matching", func(t *testing.T) {
+		listed, err := scores.ListExamGrades(ctx, f.tenant, f.exam, GradeListFilter{})
+		if err != nil || listed.Total != 1 || listed.FilteredTotal != 1 || len(listed.Grades) != 1 ||
+			len(listed.Grades[0].Items) != 3 || !listed.AllLocked {
+			t.Fatalf("canonical exam lost its grade items: %+v, %v", listed, err)
+		}
+		internal, err := scores.listGrades(ctx, f.tenant, f.exam, true)
+		if err != nil || len(internal) != 1 || len(internal[0].Items) != 3 || internal[0].SubmissionID != f.submission {
+			t.Fatalf("canonical internal read lost the grade items: %+v, %v", internal, err)
+		}
+		if _, err := scores.GetStudentGrade(ctx, f.tenant, f.student, ""); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("formal publication adapter's empty exam validation changed: %v", err)
+		}
+		legacyProjection := NewPostgresStore(f.db)
+		// PostgreSQL 可以解析带花括号或无连字符的 UUID，但旧文本等值只能命中规范写法。
+		for _, exam := range []string{"", "invalid", "{" + f.exam + "}", strings.ReplaceAll(f.exam, "-", "")} {
+			listed, err := scores.ListExamGrades(ctx, f.tenant, exam, GradeListFilter{})
+			if err != nil || listed.Total != 0 || listed.FilteredTotal != 0 || len(listed.Grades) != 0 {
+				t.Fatalf("noncanonical exam %q produced a list or an SQL cast error: %+v, %v", exam, listed, err)
+			}
+			if _, err := legacyProjection.GetStudentGrade(ctx, f.tenant, f.student, exam); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("noncanonical history exam %q: %v", exam, err)
+			}
+		}
+		if _, err := legacyProjection.GetStudentGrade(ctx, f.tenant, "{"+f.student+"}", f.exam); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("noncanonical student matched historical published grades: %v", err)
+		}
+		items, err := scores.listFinalGradesWithQueryer(ctx, f.db, f.tenant, "{"+f.submission+"}")
+		if err != nil || len(items) != 0 {
+			t.Fatalf("noncanonical submission returned items or an SQL cast error: %+v, %v", items, err)
+		}
+	})
 	appeals := appeal.NewPostgresStore(db)
 	legacyInput := appeal.CreateAppealInput{ExamID: f.exam, StudentID: f.student, TargetType: "question", FinalGradeID: legacy.Items[0].ID, Reason: "checking historical score"}
 	request, err := appeals.CreateAppeal(ctx, f.tenant, f.actor, legacyInput)

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Modal } from "antd";
 import { getBusinessCommandSession } from "../../../../api/businessCommand";
-import { OcrWorkerAlert } from "../../../../components/OcrWorkerAlert";
+import { OcrWorkerAlert } from "./OcrWorkerAlert";
 import type { ExamScoringController } from "../hooks/useExamScoring";
 import { ExamScoringImageDialog, ExamScoringPlanDialog, ExamScoringResultsDrawer, ExamScoringResultsView } from "./ExamScoringDialogs";
 import { ExamScoringOverview } from "./ExamScoringOverview";
@@ -9,6 +9,7 @@ import { GradingSettingsView } from "./GradingSettingsView";
 import type { ScoringReviewFilter } from "../scoringReviewCategories";
 import { TrialScoringDrawer } from "./TrialScoringDrawer";
 import { GradingAIPlanSettings } from "./GradingAIPlanSettings";
+import managementStyles from "../grading-management.module.css";
 
 export interface ExamScoringPanelProps {
   initialExamId: string;
@@ -43,7 +44,7 @@ export function ExamScoringPanel({ initialExamId, canGrade, canWork, currentUser
   };
   return <>
     {showSettings && initialExamId && canGrade && canManageTasks ? <GradingSettingsView key={aiPlanScope} examId={initialExamId} questionId={currentQuestionId || fallbackQuestionId} onOpenGoldPapers={onOpenGoldPapers} onOpenCalibration={onOpenCalibration} onAIPlanSaved={() => void scoring.loadSummary()} /> : null}
-    {showOverview && initialExamId && canGrade && canManageTasks && aiPlanBlocksStart ? <div className="grading-focus-actions"><Button onClick={() => setAIPlanOpenFor({ scope: aiPlanScope, returnToStart: false })}>配置本场大题评分</Button></div> : null}
+    {showOverview && initialExamId && canGrade && canManageTasks && aiPlanBlocksStart ? <div className={managementStyles.focusActions}><Button onClick={() => setAIPlanOpenFor({ scope: aiPlanScope, returnToStart: false })}>配置本场大题评分</Button></div> : null}
     {showOverview && initialExamId && canGrade ? <ExamScoringOverview scoring={scoring} canManageTasks={canManageTasks} onOpenTrial={canManageTasks && trialRun && ["queued", "processing", "needs_review", "failed"].includes(trialRun.status) ? () => setTrialOpenFor(trialScope) : undefined} onOpenAssignments={onOpenAssignments} onOpenResults={onOpenResults} /> : null}
     <OcrWorkerAlert enabled={canWork && !canManageTasks} />
     <ExamScoringPlanDialog scoring={scoring} examId={initialExamId} onConfigureAI={canManageTasks ? () => { scoring.setPlanOpen(false); setAIPlanOpenFor({ scope: aiPlanScope, returnToStart: true }); } : undefined} />

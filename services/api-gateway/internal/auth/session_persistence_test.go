@@ -15,24 +15,29 @@ func TestPostgresSessionLookupHonorsLockAndCredentialVersion(t *testing.T) {
 	reauthenticatedAt := now.Add(-time.Minute)
 	failure := errors.New("session database unavailable")
 	for _, tc := range []struct {
-		name, status            string
-		reauth                  bool
-		readErr, touchErr, want error
+		name                                string
+		reauth, authenticated, recentlySeen bool
+		readErr, touchErr, want             error
 	}{
 		{name: "locked cannot authenticate", want: ErrUnauthenticated},
-		{name: "locked allowed for reauthentication", status: "active", reauth: true},
-		{name: "disabled still denied in reauthentication", status: "disabled", reauth: true, want: ErrUnauthenticated},
+		{name: "locked allowed for reauthentication", authenticated: true, reauth: true},
+		{name: "disabled still denied in reauthentication", reauth: true, want: ErrUnauthenticated},
 		{name: "storage read failure", readErr: failure, want: failure},
-		{name: "last seen refresh failure keeps verified identity", status: "active", touchErr: failure},
+		{name: "last seen refresh failure keeps verified identity", authenticated: true, touchErr: failure},
+		{name: "at the cutoff avoids extra SQL", authenticated: true, recentlySeen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query := authBatch49Step{kind: "query", fragment: "AND ($3 OR s.locked_at IS NULL)", args: []any{"session-hash", now, tc.reauth}, columns: 16, err: tc.readErr}
-			if tc.status != "" {
-				query.rows = [][]driver.Value{{"actor", "tenant", "S001", "login", "王老师", tc.status, false, "public_device", int64(1), reauthenticatedAt, "medium", "step_up", "risk-v2", "{teacher}", "{review.task.read}", []byte(`{"teacher":{"assigned":true}}`)}}
+			query := authBatch49Step{kind: "query", fragment: "FROM public.auth_session_identity($1, $2, $3)", args: []any{"session-hash", now, tc.reauth}, columns: 17, err: tc.readErr}
+			if tc.authenticated {
+				lastSeenAt := now.Add(-10 * time.Minute)
+				if tc.recentlySeen {
+					lastSeenAt = now.Add(-5 * time.Minute)
+				}
+				query.rows = [][]driver.Value{{"actor", "tenant", "S001", "login", "王老师", "active", false, "public_device", int64(1), reauthenticatedAt, "medium", "step_up", "risk-v2", "{teacher}", "{review.task.read}", []byte(`{"teacher":{"assigned":true}}`), lastSeenAt}}
 			}
 			steps := []authBatch49Step{query}
-			if tc.status == "active" {
-				steps = append(steps, authBatch49Step{kind: "exec", fragment: "AND last_seen_at < $3", args: []any{"session-hash", now, now.Add(-5 * time.Minute)}, err: tc.touchErr})
+			if tc.authenticated && !tc.recentlySeen {
+				steps = append(steps, authBatch49Step{kind: "exec", fragment: "AND last_seen_at < $3", args: []any{"session-hash", now, now.Add(-5 * time.Minute), "tenant", "actor"}, err: tc.touchErr})
 			}
 			store, script := openAuthBatch49Store(t, steps)
 			load := store.FindUserBySession
@@ -69,7 +74,7 @@ func TestPostgresSessionCreateSendsCredentialVersionAndBoundsRiskScore(t *testin
 		t.Run(name, func(t *testing.T) {
 			step := authBatch49Step{
 				kind: "query", fragment: "security_epoch=$10::bigint",
-				args:    []any{"tenant", "actor", "token-hash", "public_device", "room-pc", "教室电脑", "ua-hash", "192.0.2.0/24", expires, int64(7), RiskLevelLow, RiskActionAllow, 100, now, "policy-1", RiskEvidenceLimited, "wechat"},
+				args:    []any{"tenant", "actor", "token-hash", "public_device", "room-pc", "教室电脑", "ua-hash", "192.0.2.0/24", expires, int64(7), RiskLevelLow, RiskActionAllow, 100, now, "policy-1", RiskEvidenceLimited, "wechat", "binding-version", "verified-hash"},
 				columns: 6,
 			}
 			if !stale {
@@ -79,7 +84,7 @@ func TestPostgresSessionCreateSendsCredentialVersionAndBoundsRiskScore(t *testin
 			got, err := store.CreateSession(context.Background(), CreateSessionInput{
 				TenantID: "tenant", UserID: "actor", TokenHash: "token-hash", SessionType: "public_device", DeviceID: "room-pc",
 				DeviceName: "教室电脑", UserAgentHash: "ua-hash", IPPrefix: "192.0.2.0/24", ExpiresAt: expires, SecurityEpoch: 7,
-				RiskScore: 150, RiskEvaluatedAt: now, RiskPolicyVersion: " policy-1 ", AuthMethod: "wechat",
+				RiskScore: 150, RiskEvaluatedAt: now, RiskPolicyVersion: " policy-1 ", AuthMethod: "wechat", wechatBinding: "binding-version", wechatPasswordHash: "verified-hash",
 			})
 			if stale {
 				if !errors.Is(err, ErrInvalidCredentials) || got != (DeviceSession{}) {

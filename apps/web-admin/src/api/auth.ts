@@ -1,89 +1,26 @@
+import { EduGradeApi, type ActivationPreview as ApiActivationPreview, type AuthLoginRequest, type SecurityEvent as ApiSecurityEvent, type UpdateAccountProfileRequest } from "@edugrade/sdk";
 import { apiClient, ApiClientError } from "./client";
 
-export interface AuthUser {
-  id: string;
-  tenant_id: string;
-  tenant_code: string;
-  username: string;
-  display_name: string;
-  status: string;
-  must_change_password?: boolean;
-  roles: string[];
-  permissions: string[];
-  data_scope: Record<string, unknown>;
-  organization_scope?: {
-    tenant_wide: boolean;
-    school_ids: string[];
-    grade_ids: string[];
-    class_ids: string[];
-  };
-  current_session_type?: "standard" | "remembered_device" | "public_device" | "desktop_device" | "service";
-}
+export type {
+  AccountProfile,
+  AuthLoginResponse as LoginResponse,
+  AuthUser,
+  DeviceSession,
+  WechatLoginChallenge as WechatLoginChallengeResponse,
+  WechatLoginStatus as WechatLoginStatusResponse,
+} from "@edugrade/sdk";
 
-export interface LoginRequest {
-  tenant_code?: string;
-  tenant_hint?: string;
-  username?: string;
-  identifier: string;
-  password: string;
-  remember_device?: boolean;
-  public_device?: boolean;
-  device_name?: string;
-}
+const authApi = new EduGradeApi(apiClient);
 
-export interface ActivationPreview {
-  password_min_length?: number;
-  display_name: string;
-  tenant_code: string;
-  school_id?: string;
-  phone_masked?: string;
-  expires_at: string;
-}
+export type LoginRequest = Omit<AuthLoginRequest, "client_type"> & Required<Pick<AuthLoginRequest, "identifier">>;
 
+// 激活页显示服务端给出的密码长度，安全记录也保留新版本增加的事件类型。
+export type ActivationPreview = Omit<ApiActivationPreview, "password_min_length"> & { password_min_length?: number };
 export type RecoveryPreview = Omit<ActivationPreview, "school_id">;
-
-export interface LoginResponse {
-  expires_at: string;
-  user: AuthUser;
-}
-
-export interface WechatLoginChallengeResponse {
-  challenge_id: string;
-  poll_token: string;
-  qr_code_data_url: string;
-  expires_at: string;
-}
-
-export type WechatLoginStatusResponse = {
-  status: "pending" | "failed" | "expired" | "consumed" | "authenticated";
-  error_code?: string;
-  expires_at: string;
-  user?: AuthUser;
-};
-
-export interface DeviceSession {
-  id: string;
-  session_type: "standard" | "remembered_device" | "public_device" | "desktop_device" | "service";
-  device_name: string;
-  created_at: string;
-  last_seen_at: string;
-  expires_at: string;
-  current: boolean;
-}
-
-export interface SecurityEvent {
-  id: string;
-  event_type: string;
-  risk_level: "low" | "medium" | "high";
-  device_summary: string;
-  occurred_at: string;
-}
+export type SecurityEvent = Omit<ApiSecurityEvent, "event_type"> & { event_type: string };
 
 export async function login(input: LoginRequest) {
-  return apiClient.request<LoginResponse>("/api/v1/auth/login", {
-    method: "POST",
-    body: JSON.stringify(input)
-  });
+  return authApi.login({ body: input });
 }
 
 export function startWechatLogin(input: {
@@ -92,70 +29,44 @@ export function startWechatLogin(input: {
   remember_device?: boolean;
   public_device?: boolean;
 }) {
-  return apiClient.request<WechatLoginChallengeResponse>("/api/v1/auth/wechat/challenges", {
-    method: "POST",
-    body: JSON.stringify(input)
-  });
+  return authApi.startWechatLogin({ body: input });
 }
 
 export function pollWechatLogin(input: { challenge_id: string; poll_token: string }, signal?: AbortSignal) {
-  return apiClient.request<WechatLoginStatusResponse>("/api/v1/auth/wechat/session", {
-    method: "POST",
-    body: JSON.stringify(input),
-    signal
-  });
+  return authApi.pollWechatLogin({ body: input, signal });
 }
 
 export function verifyActivation(token: string) {
-  return apiClient.request<{ activation: ActivationPreview }>("/api/v1/auth/activation/verify", {
-    method: "POST",
-    body: JSON.stringify({ token })
-  });
+  return authApi.verifyAccountActivation({ body: { token } });
 }
 
 export function completeActivation(input: { token: string; password: string }) {
-  return apiClient.request<{ status: "activated" }>("/api/v1/auth/activation/complete", {
-    method: "POST",
-    body: JSON.stringify(input)
-  });
+  return authApi.completeAccountActivation({ body: input });
 }
 
 export function verifyRecovery(token: string) {
-  return apiClient.request<{ recovery: RecoveryPreview }>("/api/v1/auth/recovery/verify", {
-    method: "POST",
-    body: JSON.stringify({ token })
-  });
+  return authApi.verifyCredentialRecovery({ body: { token } });
 }
 
 export function completeRecovery(input: { token: string; password: string }) {
-  return apiClient.request<{ status: "password_reset" }>("/api/v1/auth/recovery/complete", {
-    method: "POST",
-    body: JSON.stringify(input)
-  });
+  return authApi.completeCredentialRecovery({ body: input });
 }
 
 export async function getCurrentUser() {
-  return apiClient.request<{ user: AuthUser }>("/api/v1/auth/me");
-}
-
-export interface AccountProfile {
-  id: string;
-  username: string;
-  display_name: string;
-  phone_masked: string;
-  employee_no: string;
-  school_id: string;
-  teaching_subjects: string[];
-  roles: string[];
+  return authApi.getCurrentUser();
 }
 
 export function getAccountProfile() {
-  return apiClient.request<{ profile: AccountProfile }>("/api/v1/auth/profile");
+  return authApi.getAccountProfile();
+}
+
+export function updateAccountProfile(body: UpdateAccountProfileRequest) {
+  return authApi.updateAccountProfile({ body });
 }
 
 export async function logout() {
   try {
-    return await apiClient.request<{ status: string }>("/api/v1/auth/logout", { method: "POST" });
+    return await authApi.logout();
   } catch (error) {
     // 过期、已撤销或缺失的会话已无法继续使用；重试退出得到401也算结束，网络失败仍须隔离。
     if (error instanceof ApiClientError && error.status === 401 && error.code === "unauthenticated") return { status: "logged_out" };
@@ -164,42 +75,35 @@ export async function logout() {
 }
 
 export function reauthenticate(password: string) {
-  return apiClient.request<{ status: "reauthenticated"; reauthenticated_at: string }>("/api/v1/auth/reauthenticate", {
-    method: "POST",
-    body: JSON.stringify({ password })
-  });
+  return authApi.reauthenticateSession({ body: { password } });
 }
 
+// 页面退出时仍须发送锁屏请求。只在此入口补充浏览器的传输选项。
+const sessionLockApi = new EduGradeApi({
+  request: (path, options) => apiClient.request(path, { ...options, keepalive: true })
+});
+
 export function lockCurrentSession() {
-  return apiClient.request<{ status: "locked"; locked_at: string }>("/api/v1/auth/lock", {
-    method: "POST",
-    keepalive: true
-  });
+  return sessionLockApi.lockPublicComputerSession();
 }
 
 export function listSessions() {
-  return apiClient.request<{ sessions: DeviceSession[] }>("/api/v1/auth/sessions");
+  return authApi.listSessions();
 }
 
 export function listSecurityEvents() {
-  return apiClient.request<{ events: SecurityEvent[] }>("/api/v1/auth/security-events");
+  return authApi.listPersonalSecurityEvents();
 }
 
 export function revokeSession(id: string) {
-  return apiClient.request<{ status: string }>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, {
-    method: "DELETE"
-  });
+  return authApi.revokeSession({ path: { id } });
 }
 
 export function logoutAll() {
-  return apiClient.request<{ status: string; revoked_count: number }>("/api/v1/auth/logout-all", {
-    method: "POST"
-  });
+  // 当前会话失效不能证明其他设备已退出，须将 401 也交给页面处理。
+  return authApi.logoutAll();
 }
 
 export function changePassword(input: { current_password: string; new_password: string }) {
-  return apiClient.request<{ status: string; revoked_count: number }>("/api/v1/auth/password", {
-    method: "POST",
-    body: JSON.stringify(input)
-  });
+  return authApi.changePassword({ body: input });
 }

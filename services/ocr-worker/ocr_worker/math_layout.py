@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import io
 import math
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Protocol
+
+from edugrade_worker_runtime.images import open_safe_image
 
 FORMULA_DETECTOR_ACCEPT_SCORE = 0.65
 FORMULA_EDGE_INK_THRESHOLD = 0.08
@@ -35,81 +35,9 @@ class FormulaRegion:
     recrop_count: int
 
 
-class PaddleFormulaLayoutDetector:
-    def __init__(self, model_version: str, device: str) -> None:
-        self.model_version, self.device, self._model = model_version, device, None
-
-    def initialize(self) -> None:
-        if self._model is None:
-            from paddleocr import LayoutDetection
-
-            self._model = LayoutDetection(model_name=self.model_version, device=self.device, enable_mkldnn=False)
-
-    @property
-    def initialized(self) -> bool:
-        return self._model is not None
-
-    def detect(self, image: bytes, min_score: float) -> list[tuple[list[float], float]]:
-        self.initialize()
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            tmp.write(image)
-            path = tmp.name
-        try:
-            raw = self._model.predict(input=path)
-            if not isinstance(raw, (dict, list)):
-                outputs = list(raw)
-            elif isinstance(raw, list):
-                outputs = raw
-            else:
-                outputs = [raw]
-        finally:
-            Path(path).unlink(missing_ok=True)
-        boxes: list[tuple[list[float], float]] = []
-        for output in outputs:
-            boxes.extend(_formula_boxes_from_output(output, min_score))
-        return merge_formula_boxes(boxes)
-
-
-def _formula_boxes_from_output(output: Any, min_score: float) -> list[tuple[list[float], float]]:
-    # Paddle 的 json 属性或方法优先于原对象；res 不是字典时不产生检测框。
-    payload = getattr(output, "json", output)
-    payload = payload() if callable(payload) else payload
-    if not isinstance(payload, dict):
-        return []
-    payload = payload.get("res", payload)
-    items = payload.get("boxes", payload.get("layout_det_res", [])) if isinstance(payload, dict) else []
-    boxes: list[tuple[list[float], float]] = []
-    for item in items:
-        box = _formula_box_from_item(item, min_score)
-        if box is not None:
-            boxes.append(box)
-    return boxes
-
-
-def _formula_box_from_item(item: Any, min_score: float) -> tuple[list[float], float] | None:
-    if not isinstance(item, dict):
-        return None
-    label = str(item.get("label", item.get("category_name", ""))).lower().replace("_", " ")
-    # 公式编号是普通文本锚点；将其识别为独立公式会增加调用次数，并扰乱阅读顺序。
-    if label != "formula":
-        return None
-    score = float(item.get("score", item.get("confidence", 0)) or 0)
-    coords = item.get("coordinate", item.get("bbox"))
-    if score < min_score or not isinstance(coords, (list, tuple)) or len(coords) != 4:
-        return None
-    x1, y1, a, b = map(float, coords)
-    # Paddle 通常给出 x1,y1,x2,y2；后两值未同时大于起点时，兼容分支按宽高解释。
-    width, height = (a - x1, b - y1) if a > x1 and b > y1 else (a, b)
-    if width > 1 and height > 1:
-        return [x1, y1, width, height], score
-    return None
-
-
 def open_image(data: bytes) -> Any:
-    from PIL import Image
-
-    with Image.open(io.BytesIO(data)) as source:
-        source.load()
+    # 检测器和裁片使用同一份原图像素坐标，解码时只限制像素数，不缩放。
+    with open_safe_image(data) as source:
         return source.convert("RGB")
 
 

@@ -19,14 +19,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// 使用隔离数据库、全部历史迁移和生产依赖图。
 func TestE2EPostgresQuestionBank(t *testing.T) {
 	dsn := os.Getenv("EDUGRADE_E2E_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required for real PostgreSQL evidence")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "teacher"})
 	router := e2ePostgresRouter(db)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")

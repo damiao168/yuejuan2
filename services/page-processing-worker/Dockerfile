@@ -22,7 +22,11 @@ COPY services/page-processing-worker/page_processing ./page_processing
 RUN python -m pip install --no-cache-dir --retries "${PIP_RETRIES}" --timeout "${PIP_TIMEOUT}" \
       "pip==26.2.2" "setuptools==84.1.0" \
     && python -m pip install --no-cache-dir --retries "${PIP_RETRIES}" --timeout "${PIP_TIMEOUT}" \
-      /tmp/worker-runtime-python .
+      /tmp/worker-runtime-python . \
+    && install -d -m 0700 -o nobody -g nogroup /app/state
 
 USER nobody
+ENV EDUGRADE_WORKER_HEALTH_FILE=/app/state/worker-healthy
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD ["python", "-m", "edugrade_worker_runtime.healthcheck"]
 CMD ["python", "-m", "page_processing"]

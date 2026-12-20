@@ -7,8 +7,7 @@ import { ClassManagementPage } from "./ClassManagementPage";
 
 const mocks = vi.hoisted(() => ({ updateClass: vi.fn() }));
 vi.mock("../../../api/org", () => ({
-  listSchools: async () => ({ schools: [{ id: "school-a", name: "合成学校", status: "active" }] }),
-  listAcademicYears: async () => ({ academic_years: [{ school_id: "school-a", is_current: true, start_year: 2026 }] }),
+  listSchools: async () => ({ schools: [{ id: "school-a", name: "合成学校", status: "active", current_academic_year_start: 2026 }] }),
   listGrades: async () => ({ grades: [{ id: "grade-a", school_id: "school-a", name: "高一", academic_year: "2026-2027", education_stage: "senior", level_no: 10, status: "active" }] }),
   listClasses: async () => ({ classes: [{ id: "class-a", school_id: "school-a", grade_id: "grade-a", name: "一班", code: "G10-01", status: "active" }] }),
   listStudents: async () => ({ students: [], has_more: false }),
@@ -35,15 +34,20 @@ describe("班级代码变更提示", () => {
   it("只有编辑值改变时提示后续导入需同步，改回原代码后不再提示", async () => {
     const currentUser = { id: "admin", tenant: "tenant", username: "admin", displayName: "合成管理员", name: "合成管理员", role: "school_admin", school: "合成学校", currentExam: "", permissions: ["org:manage"], publicComputer: false, roles: ["school_admin"], organizationScope: { resolved: true, tenantWide: false, schoolIds: ["school-a"], gradeIds: [], classIds: [] } } as SessionUser;
     render(<ClassManagementPage currentUser={currentUser} />);
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-    const dialog = await screen.findByRole("dialog", { name: "编辑班级" });
-    const code = within(dialog).getByRole("textbox", { name: "班级代码" });
-    expect((code as HTMLInputElement).value).toBe("G10-01");
-    expect(within(dialog).queryByText("班级代码已改，后续学生导入文件请使用新代码。")).toBeNull();
+    // 通过按钮文字和表单标签定位，减小 JSDOM 计算整页可见性的开销。
+    const edit = await screen.findByText("编辑");
+    fireEvent.click(edit.closest("button")!);
+    const dialog = within(screen.getByLabelText("编辑班级", { selector: "section" }));
+    const code = dialog.getByLabelText<HTMLInputElement>("班级代码");
+    const reminder = "班级代码已改，后续学生导入文件请使用新代码。";
+    expect(code.value).toBe("G10-01");
+    expect(dialog.queryByText(reminder)).toBeNull();
+
+    // Form.useWatch 异步通知字段变更，等提示出现后再输入原代码。
     fireEvent.change(code, { target: { value: "G10-02" } });
-    await within(dialog).findByText("班级代码已改，后续学生导入文件请使用新代码。");
+    await dialog.findByText(reminder);
     fireEvent.change(code, { target: { value: "G10-01" } });
-    await waitFor(() => expect(within(dialog).queryByText("班级代码已改，后续学生导入文件请使用新代码。")).toBeNull());
+    await waitFor(() => expect(dialog.queryByText(reminder)).toBeNull());
     expect(mocks.updateClass).not.toHaveBeenCalled();
   });
 });

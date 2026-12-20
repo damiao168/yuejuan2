@@ -474,3 +474,28 @@ func assertPanelRunRoles(t *testing.T, store *MemoryStore, panelID string, roles
 		t.Fatalf("missing panel run roles: %s", strings.Join(roles, ","))
 	}
 }
+
+type panickingPanelAdapter struct{ LLMGradingAdapter }
+
+func (panickingPanelAdapter) Grade(context.Context, AdapterInput) (AdapterOutput, error) {
+	panic("injected grading failure")
+}
+
+func TestPanelPanicFailsClaimedRunAndRoutesToHuman(t *testing.T) {
+	b := &panelTestAdapter{supported: map[string]bool{"p1": true}, confidence: .95}
+	c := &panelTestAdapter{supported: map[string]bool{"p1": true}, confidence: .95}
+	panel := newTestPanelOrchestrator(t, panickingPanelAdapter{LLMGradingAdapter: b}, b, c)
+	var reported string
+	panel.reportPanic = func(_ context.Context, name, _ string) { reported = name }
+	result, err := panel.Grade(t.Context(), "tenant-1", "actor-1", panelTestContext(), PanelDecisionConfig{})
+	if err != nil || result.Panel.Status != PanelHumanReview || result.Panel.ReviewTaskID == "" || result.Panel.ResolvedScore != nil {
+		t.Fatalf("expected manual review without a model score, result=%+v err=%v", result.Panel, err)
+	}
+	failed, err := panel.store.GetRun(t.Context(), "tenant-1", result.Panel.PrimaryARunID)
+	if err != nil || failed.Status != RunFailed || failed.ErrorCode != "panel_agent_failed" {
+		t.Fatalf("claimed run was not marked failed: %+v %v", failed, err)
+	}
+	if reported != "subjective_panel" || len(c.inputs) != 0 {
+		t.Fatalf("unexpected panic report %q or additional arbiter call", reported)
+	}
+}

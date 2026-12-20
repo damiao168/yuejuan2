@@ -16,15 +16,11 @@ $repositoryRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $composeDirectory = Join-Path $repositoryRoot "infra\docker-compose"
 $composeFile = Join-Path $composeDirectory "docker-compose.yml"
 $envFile = Join-Path $composeDirectory ".env"
-$ocrModelCache = Join-Path $repositoryRoot ".cache\ocr-models"
+. (Join-Path $composeDirectory 'scripts/subjective-worker-cutover.ps1')
 
 if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) {
     throw "Missing $envFile. Copy infra/docker-compose/.env.example to .env and configure it first."
 }
-
-# 部分 Docker Desktop 版本的绑定挂载不能可靠地创建可写的末级目录，
-# 因此在 Compose 运行前先创建项目内的模型缓存目录。
-New-Item -ItemType Directory -Force -Path $ocrModelCache | Out-Null
 
 $composeArguments = @(
     "compose",
@@ -33,25 +29,29 @@ $composeArguments = @(
     "--profile", "*"
 )
 
+# 使用实际渲染的项目和 Go Worker 配置，完整配置留在进程内。
+$renderedCompose = & docker @composeArguments config --format json
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$composeConfiguration = ConvertFrom-Json -InputObject ($renderedCompose -join "`n")
+$workerSettings = $composeConfiguration.services.'edugrade-worker'
+$subjectiveGradingEnabled = Test-SubjectiveGradingWorkerEnabled $workerSettings
+
 $dailyBuildServices = @("api-gateway", "grading-agent", "web-admin")
 $workerBuildServices = @(
     "image-quality-worker",
-    "subjective-grading-worker",
     "math-verification-worker",
     "page-processing-worker",
     "ocr-worker"
 )
 $knownBuildServices = $dailyBuildServices + $workerBuildServices
 
-Write-Host "OCR model cache: $ocrModelCache"
 if ($Build) {
     if ($BuildService.Count -gt 0) {
         $buildTargets = @($BuildService | Select-Object -Unique)
     } elseif ($BuildWorkers) {
         $buildTargets = @($knownBuildServices | Select-Object -Unique)
     } else {
-        # 日常应用修改不需要重建大型 PaddleOCR 镜像；
-        # 只在使用 -BuildWorkers 或显式 -BuildService 时重建。
+        # 日常开发只重建应用；Worker 镜像由显式参数控制。
         $buildTargets = $dailyBuildServices
     }
     $unknownTargets = @($buildTargets | Where-Object { $_ -notin $knownBuildServices })
@@ -64,6 +64,9 @@ if ($Build) {
 } else {
     Write-Host "Starting services with existing images (use -Build after application source changes)..."
 }
+
+if ($subjectiveGradingEnabled) { Assert-SubjectiveWorkerCutoverImage $workerSettings.image }
+Stop-RetiredSubjectiveWorker $composeConfiguration.name
 
 Write-Host "Starting all configured services without rebuilding unrelated worker images..."
 & docker @composeArguments "up" "-d"

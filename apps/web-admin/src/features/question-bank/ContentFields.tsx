@@ -1,7 +1,8 @@
 import { Form, Input, InputNumber, Select, Switch } from "antd";
 import type { QuestionBankMetadataSchema } from "@edugrade/sdk";
 import { subjects, types, archetypes } from "./questionBankOptions";
-import { defaultArchetypeForQuestionType } from "../../components/features/assessment/assessmentPolicy";
+import { defaultArchetypeForQuestionType } from "../assessment/assessmentPolicy";
+import featureStyles from "./question-bank.module.css";
 
 const gradeOptions = {
 	junior: [{value:"grade_7",label:"七年级"},{value:"grade_8",label:"八年级"},{value:"grade_9",label:"九年级"}],
@@ -20,7 +21,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 	);
 	return (
 		<>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item
 					name={["metadata", "subject_code"]}
 					label="学科"
@@ -43,7 +44,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 					/>
 				</Form.Item>
 			</div>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item
 					name={["metadata", "grade_scope"]}
 					label="年级范围"
@@ -59,7 +60,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 					<InputNumber min={0.01} max={100000} precision={2} />
 				</Form.Item>
 			</div>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item
 					name="question_type"
 					label="题型"
@@ -120,7 +121,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 				/>
 			</Form.Item>
       <details><summary>补充信息（可选）</summary>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item name={["metadata", "difficulty_band"]} label="难度标签">
 					<Select
 						options={[
@@ -141,7 +142,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 					/>
 				</Form.Item>
 			</div>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item name={["metadata", "cognitive_level"]} label="认知层级">
 					<Select
 						options={[
@@ -164,7 +165,7 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 					/>
 				</Form.Item>
 			</div>
-			<div className="question-bank-form-pair">
+			<div className={featureStyles.formPair}>
 				<Form.Item name={["metadata", "intended_use"]} label="建议用途">
 					<Select options={[
 						{value:"practice",label:"练习"},{value:"homework",label:"作业"},{value:"quiz",label:"测验"},{value:"exam",label:"考试"},{value:"mock_exam",label:"模拟考试"},
@@ -178,9 +179,9 @@ export function ContentFields({ schema }: Readonly<{ schema?: QuestionBankMetada
 				<InputNumber min={1900} max={2200} />
 			</Form.Item>
       </details>
-			{schema?.fields.length ? <section className="question-bank-custom-fields">
+			{schema?.fields.length ? <section className={featureStyles.customFields}>
 				<h3>题目补充信息 · 分类规则第 {schema.version} 版</h3>
-				<div className="question-bank-form-pair">
+				<div className={featureStyles.formPair}>
 					{schema.fields.map((field) => {
 						const rules = [{ required: field.required, message: `${field.label}为必填字段` }];
 						let control = <Input maxLength={field.max_length ?? undefined} />;

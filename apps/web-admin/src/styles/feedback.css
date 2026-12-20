@@ -25,7 +25,7 @@
   overflow-wrap: anywhere;
 }
 
-.ant-alert.ant-alert-with-description .ant-alert-message,
+.ant-alert.ant-alert-with-description .ant-alert-title,
 .ant-alert.ant-alert-with-description .ant-alert-description {
   display: inline;
   margin: 0;
@@ -33,7 +33,7 @@
   line-height: inherit;
 }
 
-.ant-alert.ant-alert-with-description .ant-alert-message:not(:empty) {
+.ant-alert.ant-alert-with-description .ant-alert-title:not(:empty) {
   margin-inline-end: 8px;
 }
 

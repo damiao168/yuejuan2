@@ -7,6 +7,7 @@ import { useQuestionEditor } from "../../features/paper-rubric/hooks/useQuestion
 import { usePaperConfigData } from "../../features/paper-import/usePaperConfigData";
 import { usePaperImportMaterials } from "../../features/paper-import/usePaperImportMaterials";
 import { PaperRubricPage } from "../../pages/PaperRubricPage";
+import { startScoringTestSession } from "./scoringRulesTestSession";
 import type { PaperRubricViewContext } from "../../features/paper-rubric/paperRubricViewTypes";
 
 // 合成题目；只 mock API 和表单宿主，使用真实 hook 的加载、组装和写入路径。
@@ -43,11 +44,13 @@ it("preserves structured equivalent answers during an unrelated stem edit", asyn
   expect(question.answer_key!.equivalent_answers).toEqual(original);
 });
 
-it("keeps the selected exam after an upload finishes through the production page", async () => {
+it("keeps the selected exam after an upload finishes through the production page", async ({ onTestFinished }) => {
   let finishUpload!: (value: unknown) => void;
   mocks.upload.mockReturnValue(new Promise(resolve => { finishUpload = resolve; }));
   mocks.createImport.mockResolvedValue({ import: { status: "processing" } });
-  render(createElement(PaperRubricPage, { canManage: true, canManageAssessment: false, initialExamId: "exam-A" }));
+  const session = startScoringTestSession();
+  onTestFinished(session.clear);
+  render(createElement(PaperRubricPage, { canManage: true, canManageAssessment: false, initialExamId: "exam-A" }), { wrapper: session.Provider });
   await waitFor(() => expect(mocks.context?.config.questions[0]?.exam_id).toBe("exam-A"));
   let uploading!: Promise<boolean>;
   act(() => { uploading = mocks.context!.importWorkflow.importPastedText("这是一段足够长的合成试卷文字材料用于考试切换复现", "question"); });

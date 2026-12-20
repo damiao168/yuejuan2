@@ -17,7 +17,7 @@ from grading_agent.execution_diagnostics import (
     sanitize_execution_diagnostics,
     usage_facts,
 )
-from grading_agent.model import DashScopeNativeAdapter, LocalLlamaCppAdapter
+from grading_agent.model import DashScopeNativeAdapter, OpenAICompatibleAdapter
 from grading_agent.server import GradingAgentHTTPServer
 from helpers import ROOT, FakeModel, settings, valid_raw_output, valid_request
 from jsonschema import Draft202012Validator, ValidationError
@@ -39,8 +39,8 @@ def adapter(native, response, calls=None):
         if calls is not None:
             calls.append(copy.deepcopy(_payload))
         return copy.deepcopy(response)
-    adapter_type = DashScopeNativeAdapter if native else LocalLlamaCppAdapter
-    return adapter_type(settings(adapter_type="dashscope_native" if native else "local_llama_cpp"), transport=transport)
+    adapter_type = DashScopeNativeAdapter if native else OpenAICompatibleAdapter
+    return adapter_type(settings(adapter_type="dashscope_native" if native else "openai_compatible"), transport=transport)
 
 
 def invoke(model, structured):
@@ -61,8 +61,8 @@ class OutputCompletionTests(unittest.TestCase):
                     def transport(_url, payload, _headers, _timeout, calls=calls, response=response):
                         calls.append(payload)
                         return copy.deepcopy(response)
-                    adapter_type = DashScopeNativeAdapter if native else LocalLlamaCppAdapter
-                    model = adapter_type(settings(adapter_type="dashscope_native" if native else "local_llama_cpp",
+                    adapter_type = DashScopeNativeAdapter if native else OpenAICompatibleAdapter
+                    model = adapter_type(settings(adapter_type="dashscope_native" if native else "openai_compatible",
                                                   cache_usage_diagnostics=enabled), transport=transport)
                     invoke(model, True)
                     self.assertEqual(model.last_usage(), {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
@@ -210,7 +210,7 @@ class OutputCompletionTests(unittest.TestCase):
             if len(calls) == 1:
                 return response
             raise TimeoutError("private upstream timeout")
-        model = LocalLlamaCppAdapter(settings(), transport=transport)
+        model = OpenAICompatibleAdapter(settings(), transport=transport)
         app = GradingAgentApplication(settings(), model=model, logger=lambda _event: None)
         request = valid_request()
         with self.assertRaises(AgentError) as caught:
@@ -229,7 +229,7 @@ class OutputCompletionTests(unittest.TestCase):
         def transport(*_args):
             calls.append(1)
             return responses.pop(0)
-        model = LocalLlamaCppAdapter(settings(), transport=transport)
+        model = OpenAICompatibleAdapter(settings(), transport=transport)
         app = GradingAgentApplication(settings(), model=model, logger=lambda _event: None)
         request = valid_request()
         for _ in range(2):
@@ -297,7 +297,7 @@ class OutputCompletionTests(unittest.TestCase):
             started.set()
             release.wait(2)
             return provider_response(finish="length")
-        model = LocalLlamaCppAdapter(settings(), transport=transport)
+        model = OpenAICompatibleAdapter(settings(), transport=transport)
         app = GradingAgentApplication(settings(), model=model, logger=lambda _event: None)
         errors = []
         def run():

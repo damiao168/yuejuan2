@@ -247,28 +247,36 @@ func TestBatch10PaperApplyRetiresPublishedRulesBeforeLaterFailure(t *testing.T) 
 	assertPaperBatch10Proof(t, script, "rollback", err.Error())
 }
 
-func TestBatch10PaperBlueprintKeepsBestEffortAndIssueOrder(t *testing.T) {
+func TestBatch10PaperBlueprintPropagatesQueryFailureAndKeepsIssueOrder(t *testing.T) {
 	score := 3.0
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("query_failure_%v", failed), func(t *testing.T) {
-			section := paperBatch10Step{kind: "query", fragment: "FROM exam_blueprint_section", columns: 4, rows: [][]driver.Value{{"选择", "single_choice", int64(2), float64(3)}, {"坏行", "fill_blank", "invalid count", float64(2)}, {"填空", "fill_blank", int64(1), float64(2)}}}
+			section := paperBatch10Step{kind: "query", fragment: "FROM exam_blueprint_section", columns: 4, rows: [][]driver.Value{{"选择", "single_choice", int64(2), float64(3)}, {"填空", "fill_blank", int64(1), float64(2)}}}
 			if failed {
 				section.err = errors.New("blueprint unavailable")
 			}
 			store, script := openPaperBatch10Store(t, []paperBatch10Step{
 				{kind: "query", fragment: "SELECT exam_id::text,total_score::float8", columns: 2, rows: [][]driver.Value{{"exam", float64(8)}}}, section,
 			})
-			issues := store.appendPaperImportBlueprintIssues(context.Background(), "tenant", "import", []QuestionCandidate{{QuestionType: "single_choice", Score: &score}}, []PaperImportIssue{{Code: "BASE", Message: "keep"}})
+			issues, err := appendPaperImportBlueprintIssues(context.Background(), store.db, "tenant", "import", []QuestionCandidate{{QuestionType: "single_choice", Score: &score}}, []PaperImportIssue{{Code: "BASE", Message: "keep"}})
+			if failed {
+				if !errors.Is(err, section.err) || issues != nil {
+					t.Fatalf("blueprint query error was hidden: issues=%#v err=%v", issues, err)
+				}
+				assertPaperBatch10Proof(t, script, "", err.Error())
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			codes, messages := []string{}, []string{}
 			for _, issue := range issues {
 				codes = append(codes, issue.Code)
 				messages = append(messages, issue.Message)
 			}
 			want := []string{"BASE", "SECTION_COUNT_MISMATCH", "SECTION_COUNT_MISMATCH", "QUESTION_COUNT_MISMATCH", "SCORE_TOTAL_MISMATCH"}
-			if failed {
-				want = []string{"BASE", "SCORE_TOTAL_MISMATCH"}
-			} else if messages[1] != "填空预计1道，当前识别0道" || messages[2] != "选择预计2道，当前识别1道" {
-				t.Fatalf("section title order or failed-row handling changed: %#v", messages)
+			if messages[1] != "填空预计1道，当前识别0道" || messages[2] != "选择预计2道，当前识别1道" {
+				t.Fatalf("section title order changed: %#v", messages)
 			}
 			if !reflect.DeepEqual(codes, want) {
 				t.Fatalf("blueprint issue order = %#v, want %#v", codes, want)

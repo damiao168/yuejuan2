@@ -19,7 +19,7 @@ export function subjectDraftFromTemplate(subject: ExamTemplateSubject): SubjectE
     durationMinutes: subject.duration_minutes,
     candidateRule: subject.candidate_rule,
     classIds: [],
-    sections: subject.sections.map((section) => ({ id: localId("section"), title: section.title, questionType: section.question_type, questionCount: section.question_count, scorePerQuestion: section.score_per_question }))
+    sections: (subject.sections ?? []).map((section) => ({ id: localId("section"), title: section.title, questionType: section.question_type, questionCount: section.question_count, scorePerQuestion: section.score_per_question }))
   };
 }
 

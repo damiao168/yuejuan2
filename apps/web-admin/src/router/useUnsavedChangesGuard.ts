@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { App } from "antd";
-import { subscribeBeforeUnload } from "@edugrade/sdk";
+import { subscribeBeforeUnload } from "@edugrade/auth-client";
 
 /** 调用方判断仍需处理的内容；站内导航先确认，刷新和关闭交给浏览器提示。 */
 export function useUnsavedChangesGuard({ dirty, busy = false, description, title = "放弃未保存的内容并离开？", okText = "放弃并离开", cancelText = "继续编辑" }: { dirty: boolean; busy?: boolean; description: string; title?: string; okText?: string; cancelText?: string }) {

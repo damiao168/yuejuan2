@@ -2,9 +2,11 @@ package capture
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 var (
@@ -113,12 +115,13 @@ type RegisterFileInput struct {
 }
 
 type DecodedPageInput struct {
-	SourceIndex int                  `json:"source_index"`
-	FileAssetID string               `json:"file_asset_id"`
-	SHA256      string               `json:"sha256"`
-	Width       int                  `json:"width"`
-	Height      int                  `json:"height"`
-	Barcodes    []BarcodeObservation `json:"barcodes,omitempty"`
+	SourceIndex    int                  `json:"source_index"`
+	FileAssetID    string               `json:"file_asset_id,omitempty"`
+	UploadIntentID string               `json:"upload_intent_id,omitempty"`
+	SHA256         string               `json:"sha256"`
+	Width          int                  `json:"width"`
+	Height         int                  `json:"height"`
+	Barcodes       []BarcodeObservation `json:"barcodes,omitempty"`
 }
 
 // BarcodeObservation 是解码器看到的原始条码，尚未通过签名、模板归属和打印台账校验。
@@ -205,6 +208,11 @@ type BatchFileStore interface {
 	RegisterFile(ctx context.Context, tenantID, batchID, actorID string, input RegisterFileInput, asset FileAssetSnapshot) (File, error)
 	GetFile(ctx context.Context, tenantID, fileID string) (File, error)
 	ListFiles(ctx context.Context, tenantID, batchID string) ([]File, error)
+	ListFilesAfter(ctx context.Context, tenantID, batchID string, after pagination.Cursor, limit int, failedOnly bool) ([]File, error)
+	GetBatchScanProgress(ctx context.Context, tenantID, batchID string) (BatchScanProgress, error)
+	GetBatchWorkbench(ctx context.Context, tenantID, batchID string) (BatchWorkbench, error)
+	ListBatchUploadGroups(ctx context.Context, tenantID, batchID, afterID string, limit int) ([]BatchUploadGroup, error)
+	ListBatchSubmissions(ctx context.Context, tenantID, batchID string, filter BatchSubmissionFilter) ([]BatchSubmission, error)
 	QueueBatch(ctx context.Context, tenantID, batchID, actorID string) (Batch, error)
 	SetBatchStatus(ctx context.Context, tenantID, batchID, actorID, status, reason string) (Batch, error)
 }
@@ -212,8 +220,11 @@ type BatchFileStore interface {
 // MatchingStore 管理页归属与答卷合并拆分；身份确认和页生命周期属于同一匹配领域。
 type MatchingStore interface {
 	ListPages(ctx context.Context, tenantID, batchID string) ([]Page, error)
+	ListPagesAfter(ctx context.Context, tenantID, batchID string, filter BatchPageFilter, limit int) ([]Page, error)
 	GetPageBySubmissionPageID(ctx context.Context, tenantID, submissionPageID string) (Page, error)
 	GetMatchingQueue(ctx context.Context, tenantID, batchID string) (MatchingQueue, error)
+	ListMatchingSubmissions(ctx context.Context, tenantID, batchID string, filter MatchingSubmissionFilter) (MatchingSubmissionPage, error)
+	ListMatchingCandidates(ctx context.Context, tenantID, batchID string, filter MatchingCandidateFilter) (MatchingCandidatePage, error)
 	ConfirmStudentMatch(ctx context.Context, tenantID, submissionID, actorID string, input ConfirmStudentMatchInput) (MatchingSubmission, error)
 	MarkStudentUnknown(ctx context.Context, tenantID, submissionID, actorID string, input MarkStudentUnknownInput) (MatchingSubmission, error)
 	ConfirmPageMatch(ctx context.Context, tenantID, pageID, actorID string, input ConfirmPageMatchInput) (Page, error)
@@ -231,7 +242,7 @@ type ProcessingStore interface {
 	ApplyQualityOutcome(ctx context.Context, tenantID, submissionPageID, qualityStatus string) error
 	QueueSubmissionPages(ctx context.Context, tenantID, submissionID, actorID string) ([]RegistrationRun, error)
 	GetRegistrationRun(ctx context.Context, tenantID, runID string) (RegistrationRun, error)
-	ListRegistrationRuns(ctx context.Context, tenantID, submissionPageID string) ([]RegistrationRun, error)
+	ListRegistrationRuns(ctx context.Context, tenantID, submissionPageID string, after pagination.Cursor, limit int) ([]RegistrationRun, error)
 	GetTemplateMatchRun(ctx context.Context, tenantID, runID string) (TemplateMatchRun, error)
 	ApplyTemplateMatchResult(ctx context.Context, tenantID, runID string, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error)
 	ApplyTemplateMatchFailure(ctx context.Context, tenantID, runID, errorCode string, errorDetail map[string]any, retryable bool) (TemplateMatchRun, error)
@@ -249,21 +260,27 @@ type RegistrationCorrectionStore interface {
 	GetRegistrationCorrection(ctx context.Context, tenantID, correctionID string) (RegistrationCorrection, error)
 	QueueRegistrationCorrectionPreview(ctx context.Context, tenantID, correctionID, actorID string, revision int) (RegistrationCorrection, error)
 	ApplyRegistrationCorrectionPreview(ctx context.Context, tenantID, correctionID string, input CorrectionPreviewResultInput) (RegistrationCorrection, error)
-	ApplyRegistrationCorrectionFailure(ctx context.Context, tenantID, correctionID, errorCode string, detail map[string]any) (RegistrationCorrection, error)
+	SubmitRegistrationCorrectionFailureCommand(ctx context.Context, tenantID, correctionID string, input CorrectionPreviewFailureInput) (RegistrationCorrection, string, error)
 	ApplyRegistrationCorrection(ctx context.Context, tenantID, correctionID, actorID string, input RegistrationCorrectionDecisionInput) (RegistrationCorrection, error)
 	UndoRegistrationCorrection(ctx context.Context, tenantID, correctionID, actorID string, input RegistrationCorrectionDecisionInput) (RegistrationCorrection, error)
 	GetRegistrationCorrectionContext(ctx context.Context, tenantID, runID string) (RegistrationCorrectionContext, error)
 }
 
-// TransactionalTemplateMatchStore 由生产存储实现，使路由决策和工作器租约原子进入终态。
+// TemplateMatchResultCommandStore 同时提交模板匹配、后续配准和执行回执。
+// applied 只在本次调用提交新结果时为 true。
+type TemplateMatchResultCommandStore interface {
+	SubmitTemplateMatchResultCommand(context.Context, string, string, TemplateMatchResultInput, workerruntime.Store) (run TemplateMatchRun, registrations []RegistrationRun, applied bool, err error)
+}
+
+// TransactionalTemplateMatchStore 由生产存储实现，失败状态与工作器租约一起提交。
 type TransactionalTemplateMatchStore interface {
-	SubmitTemplateMatchResultCommand(context.Context, string, string, TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error)
 	SubmitTemplateMatchFailureCommand(context.Context, string, string, TemplateMatchFailureInput) (TemplateMatchRun, string, error)
 }
 
 // FileResultCommandStore 将解码页面和当前租约回执放在同一提交边界；失败不能留下采集页面。
+// applied 仅在本次调用提交新结果时为 true，供并发回放时识别需要写审计的调用。
 type FileResultCommandStore interface {
-	SubmitFileResultCommand(context.Context, string, string, FileResultInput, workerruntime.Store, map[string]any) (File, error)
+	SubmitFileResultCommand(context.Context, string, string, FileResultInput, workerruntime.Store, map[string]any) (file File, applied bool, err error)
 }
 
 // FileFailureCommandStore 将失败租约和采集领域投影置于同一提交边界。
@@ -272,9 +289,15 @@ type FileFailureCommandStore interface {
 }
 
 // RegistrationResultCommandStore 把配准或修正预览与当前任务回执一起提交；成功回放只接受同一产物。
+// applied 仅在本次调用提交新结果时为 true，供并发回放时识别需要写审计的调用。
 type RegistrationResultCommandStore interface {
-	SubmitRegistrationResultCommand(context.Context, string, string, RegistrationResultInput, workerruntime.Store) (RegistrationRun, error)
-	SubmitRegistrationCorrectionResultCommand(context.Context, string, string, CorrectionPreviewResultInput, workerruntime.Store) (RegistrationCorrection, error)
+	SubmitRegistrationResultCommand(context.Context, string, string, RegistrationResultInput, workerruntime.Store) (run RegistrationRun, applied bool, err error)
+	SubmitRegistrationCorrectionResultCommand(context.Context, string, string, CorrectionPreviewResultInput, workerruntime.Store) (correction RegistrationCorrection, applied bool, err error)
+}
+
+// RegistrationFailureCommandStore 同时提交失败租约、配准状态和收卷统计。
+type RegistrationFailureCommandStore interface {
+	SubmitRegistrationFailureCommand(context.Context, string, string, RegistrationFailureInput, workerruntime.Store) (RegistrationRun, string, error)
 }
 
 type FileAssetSnapshot struct {

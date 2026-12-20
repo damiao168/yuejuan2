@@ -13,6 +13,8 @@ func TestIsPlatformWorkerRequiresPlatformTenantAndSupportedServiceRole(t *testin
 		allowed            bool
 	}{
 		{"platform page worker", PlatformTenantID, "page_processing_worker", true},
+		{"platform OCR worker", PlatformTenantID, RoleOCRWorker, true},
+		{"platform quality worker", PlatformTenantID, RoleImageQualityWorker, true},
 		{"platform subjective worker", PlatformTenantID, "subjective_grading_worker", true},
 		{"school page worker", "school-tenant", "page_processing_worker", false},
 		{"school subjective worker", "school-tenant", "subjective_grading_worker", false},

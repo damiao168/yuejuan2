@@ -122,7 +122,7 @@ func TestManagedAPIModelDiscoveryHandlerReusesSavedKeyWithoutEchoingIt(t *testin
 		t.Fatal(err)
 	}
 	seenKey := ""
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(listingManagedProber{models: []string{"deepseek-reasoner"}, keySeen: &seenKey})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	response := performHandlerRequest(t, user, http.MethodPost, "/api/v1/platform/model-api-configs/models", `{
@@ -137,7 +137,7 @@ func TestManagedAPIModelDiscoveryHandlerReusesSavedKeyWithoutEchoingIt(t *testin
 func TestManagedAPIModelDiscoveryFailureAuditContainsOnlySafeDiagnostics(t *testing.T) {
 	store := NewMemoryStore()
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, audits, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(failingListingManagedProber{})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	const tenantID = "00000000-0000-0000-0000-000000000020"
@@ -215,7 +215,7 @@ func TestManagedAPIConfigHandlerPromotesPreviouslyVerifiedBackupWithoutNewGenera
 		t.Fatal(err)
 	}
 	calls := 0
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(countingManagedProber{calls: &calls, result: successfulManagedProbe()})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	body := `{"expected_updated_at":"` + backup.UpdatedAt.Format(time.RFC3339Nano) + `","display_name":"阿里云百炼","adapter_type":"openai_compatible",` +
@@ -252,7 +252,7 @@ func TestManagedAPIConfigHandlerRejectsUnverifiedBackupAsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(countingManagedProber{calls: &calls, result: successfulManagedProbe()})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	body := `{"expected_updated_at":"` + backup.UpdatedAt.Format(time.RFC3339Nano) + `","display_name":"DeepSeek","adapter_type":"openai_compatible","base_url":"https://api.deepseek.com",` +
@@ -269,7 +269,7 @@ func TestManagedAPIConfigHandlerRejectsUnverifiedBackupAsCurrent(t *testing.T) {
 
 func TestAutoManagedAPIConfigHandlerReturnsValidationAndNeverEchoesKey(t *testing.T) {
 	store := NewMemoryStore()
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(staticManagedProber{result: successfulManagedProbe()})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	tenantID := "00000000-0000-0000-0000-000000000020"
@@ -291,7 +291,7 @@ func TestAutoManagedAPIConfigHandlerReturnsValidationAndNeverEchoesKey(t *testin
 
 func TestAutoManagedAPIConfigHandlerReusesKeyWithoutEchoingIt(t *testing.T) {
 	store := NewMemoryStore()
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(staticManagedProber{result: successfulManagedProbe()})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	tenantID := "00000000-0000-0000-0000-000000000020"
@@ -323,7 +323,7 @@ func TestManagedAPIConfigLegacyCreateAlsoValidatesBeforeSaving(t *testing.T) {
 	failed.OK = false
 	failed.ErrorCode = "credential_invalid"
 	failed.Message = "API Key 无效或已被禁用"
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(staticManagedProber{result: failed})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	tenantID := "00000000-0000-0000-0000-000000000020"
@@ -342,7 +342,7 @@ func TestManagedAPIConfigLegacyCreateAlsoValidatesBeforeSaving(t *testing.T) {
 func TestAutoManagedAPIConfigHandlerReturnsProviderChoicesBeforeProbingUnknownModel(t *testing.T) {
 	store := NewMemoryStore()
 	calls := 0
-	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir()), testBaseline()).
+	handler := NewHandler(store, nil, NewEnvironmentSecretResolver(t.TempDir())).
 		WithManagedAPIProber(countingManagedProber{calls: &calls, result: successfulManagedProbe()})
 	user := auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}
 	response := performHandlerRequest(t, user, http.MethodPost, "/api/v1/platform/model-api-configs/auto", `{

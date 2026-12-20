@@ -37,7 +37,7 @@ EduGrade Enterprise 已具备企业级智能阅卷系统的主体工程骨架、
 - Go API Gateway、PostgreSQL、Redis、MinIO、Qdrant、Docker Compose、Web Admin、Tauri 桌面端骨架。
 - 考试、试卷、答卷、上传、OCR task、answer segment、AI grade、evidence check、review task、double mark、arbitration、final grade、appeal、report、audit 等 API 边界。
 - STORY-040 的 AI evaluation 框架，STORY-041 的 E2E 思路和验收清单，STORY-046 的管理员 bootstrap 与 HttpOnly cookie 会话。
-- `docs/deployment/enterprise-acceptance-checklist.md` 已作为企业验收总清单。
+- [项目验收记录](project-acceptance.md)统一登记功能、工程证据和[交付签收](project-acceptance.md#交付签收)。
 
 关键约束：
 

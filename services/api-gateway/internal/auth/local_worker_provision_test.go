@@ -44,11 +44,11 @@ func TestLocalWorkerCreationCommitsOnlyServiceRoleAndCredentialFreeAudit(t *test
 		authBatch49Step{kind: "query", fragment: "FROM app_user", args: []any{PlatformTenantID, "ocr_worker"}, columns: 5},
 		authBatch49Step{kind: "query", fragment: "INSERT INTO app_user", args: []any{PlatformTenantID, "ocr_worker", "salted-hash"}, columns: 1, rows: [][]driver.Value{{"new-worker"}}},
 		authBatch49Step{kind: "exec", fragment: `'{"scope":"service"}'::jsonb`, args: []any{PlatformTenantID, "new-worker", "worker-role"}},
-		authBatch49Step{kind: "exec", fragment: "auth.local_worker_created", args: []any{PlatformTenantID, "new-worker", auditJSON(map[string]any{"username": "ocr_worker", "role_code": "page_processing_worker"})}})
+		authBatch49Step{kind: "exec", fragment: "auth.local_worker_created", args: []any{PlatformTenantID, "new-worker", auditJSON(map[string]any{"username": "ocr_worker", "role_code": RoleOCRWorker})}})
 	script := &authBatch49Script{steps: steps}
 	database := sql.OpenDB(localWorkerCreationConnector{authBatch49Connector: authBatch49Connector{script}, testing: t, password: password})
 	defer database.Close()
-	if err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", password}}); err != nil {
+	if err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", password, RoleOCRWorker}}); err != nil {
 		t.Fatal(err)
 	}
 	if script.err != nil || script.end != "commit" || script.next != len(script.steps) {
@@ -59,18 +59,18 @@ func TestLocalWorkerCreationCommitsOnlyServiceRoleAndCredentialFreeAudit(t *test
 func localWorkerSteps() []authBatch49Step {
 	return []authBatch49Step{
 		{kind: "query", fragment: "FOR UPDATE", args: []any{PlatformTenantID}, columns: 1, rows: [][]driver.Value{{PlatformTenantID}}},
-		{kind: "query", fragment: "scope_type='service'", args: []any{PlatformTenantID}, columns: 1, rows: [][]driver.Value{{"worker-role"}}},
-		{kind: "query", fragment: "FROM role_permission", args: []any{PlatformTenantID, "worker-role"}, columns: 1, rows: [][]driver.Value{{"file:manage"}, {"ocr:manage"}}},
+		{kind: "query", fragment: "scope_type='service'", args: []any{PlatformTenantID, RoleOCRWorker}, columns: 1, rows: [][]driver.Value{{"worker-role"}}},
+		{kind: "query", fragment: "FROM role_permission", args: []any{PlatformTenantID, "worker-role", PermissionWorkerExecute}, columns: 2, rows: [][]driver.Value{{int64(1), true}}},
 	}
 }
 
 func TestLocalWorkersRejectUnexpectedPermissionsBeforeUserWrites(t *testing.T) {
 	steps := localWorkerSteps()
-	steps[2].rows = append(steps[2].rows, []driver.Value{"score:manage"})
+	steps[2].rows = [][]driver.Value{{int64(2), false}}
 	script := &authBatch49Script{steps: steps}
 	database := sql.OpenDB(authBatch49Connector{script})
 	defer database.Close()
-	if err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", strings.Repeat("a", 32)}}); err != ErrLocalWorkerProvision {
+	if err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", strings.Repeat("a", 32), RoleOCRWorker}}); !errors.Is(err, ErrLocalWorkerProvision) {
 		t.Fatalf("unexpected privilege accepted: %v", err)
 	}
 	if script.err != nil || script.end != "rollback" {
@@ -99,7 +99,7 @@ func TestLocalWorkerExistingIdentityMustBeRestrictedAndPasswordMatch(t *testing.
 			script := &authBatch49Script{steps: steps}
 			database := sql.OpenDB(authBatch49Connector{script})
 			defer database.Close()
-			err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", scenario.password}})
+			err := NewPostgresStore(database).ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"ocr_worker", scenario.password, RoleOCRWorker}})
 			if scenario.pass && err != nil || !scenario.pass && !errors.Is(err, ErrLocalWorkerProvision) {
 				t.Fatalf("identity boundary: %v", err)
 			}
@@ -116,7 +116,7 @@ func TestLocalWorkerExistingIdentityMustBeRestrictedAndPasswordMatch(t *testing.
 
 func TestLocalWorkersRejectDuplicateAccountsBeforeDatabaseAccess(t *testing.T) {
 	store := &PostgresStore{}
-	if err := store.ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"same_worker", strings.Repeat("a", 32)}, {"same_worker", strings.Repeat("b", 32)}}); err != ErrLocalWorkerProvision {
+	if err := store.ProvisionLocalWorkers(t.Context(), []LocalWorkerInput{{"same_worker", strings.Repeat("a", 32), RoleOCRWorker}, {"same_worker", strings.Repeat("b", 32), RolePageProcessingWorker}}); err != ErrLocalWorkerProvision {
 		t.Fatalf("duplicate accounts: %v", err)
 	}
 }

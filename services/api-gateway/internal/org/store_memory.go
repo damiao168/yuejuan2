@@ -114,6 +114,7 @@ func (s *MemoryStore) CreateSchool(_ context.Context, tenantID string, input Sch
 		input.Status = "active"
 	}
 	s.schools[input.ID] = input
+	input.CurrentAcademicYearStart = currentSchoolYearStart(time.Now())
 	return input, nil
 }
 
@@ -121,8 +122,10 @@ func (s *MemoryStore) ListSchools(_ context.Context, tenantID string) ([]School,
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []School{}
+	schoolYear := currentSchoolYearStart(time.Now())
 	for _, item := range s.schools {
 		if item.TenantID == tenantID {
+			item.CurrentAcademicYearStart = schoolYear
 			out = append(out, item)
 		}
 	}
@@ -183,14 +186,6 @@ func (s *MemoryStore) CreateGrade(_ context.Context, tenantID string, input Grad
 	if input.Status == "" {
 		input.Status = "active"
 	}
-	if input.EducationStage == "" {
-		input.EducationStage = educationStageForLevel(input.LevelNo)
-	}
-	if input.AcademicYear == "" {
-		start := currentSchoolYearStart(time.Now())
-		input.AcademicYear = fmt.Sprintf("%d-%d", start, start+1)
-	}
-	input.EntryYear = legacyGradeEntryYear(input)
 	// 届别身份由学校、学段、入学年决定，不能接受请求携带的其他届别ID。
 	input.GradeCohortID = fmt.Sprintf("cohort-%s-%s-%d", input.SchoolID, input.EducationStage, input.EntryYear)
 	s.grades[input.ID] = input

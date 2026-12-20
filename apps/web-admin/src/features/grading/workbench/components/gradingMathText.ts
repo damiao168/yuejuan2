@@ -1,6 +1,5 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Root, RootContent } from "mdast";
-import katex from "katex";
 
 type Range = { start: number; end: number };
 const mathFunctions = new Set(["sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "max", "min", "lim", "sup", "inf", "det", "gcd"]);
@@ -53,20 +52,11 @@ function bareFormulaEnd(value: string, start: number) {
   return cursor;
 }
 
-function canRenderFormula(value: string) {
-  // 只补足展示分隔符，不推导、纠正或重写答案。普通型号、日期和英文说明没有明确数学特征时仍按原文显示。
-  const hasMath = /\\[A-Za-z]+|[_^](?:\{|[A-Za-z0-9])|[=<>≤≥≠≈∈∉]|\d\s*\/\s*\d|[\[(]\s*[+-]?\d[^\n]*[,;][^\n]*[\])]/u.test(value);
-  if (!hasMath) return false;
-  try {
-    katex.renderToString(value, { throwOnError: true, trust: false, strict: "ignore", maxExpand: 1000, maxSize: 10 });
-    return true;
-  } catch { return false; }
-}
-
 /** 兼容历史模型返回的裸 LaTeX；仅生成展示文本，不修改识别稿、评分记录或教师填写的内容。 */
-export function normalizeGradingMathText(value: string) {
+export async function normalizeGradingMathText(value: string) {
   const protectedSource = protectedRanges(value);
   let output = "", cursor = 0;
+  let katexModule: typeof import("../../../../components/common/mathMarkdownKatex") | undefined;
   while (cursor < value.length) {
     const protectedRange = protectedSource.find(range => cursor >= range.start && cursor < range.end);
     if (protectedRange) { output += value.slice(cursor, protectedRange.end); cursor = protectedRange.end; continue; }
@@ -76,10 +66,14 @@ export function normalizeGradingMathText(value: string) {
       const limit = protectedSource.find(range => range.start > cursor)?.start ?? value.length;
       const end = Math.min(bareFormulaEnd(value, cursor), limit);
       const candidate = value.slice(cursor, end).trimEnd().replace(/[.,;:]+$/u, "");
-      if (candidate && canRenderFormula(candidate)) {
-        output += `$${candidate}$`;
-        cursor += candidate.length;
-        continue;
+      // 普通型号、日期和说明没有明确数学特征时保持原文，不为这些内容下载公式库。
+      if (/\\[A-Za-z]+|[_^](?:\{|[A-Za-z0-9])|[=<>≤≥≠≈∈∉]|\d\s*\/\s*\d|[\[(]\s*[+-]?\d[^\n]*[,;][^\n]*[\])]/u.test(candidate)) {
+        katexModule ??= await import("../../../../components/common/mathMarkdownKatex");
+        if (katexModule.canRenderBareFormula(candidate)) {
+          output += `$${candidate}$`;
+          cursor += candidate.length;
+          continue;
+        }
       }
       // 整段无法解析时原样保留，不能只美化其中一半而掩盖识别稿里的异常符号。
       if (end > cursor) { output += value.slice(cursor, end); cursor = end; continue; }

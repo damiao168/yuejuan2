@@ -2,10 +2,12 @@ package seedquality
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/auth"
-	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
 
 var (
@@ -128,6 +130,7 @@ type ObservationFilter struct {
 	QuestionID string
 	GraderID   string
 	Limit      int
+	After      pagination.Cursor
 }
 
 type GoldSample struct {

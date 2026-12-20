@@ -1,9 +1,11 @@
 package modelgovernance
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"net/http"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 func (h *Handler) GetCurrentPrompt(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +26,8 @@ func (h *Handler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := h.store.ListProviders(r.Context(), tenantID)
+	// 兼容清单保留平台代理读取，数据库只使用已授权的目标租户。
+	items, err := h.store.ListProviders(db.WithTenant(r.Context(), tenantID), tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_provider_list_failed", "failed to list model providers")
 		return
@@ -70,7 +73,7 @@ func (h *Handler) CreateProvider(w http.ResponseWriter, r *http.Request) {
 	if tenantID != user.TenantID {
 		actorID = ""
 	}
-	item, err := h.store.CreateProvider(r.Context(), tenantID, actorID, input)
+	item, err := h.store.CreateProvider(db.WithTenant(r.Context(), tenantID), tenantID, actorID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_provider_create_failed", "failed to create model provider")
 		return
@@ -93,7 +96,8 @@ func (h *Handler) UpdateProviderStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	providers, err := h.store.ListProviders(r.Context(), tenantID)
+	ctx := db.WithTenant(r.Context(), tenantID)
+	providers, err := h.store.ListProviders(ctx, tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_provider_list_failed", modelProviderInspectionFailed)
 		return
@@ -107,7 +111,7 @@ func (h *Handler) UpdateProviderStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusConflict, "external_provider_not_verified", "external providers cannot be activated before native adapter verification")
 		return
 	}
-	item, err := h.store.UpdateProviderStatus(r.Context(), tenantID, current.ID, input)
+	item, err := h.store.UpdateProviderStatus(ctx, tenantID, current.ID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_provider_update_failed", "failed to update model provider")
 		return
@@ -122,7 +126,8 @@ func (h *Handler) ListDeployments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := h.store.ListDeployments(r.Context(), tenantID)
+	// 平台代管通过目标学校授权后，部署清单按该租户读取。
+	items, err := h.store.ListDeployments(db.WithTenant(r.Context(), tenantID), tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_deployment_list_failed", "failed to list model deployments")
 		return
@@ -145,7 +150,8 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	if input.HealthState == "" {
 		input.HealthState = "unverified"
 	}
-	providers, err := h.store.ListProviders(r.Context(), tenantID)
+	ctx := db.WithTenant(r.Context(), tenantID)
+	providers, err := h.store.ListProviders(ctx, tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_provider_list_failed", modelProviderInspectionFailed)
 		return
@@ -173,7 +179,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	if tenantID != user.TenantID {
 		actorID = ""
 	}
-	item, err := h.store.CreateDeployment(r.Context(), tenantID, actorID, input)
+	item, err := h.store.CreateDeployment(ctx, tenantID, actorID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_deployment_create_failed", "failed to create model deployment")
 		return
@@ -196,7 +202,9 @@ func (h *Handler) UpdateDeploymentState(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	deployments, err := h.store.ListDeployments(r.Context(), tenantID)
+	// 代管校验和写入必须使用同一目标租户，审计仍读取原请求身份。
+	ctx := db.WithTenant(r.Context(), tenantID)
+	deployments, err := h.store.ListDeployments(ctx, tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_deployment_list_failed", "failed to inspect model deployment")
 		return
@@ -206,7 +214,7 @@ func (h *Handler) UpdateDeploymentState(w http.ResponseWriter, r *http.Request) 
 		httpx.Error(w, r, http.StatusNotFound, "model_deployment_not_found", "model deployment not found")
 		return
 	}
-	providers, err := h.store.ListProviders(r.Context(), tenantID)
+	providers, err := h.store.ListProviders(ctx, tenantID)
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "model_provider_list_failed", modelProviderInspectionFailed)
 		return
@@ -223,7 +231,7 @@ func (h *Handler) UpdateDeploymentState(w http.ResponseWriter, r *http.Request) 
 		httpx.Error(w, r, http.StatusConflict, "external_deployment_not_verified", "external deployments cannot enter routing before native adapter acceptance")
 		return
 	}
-	item, err := h.store.UpdateDeploymentState(r.Context(), tenantID, current.ID, input)
+	item, err := h.store.UpdateDeploymentState(ctx, tenantID, current.ID, input)
 	if err != nil {
 		writeStoreError(w, r, err, "model_deployment_update_failed", "failed to update model deployment")
 		return

@@ -27,6 +27,7 @@ type Handler struct {
 	runtime     workerruntime.Store
 	captures    capture.Store
 	coordinator TransactionalStore
+	uploads     *normalizedWorkerUploads
 }
 
 func NewHandler(store Store, submissions submission.Store, fileStore files.Store, audit auth.Store, runtimes ...workerruntime.Store) *Handler {
@@ -174,12 +175,11 @@ func (h *Handler) OverridePageQuality(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"page": page, "registration_runs": runs})
 }
 
-// ClaimJobs 启用 Runtime 时先领取统一任务，再把租约同步到质量运行。
-// 质量运行租约同步失败会尝试标记任务失败并跳过；心跳失败则直接返回错误。
+// ClaimJobs 为旧版 Worker 保留 jobs 响应；生产路由与通用认领共用来源激活和租约。
 func (h *Handler) ClaimJobs(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
-	if !auth.HasRole(user, "page_processing_worker") {
-		httpx.Error(w, r, http.StatusForbidden, "worker_identity_required", "page processing worker identity is required")
+	if auth.WorkerRole(user) != auth.RoleImageQualityWorker {
+		httpx.Error(w, r, http.StatusForbidden, "worker_identity_required", "image quality worker identity is required")
 		return
 	}
 	var input ClaimInput
@@ -195,7 +195,7 @@ func (h *Handler) ClaimJobs(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"jobs": jobs})
 		return
 	}
-	tasks, err := h.runtime.Claim(r.Context(), user.TenantID, workerruntime.ClaimInput{
+	claims, err := h.claimRuntimeJobs(r.Context(), user, workerruntime.ClaimInput{
 		QueueName: "image-quality", WorkerService: "image-quality-worker", WorkerInstanceID: input.WorkerInstanceID,
 		Limit: input.Limit, LeaseSeconds: input.LeaseSeconds,
 	})
@@ -203,52 +203,11 @@ func (h *Handler) ClaimJobs(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, r, err)
 		return
 	}
-	jobs := make([]ClaimedJob, 0, len(tasks))
-	for _, task := range tasks {
-		if task.LeaseExpiresAt == nil {
-			continue
-		}
-		run, leaseErr := h.store.LeaseRun(r.Context(), user.TenantID, task.SourceID, input.WorkerInstanceID, task.LeaseToken, *task.LeaseExpiresAt, task.AttemptCount)
-		if leaseErr != nil {
-			_, _ = h.runtime.Fail(r.Context(), user.TenantID, task.ID, workerruntime.FailInput{
-				LeaseToken: task.LeaseToken, Retryable: true, ErrorCode: "source_lease_failed", ErrorDetail: map[string]any{"source_type": task.SourceType},
-			})
-			continue
-		}
-		submissionItem, submissionErr := h.submissions.Get(r.Context(), user.TenantID, run.SubmissionID)
-		if submissionErr != nil {
-			_, _ = h.runtime.Fail(r.Context(), user.TenantID, task.ID, workerruntime.FailInput{
-				LeaseToken: task.LeaseToken, Retryable: false, ErrorCode: "quality_submission_not_found",
-			})
-			continue
-		}
-		heartbeatTask, heartbeatErr := h.runtime.Heartbeat(r.Context(), user.TenantID, task.ID, workerruntime.HeartbeatInput{
-			LeaseToken: task.LeaseToken, WorkerService: "image-quality-worker", WorkerInstanceID: input.WorkerInstanceID, State: workerruntime.StatusRunning,
-			LeaseSeconds: input.LeaseSeconds,
-		})
-		if heartbeatErr != nil {
-			writeStoreError(w, r, heartbeatErr)
-			return
-		}
-		if heartbeatTask.LeaseExpiresAt == nil {
-			writeStoreError(w, r, workerruntime.ErrInvalidTransition)
-			return
-		}
-		run, leaseErr = h.store.RenewLease(r.Context(), user.TenantID, run.ID, input.WorkerInstanceID, task.LeaseToken, *heartbeatTask.LeaseExpiresAt, task.AttemptCount)
-		if leaseErr != nil {
-			_, _ = h.runtime.Fail(r.Context(), user.TenantID, task.ID, workerruntime.FailInput{
-				LeaseToken: task.LeaseToken, Retryable: true, ErrorCode: "source_lease_renewal_failed", ErrorDetail: map[string]any{"source_type": task.SourceType},
-			})
-			continue
-		}
-		jobs = append(jobs, ClaimedJob{
-			RuntimeTaskID: task.ID, ExamID: submissionItem.ExamID, RunID: run.ID, SubmissionID: run.SubmissionID, SubmissionPageID: run.SubmissionPageID,
-			PageNo: run.PageNo, SourceFileAssetID: run.SourceFileAssetID, SourceSHA256: run.SourceSHA256,
-			DownloadURL: "/api/v1/files/" + run.SourceFileAssetID + "/download", LeaseToken: task.LeaseToken,
-			LeaseExpiresAt: *heartbeatTask.LeaseExpiresAt, AttemptNo: task.AttemptCount,
-			Profile: Profile{Name: run.ProfileName, Version: run.ProfileVersion, ConfigHash: run.ProfileConfigHash, MetricSchemaVersion: run.MetricSchemaVersion, ReportSchemaVersion: run.ReportSchemaVersion},
-		})
-		h.auditAction(r, "worker.task_claimed", "agent_worker_task", task.ID, "claim image quality runtime task")
+	jobs := make([]ClaimedJob, 0, len(claims))
+	for _, claim := range claims {
+		jobs = append(jobs, claim.job)
+		ctx := qualityTaskUserContext(r.Context(), user, claim.task.TenantID)
+		h.auditAction(r.WithContext(ctx), "worker.task_claimed", "agent_worker_task", claim.task.ID, "claim image quality runtime task")
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
@@ -299,16 +258,21 @@ func (h *Handler) SubmitResult(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, r, err)
 		return
 	}
-	if !h.validateNormalizedResultAsset(w, r, user, input) {
+	capability, scoped := workerruntime.TaskCapabilityFromContext(r.Context())
+	// 成功租约只可核对已保存的回执。原图保留期结束后，重放也不需要重新读取文件。
+	receiptOnly := h.coordinator != nil && scoped && capability.Status == workerruntime.StatusSucceeded
+	if !receiptOnly && !h.validateNormalizedResultAsset(w, r, user, input) {
 		return
 	}
 	if h.coordinator != nil {
-		run, err := h.coordinator.SubmitResultCommand(r.Context(), user.TenantID, user.ID, runID, input)
+		run, replayed, err := h.coordinator.SubmitResultCommand(r.Context(), user.TenantID, user.ID, runID, input)
 		if err != nil {
 			writeStoreError(w, r, err)
 			return
 		}
-		h.auditAction(r, "image_quality.result_submitted", "image_quality_run", run.ID, "submit image quality result")
+		if !replayed {
+			h.auditAction(r, "image_quality.result_submitted", "image_quality_run", run.ID, "submit image quality result")
+		}
 		httpx.JSON(w, http.StatusOK, map[string]any{"run": run})
 		return
 	}

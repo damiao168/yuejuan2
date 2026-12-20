@@ -12,7 +12,8 @@ import (
 )
 
 type MinIOObjectStorage struct {
-	client *minio.Client
+	client          *minio.Client
+	trustedResponse bool
 }
 
 func NewMinIOObjectStorage(cfg config.MinIOConfig) (*MinIOObjectStorage, error) {
@@ -20,7 +21,7 @@ func NewMinIOObjectStorage(cfg config.MinIOConfig) (*MinIOObjectStorage, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &MinIOObjectStorage{client: client}, nil
+	return &MinIOObjectStorage{client: client, trustedResponse: cfg.UseSSL}, nil
 }
 
 func (s *MinIOObjectStorage) Put(ctx context.Context, bucket string, key string, body io.Reader, size int64, contentType string) error {
@@ -66,11 +67,16 @@ func (s *MinIOObjectStorage) Stat(ctx context.Context, bucket string, key string
 }
 
 func (s *MinIOObjectStorage) List(ctx context.Context, bucket string, prefix string, limit int) ([]ObjectInfo, error) {
+	return s.ListAfter(ctx, bucket, prefix, "", limit)
+}
+
+// ListAfter 从指定对象键之后继续列举，分批清理对象时不会反复卡在前一批保留的对象。
+func (s *MinIOObjectStorage) ListAfter(ctx context.Context, bucket string, prefix string, after string, limit int) ([]ObjectInfo, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 1000
 	}
 	objects := make([]ObjectInfo, 0, limit)
-	for item := range s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+	for item := range s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, StartAfter: after, MaxKeys: min(limit, 1000)}) {
 		if item.Err != nil {
 			if errors.Is(item.Err, context.Canceled) {
 				return nil, item.Err

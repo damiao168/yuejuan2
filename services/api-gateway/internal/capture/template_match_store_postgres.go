@@ -29,13 +29,13 @@ ORDER BY (ast.id=(SELECT template_id FROM exam_answer_sheet_template_binding WHE
 	if err != nil {
 		return TemplateMatchRun{}, err
 	}
+	defer rows.Close()
 	candidates := []map[string]any{}
 	for rows.Next() {
 		var id, contentHash, name, assetID, contentType string
 		var versionNo int
 		var layoutRaw []byte
 		if err = rows.Scan(&id, &contentHash, &name, &versionNo, &layoutRaw, &assetID, &contentType); err != nil {
-			rows.Close()
 			return TemplateMatchRun{}, err
 		}
 		var layout templateLayout
@@ -52,7 +52,6 @@ ORDER BY (ast.id=(SELECT template_id FROM exam_answer_sheet_template_binding WHE
 		}
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return TemplateMatchRun{}, err
 	}
 	if err = rows.Close(); err != nil {
@@ -126,29 +125,30 @@ func (s *PostgresStore) GetTemplateMatchRun(ctx context.Context, tenantID, runID
 	return scanTemplateMatchRun(s.db.QueryRowContext(ctx, `SELECT `+templateMatchColumns+` FROM page_template_match_run WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL`, tenantID, runID))
 }
 
+func lockTemplateMatchRun(ctx context.Context, tx *sql.Tx, tenantID, runID string) (TemplateMatchRun, error) {
+	return scanTemplateMatchRun(tx.QueryRowContext(ctx, `SELECT `+templateMatchColumns+` FROM page_template_match_run WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, runID))
+}
+
 func (s *PostgresStore) ApplyTemplateMatchResult(ctx context.Context, tenantID, runID string, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return TemplateMatchRun{}, nil, err
 	}
 	defer tx.Rollback()
-	out, registrations, err := applyTemplateMatchResultInTx(ctx, tx, tenantID, runID, input)
+	current, err := lockTemplateMatchRun(ctx, tx, tenantID, runID)
+	if err != nil {
+		return TemplateMatchRun{}, nil, err
+	}
+	out, registrations, err := applyTemplateMatchResultInTx(ctx, tx, tenantID, current, input)
 	if err != nil {
 		return TemplateMatchRun{}, nil, err
 	}
 	return out, registrations, tx.Commit()
 }
 
-func applyTemplateMatchResultInTx(ctx context.Context, tx *sql.Tx, tenantID, runID string, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error) {
-	if input.Decision != "matched" && input.Decision != "ambiguous" && input.Decision != "unknown" {
+func applyTemplateMatchResultInTx(ctx context.Context, tx *sql.Tx, tenantID string, current TemplateMatchRun, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error) {
+	if !validTemplateMatchResult(input) {
 		return TemplateMatchRun{}, nil, ErrInvalidInput
-	}
-	if input.Score < 0 || input.Score > 1 || input.Margin < 0 || input.Margin > 1 {
-		return TemplateMatchRun{}, nil, ErrInvalidInput
-	}
-	current, err := scanTemplateMatchRun(tx.QueryRowContext(ctx, `SELECT `+templateMatchColumns+` FROM page_template_match_run WHERE tenant_id=$1::uuid AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, runID))
-	if err != nil {
-		return TemplateMatchRun{}, nil, err
 	}
 	if current.ProcessingStatus == "completed" {
 		return current, []RegistrationRun{}, nil
@@ -158,7 +158,7 @@ func applyTemplateMatchResultInTx(ctx context.Context, tx *sql.Tx, tenantID, run
 	}
 	var submissionID string
 	// 先锁父答卷再锁页面，与加页、换页和质检使用相同顺序；页码与完整性重算必须一起提交。
-	if err = tx.QueryRowContext(ctx, `SELECT s.id::text FROM submission s JOIN submission_page sp ON sp.tenant_id=s.tenant_id AND sp.submission_id=s.id WHERE s.tenant_id=$1::uuid AND sp.id=$2::uuid AND s.deleted_at IS NULL AND sp.deleted_at IS NULL FOR UPDATE OF s`, tenantID, current.SubmissionPageID).Scan(&submissionID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT s.id::text FROM submission s JOIN submission_page sp ON sp.tenant_id=s.tenant_id AND sp.submission_id=s.id WHERE s.tenant_id=$1::uuid AND sp.id=$2::uuid AND s.deleted_at IS NULL AND sp.deleted_at IS NULL FOR UPDATE OF s`, tenantID, current.SubmissionPageID).Scan(&submissionID); err != nil {
 		return TemplateMatchRun{}, nil, mapNotFound(err)
 	}
 	page, sourceCurrent, err := loadTemplateMatchSourceTx(ctx, tx, tenantID, current)
@@ -198,7 +198,7 @@ func applyTemplateMatchResultInTx(ctx context.Context, tx *sql.Tx, tenantID, run
 	if decision != "matched" {
 		selectedID, selectedHash = "", ""
 	}
-	row := tx.QueryRowContext(ctx, `UPDATE page_template_match_run SET processing_status='completed',decision=$3,selected_template_id=NULLIF($4,'')::uuid,selected_template_content_hash=NULLIF($5,''),score=$6,margin=$7,candidates=$8::jsonb,result_version=$9,duration_ms=$10,completed_at=now(),error_code=NULL,error_detail='{}'::jsonb,updated_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid RETURNING `+templateMatchColumns, tenantID, runID, decision, selectedID, selectedHash, input.Score, input.Margin, candidates, input.ResultVersion, input.DurationMS)
+	row := tx.QueryRowContext(ctx, `UPDATE page_template_match_run SET processing_status='completed',decision=$3,selected_template_id=NULLIF($4,'')::uuid,selected_template_content_hash=NULLIF($5,''),score=$6,margin=$7,candidates=$8::jsonb,result_version=$9,duration_ms=$10,completed_at=now(),error_code=NULL,error_detail='{}'::jsonb,updated_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid RETURNING `+templateMatchColumns, tenantID, current.ID, decision, selectedID, selectedHash, input.Score, input.Margin, candidates, input.ResultVersion, input.DurationMS)
 	out, err := scanTemplateMatchRun(row)
 	if err != nil {
 		return TemplateMatchRun{}, nil, err
@@ -320,25 +320,47 @@ func bindMatchedTemplateInTx(ctx context.Context, tx *sql.Tx, tenantID string, c
 	return "matched", nil
 }
 
-func (s *PostgresStore) SubmitTemplateMatchResultCommand(ctx context.Context, tenantID, runID string, input TemplateMatchResultInput) (TemplateMatchRun, []RegistrationRun, error) {
+// SubmitTemplateMatchResultCommand 先锁匹配运行，再锁任务。绑定、配准任务与回执一起提交。
+// 写入期间租约过期时，最终租约检查会回滚本次写入。
+func (s *PostgresStore) SubmitTemplateMatchResultCommand(ctx context.Context, tenantID, runID string, input TemplateMatchResultInput, _ workerruntime.Store) (TemplateMatchRun, []RegistrationRun, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return TemplateMatchRun{}, nil, err
+		return TemplateMatchRun{}, nil, false, err
 	}
 	defer tx.Rollback()
-	out, registrations, err := applyTemplateMatchResultInTx(ctx, tx, tenantID, runID, input)
+	current, err := lockTemplateMatchRun(ctx, tx, tenantID, runID)
 	if err != nil {
-		return TemplateMatchRun{}, nil, err
+		return TemplateMatchRun{}, nil, false, err
 	}
-	result := map[string]any{"template_match_run_id": runID, "result_version": input.ResultVersion, "decision": out.Decision, "selected_template_id": out.SelectedTemplateID, "score": out.Score, "margin": out.Margin}
-	// 业务结果与任务租约完成共用事务，过期工作进程不能单独提交模板绑定和后续任务。
-	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.CompleteInput{LeaseToken: input.LeaseToken, ResultSchemaVersion: "page-template-match-result-v1", Result: result, DurationMS: input.DurationMS}); err != nil {
-		return TemplateMatchRun{}, nil, err
+	task, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, tenantID, input.TaskID, input.LeaseToken)
+	if err != nil {
+		return TemplateMatchRun{}, nil, false, err
+	}
+	if !templateMatchOwnsTask(current, task) {
+		return TemplateMatchRun{}, nil, false, workerruntime.ErrConflict
+	}
+	applied := task.Status != workerruntime.StatusSucceeded
+	var response templateMatchResultResponse
+	if applied {
+		if current.ProcessingStatus == "completed" {
+			return TemplateMatchRun{}, nil, false, ErrConflict
+		}
+		response.Run, response.RegistrationRuns, err = applyTemplateMatchResultInTx(ctx, tx, tenantID, current, input)
+		if err != nil {
+			return TemplateMatchRun{}, nil, false, err
+		}
+	}
+	completion, response, err := templateMatchCompletion(input, task, response)
+	if err != nil {
+		return TemplateMatchRun{}, nil, false, err
+	}
+	if _, err = workerruntime.CompleteTaskInTx(ctx, tx, tenantID, input.TaskID, completion); err != nil {
+		return TemplateMatchRun{}, nil, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return TemplateMatchRun{}, nil, err
+		return TemplateMatchRun{}, nil, false, err
 	}
-	return out, registrations, nil
+	return response.Run, response.RegistrationRuns, applied, nil
 }
 
 func (s *PostgresStore) ApplyTemplateMatchFailure(ctx context.Context, tenantID, runID, errorCode string, errorDetail map[string]any, retryable bool) (TemplateMatchRun, error) {
@@ -389,9 +411,17 @@ func (s *PostgresStore) SubmitTemplateMatchFailureCommand(ctx context.Context, t
 		return TemplateMatchRun{}, "", err
 	}
 	defer tx.Rollback()
+	// 成功和失败回调以相同顺序取锁，避免同一次租约的两个回调互相等待。
+	current, err := lockTemplateMatchRun(ctx, tx, tenantID, runID)
+	if err != nil {
+		return TemplateMatchRun{}, "", err
+	}
 	task, err := workerruntime.FailTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.FailInput{LeaseToken: input.LeaseToken, Retryable: input.Retryable, ErrorCode: input.ErrorCode, ErrorDetail: input.ErrorDetail, DurationMS: input.DurationMS})
 	if err != nil {
 		return TemplateMatchRun{}, "", err
+	}
+	if !templateMatchOwnsTask(current, task) {
+		return TemplateMatchRun{}, "", workerruntime.ErrConflict
 	}
 	out, err := applyTemplateMatchFailureInTx(ctx, tx, tenantID, runID, input.ErrorCode, input.ErrorDetail, task.Status == workerruntime.StatusQueued)
 	if err != nil {

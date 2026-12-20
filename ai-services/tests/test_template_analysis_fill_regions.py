@@ -2,7 +2,6 @@ import base64
 import copy
 import io
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,7 +13,6 @@ from grading_agent.answer_sheet_vision import detect_printed_frames
 from grading_agent.template_analysis import TemplateAnalyzer, _merge_local_fill_regions
 from grading_agent.template_analysis_fill_regions import (
     _measured_sections,
-    _read_section,
     discover_fill_regions,
 )
 from PIL import Image
@@ -391,30 +389,3 @@ def test_independent_answer_overlap_stays_a_visible_conflict():
     _merge_local_fill_regions(existing, discovered[:1], {"width": 800, "height": 1000})
     assert all("REGION_CONFLICT" in row["reason_codes"] for row in existing)
     assert existing[0]["association_status"] == "ambiguous"
-
-
-def test_local_reader_timeout_returns_only_a_fixed_reason():
-    with patch("grading_agent.template_analysis_fill_regions.shutil.which", return_value="tesseract"), \
-            patch("grading_agent.template_analysis_fill_regions.subprocess.run", side_effect=subprocess.TimeoutExpired("private", 2)):
-        assert _read_section(fill_page(), timeout=2) == ([], "LOCAL_FILL_RECOVERY_OCR_TIMEOUT")
-
-
-def test_local_reader_quotes_in_handwriting_do_not_swallow_following_rows():
-    header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-    data = header + '5\t1\t1\t1\t1\t1\t10\t10\t10\t10\t90\t"\n' + "5\t1\t1\t1\t2\t1\t10\t30\t20\t10\t90\t(14)\n"
-    with patch("grading_agent.template_analysis_fill_regions.shutil.which", return_value="tesseract"), \
-            patch("grading_agent.template_analysis_fill_regions.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=data.encode())):
-        actual, reason = _read_section(fill_page(), timeout=2)
-    assert reason is None
-    assert len(actual) == 2
-    assert actual[1]["text"] == "(14)"
-
-
-@pytest.mark.parametrize("data", [
-    b"level\ttext\n5\t(14)\n",
-    b"level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\n",
-])
-def test_truncated_or_missing_tsv_columns_are_a_local_failure(data):
-    with patch("grading_agent.template_analysis_fill_regions.shutil.which", return_value="tesseract"), \
-            patch("grading_agent.template_analysis_fill_regions.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=data)):
-        assert _read_section(fill_page(), timeout=2) == ([], "LOCAL_FILL_RECOVERY_OCR_FAILED")

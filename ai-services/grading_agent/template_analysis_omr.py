@@ -5,12 +5,7 @@ OCR 只补读每组左侧静态题号窄带；无法唯一对应时保留原行�
 """
 
 import copy
-import csv
-import io
-import os
 import re
-import shutil
-import subprocess
 import time
 from itertools import pairwise, product
 from statistics import median
@@ -125,7 +120,7 @@ def populate_objective_items(rows, image, payload, *, tokens=(), frames=(), dead
                 result["label_read_count"] += 1
                 try:
                     read, _reason = reader(montage, timeout=max(.01, stop - time.monotonic()))
-                except (OSError, ValueError, subprocess.TimeoutExpired, cv2.error):
+                except (OSError, ValueError, TimeoutError, cv2.error):
                     read = []
                 mapped = _map_number_tokens(read, windows, stride, image.shape)
                 anchors = _anchors([*inside, *mapped], groups, official, "horizontal")
@@ -389,30 +384,6 @@ def _map_number_tokens(tokens, windows, stride, shape):
     return output
 
 
-def _read_number_strip_tokens(image, *, timeout):
-    executable = shutil.which("tesseract")
-    if executable is None:
-        return [], "LOCAL_OBJECTIVE_NUMBER_OCR_UNAVAILABLE"
-    deadline, output = time.monotonic() + min(timeout, _SECONDS), []
-    for scale in (3, 4):
-        remaining = deadline - time.monotonic()
-        if remaining <= .01:
-            break
-        resized = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        data = cv2.imencode(".png", resized)[1].tobytes()
-        process = subprocess.run([executable, "stdin", "stdout", "-l", "eng", "--psm", "6", "-c",
-                                  "tessedit_char_whitelist=0123456789", "tsv"], input=data, capture_output=True,
-                                 timeout=remaining, check=False, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
-        if process.returncode or len(process.stdout) > 1024 * 1024:
-            continue
-        reader = csv.DictReader(io.StringIO(process.stdout.decode("utf8", errors="replace")), delimiter="\t", quoting=csv.QUOTE_NONE)
-        for row in reader:
-            try:
-                text, confidence = row["text"].strip(), float(row["conf"])
-                if row["level"] != "5" or confidence < 70 or not re.fullmatch(r"\d{1,3}", text):
-                    continue
-                output.append({"text": text, **{key: int(row[column]) / scale for key, column in
-                              (("x", "left"), ("y", "top"), ("width", "width"), ("height", "height"))}})
-            except (KeyError, ValueError, TypeError, AttributeError):
-                return [], "LOCAL_OBJECTIVE_NUMBER_OCR_INVALID"
-    return output, None
+def _read_number_strip_tokens(_image, *, timeout):
+    # 填涂格的几何位置不能证明题号。缺少注入的文字证据时保留题组选项供核对。
+    return [], "LOCAL_OBJECTIVE_NUMBER_OCR_UNAVAILABLE"

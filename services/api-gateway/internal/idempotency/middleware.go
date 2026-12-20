@@ -1,13 +1,14 @@
 package idempotency
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
@@ -24,6 +25,15 @@ const Header = "Idempotency-Key"
 const maxPersistedCommandBodyBytes = 2 * 1024 * 1024
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+const workerFailureRoute = "POST /api/v1/internal/worker/tasks/{taskId}/failure"
+const legacyWorkerFailureRoute = "POST /api/v1/internal/worker/tasks/{taskId}/fail"
+const fileUploadRoute = "POST /api/v1/files"
+const examReportExportRoute = "POST /api/v1/exams/{examId}/reports/export"
+const prepareCaptureDecodeUploadRoute = "POST /api/v1/internal/capture/files/{fileId}/upload-intents"
+const commitCaptureDecodeUploadRoute = "POST /api/v1/internal/capture/files/{fileId}/upload-intents/{intentId}/commit"
+const prepareRegistrationUploadRoute = "POST /api/v1/internal/page-registration-runs/{runId}/upload-intents"
+const commitRegistrationUploadRoute = "POST /api/v1/internal/page-registration-runs/{runId}/upload-intents/{intentId}/commit"
 
 var protectedRoutes = map[string]bool{
 	"POST /api/v1/exams":                                        true,
@@ -52,9 +62,9 @@ var protectedRoutes = map[string]bool{
 	"POST /api/v1/answer-sheet-templates/{id}/student-barcodes": true,
 	"POST /api/v1/answer-sheet-print-sheets/{id}/reprint":       true,
 	"POST /api/v1/internal/worker/tasks/{taskId}/complete":      true,
-	"POST /api/v1/internal/worker/tasks/{taskId}/fail":          true,
-	"POST /api/v1/exams/{examId}/reports/export":                true,
-	"POST /api/v1/files":                                        true,
+	legacyWorkerFailureRoute:                                    true,
+	examReportExportRoute:                                       true,
+	fileUploadRoute:                                             true,
 }
 
 var recoverableRoutes = map[string]bool{
@@ -68,14 +78,17 @@ var recoverableRoutes = map[string]bool{
 	"POST /api/v1/arbitration-tasks/{id}/submit":                true,
 	"POST /api/v1/exams/{examId}/confirm-grades":                true,
 	"POST /api/v1/exams/{examId}/publish":                       true,
-	"POST /api/v1/exams/{examId}/reports/export":                true,
+	examReportExportRoute:                                       true,
 }
 
 type Options struct {
 	Enforce           bool
+	ResourceHashV2    bool
 	TTL               time.Duration
 	ProcessingTimeout time.Duration
 	MaxResponseBytes  int
+	// 已匹配的完成回执仍要核验当前业务授权。响应正文只供核对，拒绝时由回调写入错误。
+	AuthorizeReplay func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
 func Middleware(store Store, options Options) func(http.Handler) http.Handler {
@@ -102,8 +115,28 @@ func serveIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store,
 		return
 	}
 	route := r.Pattern
+	// 上传意图按当前任务和尝试重放。通用收据位于租约校验外层，不能保存签名 URL 或绕过当前租约。
+	if route == prepareCaptureDecodeUploadRoute || route == commitCaptureDecodeUploadRoute {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if route == prepareRegistrationUploadRoute || route == commitRegistrationUploadRoute {
+		// 配准意图由所属任务租约重放，通用键不能在任务校验前短路。
+		next.ServeHTTP(w, r)
+		return
+	}
+	if route == workerFailureRoute {
+		// 通用失败命令的两个入口共享已部署的收据身份，旧请求的重试不必再次执行。
+		route = legacyWorkerFailureRoute
+	}
 	key := strings.TrimSpace(r.Header.Get(Header))
 	protected := protectedRoutes[route]
+	user, ok := auth.UserFromContext(r.Context())
+	target, gradeID, scopedSubmission := auth.TaskSubmissionBoundaryFromContext(r.Context(), user, r.PathValue("id"))
+	if gradeID != "" && key == "" {
+		writeReplayUnavailable(w, r)
+		return
+	}
 	if key == "" && (!options.Enforce || !protected) {
 		next.ServeHTTP(w, r)
 		return
@@ -111,7 +144,6 @@ func serveIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store,
 	if !validMiddlewareKey(w, r, key) {
 		return
 	}
-	user, ok := auth.UserFromContext(r.Context())
 	if !ok || user.TenantID == "" || user.ID == "" {
 		httpx.Error(w, r, http.StatusUnauthorized, "unauthenticated", "authentication required")
 		return
@@ -126,13 +158,30 @@ func serveIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store,
 		httpx.Error(w, r, http.StatusBadRequest, "request_body_invalid", "request body could not be read")
 		return
 	}
-	// 请求体临时文件覆盖执行和重放路径，必须等业务读取完再释放。
-	defer cleanup()
+	if cleanup != nil {
+		defer cleanup()
+	}
 	var accessScope *auth.AccessScope
 	if scope, ok := auth.AccessScopeFromContext(r.Context()); ok {
 		accessScope = &scope
 	}
-	hash, err = authorizedRequestHash(hash, user, accessScope)
+	var authorizedHash string
+	var matchesCompatibleHash func(string) (bool, error)
+	if scopedSubmission {
+		authorizedHash, matchesCompatibleHash, err = taskSubmissionRequestHashes(hash, user, accessScope, target, gradeID != "", options.ResourceHashV2)
+	} else if kind, param := resourceCommandTarget(route); kind != "" {
+		id := strings.TrimSpace(r.PathValue(param))
+		if boundary, verified := auth.AuthorizedResourceBoundaryFromContext(r.Context(), user, kind, id); verified {
+			authorizedHash, matchesCompatibleHash, err = resourceCommandRequestHashes(hash, user, accessScope, boundary, options.ResourceHashV2)
+		} else if options.ResourceHashV2 {
+			writeReplayUnavailable(w, r)
+			return
+		} else {
+			authorizedHash, err = authorizedRequestHash(hash, user, accessScope)
+		}
+	} else {
+		authorizedHash, err = authorizedRequestHash(hash, user, accessScope)
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "idempotency_unavailable", "safe request retry is temporarily unavailable")
 		return
@@ -140,8 +189,9 @@ func serveIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store,
 	now := time.Now().UTC()
 	input := BeginInput{
 		TenantID: user.TenantID, ActorID: user.ID, Method: r.Method, Route: route, Key: key,
-		RequestHash: hash, RequestBody: requestBody, ExpiresAt: now.Add(options.TTL), AllowTakeover: recoverableRoutes[route],
+		RequestHash: authorizedHash, RequestBody: requestBody, ExpiresAt: now.Add(options.TTL), AllowTakeover: recoverableRoutes[route],
 		StaleBefore: now.Add(-options.ProcessingTimeout),
+		replayOnly:  gradeID != "", matchesCompatibleRequestHash: matchesCompatibleHash,
 	}
 	record, execute, err := store.Begin(r.Context(), input)
 	if err != nil {
@@ -151,16 +201,38 @@ func serveIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store,
 		case ErrInProgress:
 			w.Header().Set("Retry-After", "2")
 			httpx.Error(w, r, http.StatusConflict, "operation_in_progress", "the operation is still processing")
+		case errReplayUnavailable:
+			writeReplayUnavailable(w, r)
 		default:
 			httpx.Error(w, r, http.StatusServiceUnavailable, "idempotency_unavailable", "safe request retry is temporarily unavailable")
 		}
 		return
 	}
+	if input.replayOnly && execute {
+		writeReplayUnavailable(w, r)
+		return
+	}
 	if !execute {
+		if input.replayOnly || (scopedSubmission && record.ResponseStatus == http.StatusCreated) {
+			if gradeID == "" {
+				gradeID, err = auth.CurrentTaskSubmissionGradeID(r.Context(), user, target.ResourceID)
+				if err != nil {
+					httpx.Error(w, r, http.StatusInternalServerError, "resource_scope_lookup_failed", "failed to resolve resource data scope")
+					return
+				}
+			}
+			if !matchesTaskSubmissionReceipt(record, target, gradeID) {
+				writeReplayUnavailable(w, r)
+				return
+			}
+		}
+		if options.AuthorizeReplay != nil && !options.AuthorizeReplay(w, r, record.ResponseStatus, record.ResponseBody) {
+			return
+		}
 		writeReplay(w, record)
 		return
 	}
-	executeIdempotentRequest(w, r, store, options, next, input)
+	executeIdempotentRequest(w, r, store, options, next, input.WithReservation(record))
 }
 
 // 权限或组织范围变化后，旧命令键应冲突，不能重放旧数据或以新范围再次执行同一命令。
@@ -227,95 +299,107 @@ func validMiddlewareKey(w http.ResponseWriter, r *http.Request, key string) bool
 }
 
 func executeIdempotentRequest(w http.ResponseWriter, r *http.Request, store Store, options Options, next http.Handler, input BeginInput) {
-	captured := httptest.NewRecorder()
+	captured := newBufferedResponse(w, options.MaxResponseBytes)
 	next.ServeHTTP(captured, r)
-	body := captured.Body.Bytes()
-	if retryableStatus(captured.Code) {
+	if retryableStatus(captured.status) {
 		// 暂时失败和补充认证不消耗命令键，让客户端完成前置条件后仍能原样重试。
 		_ = store.Abort(r.Context(), input)
-		copyResponse(w, captured.Header(), captured.Code, body, "false")
+		if captured.err != nil {
+			// 超限的错误内容不能落盘。保留重试状态和等待提示，让客户端仍按原条件重试。
+			if retryAfter := captured.Header().Get("Retry-After"); retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			httpx.Error(w, r, captured.status, "idempotency_response_unavailable", "operation response exceeded the safe buffer limit")
+			return
+		}
+		captured.send()
 		return
 	}
-	if len(body) > options.MaxResponseBytes {
-		_ = store.Abort(r.Context(), input)
+	if captured.err != nil {
+		// 业务已可能提交。保留预留记录，避免客户端立即用同一键执行第二次。
 		httpx.Error(w, r, http.StatusInternalServerError, "idempotency_response_too_large", "operation response exceeded the safe replay limit")
 		return
 	}
-	headers := replayHeaders(captured.Header())
+	headers := replayHeaders(input.Route, captured.Header())
 	// 业务已完成不等于重试记录已落盘；保存失败时保留原 503，不能返回确认成功的标记。
-	if err := store.Complete(r.Context(), input, captured.Code, headers, body); err != nil {
+	if err := store.Complete(r.Context(), input, captured.status, headers, captured.body.Bytes()); err != nil {
 		httpx.Error(w, r, http.StatusServiceUnavailable, "idempotency_persist_failed", "operation completed but its safe retry record could not be confirmed")
 		return
 	}
-	copyResponse(w, captured.Header(), captured.Code, body, "false")
+	captured.send()
 }
 
-// 计算指纹时先暂存请求体，随后回卷供业务处理器读取；调用方必须执行 cleanup。
-// 可恢复命令另存不可变 JSON，避免恢复时使用客户端后来修改过的输入。
+// 强制幂等的 JSON 命令超限时直接拒绝，可恢复命令保存原始字节。
+// 旧上传和自带大体积限制的可选幂等入口继续回读临时文件，保留现有请求大小。
 func prepareRequestHash(r *http.Request, route string, persistBody bool) (string, []byte, func(), error) {
-	temp, err := os.CreateTemp("", "edugrade-idempotency-*")
-	if err != nil {
-		return "", nil, func() {
-			// 临时文件尚未创建，保持调用方无条件 cleanup 的契约。
-		}, err
-	}
-	cleanup := func() { _ = temp.Close(); _ = os.Remove(temp.Name()) }
 	hasher := sha256.New()
-	_, _ = io.WriteString(hasher, r.Method+"\n"+route+"\n"+r.URL.Path+"?"+r.URL.RawQuery+"\n")
+	path := r.URL.Path
+	if r.Pattern == workerFailureRoute && route == legacyWorkerFailureRoute {
+		// 指纹仍区分具体 taskId 和查询参数，只折叠同一命令的路径后缀。
+		path = strings.TrimSuffix(path, "/failure") + "/fail"
+	}
+	_, _ = io.WriteString(hasher, r.Method+"\n"+route+"\n"+path+"?"+r.URL.RawQuery+"\n")
+	var body []byte
 	if r.Body != nil {
-		if _, err = io.Copy(io.MultiWriter(temp, hasher), r.Body); err != nil {
-			cleanup()
-			return "", nil, func() {
-				// cleanup 已经关闭并删除了临时文件，避免重复释放资源。
-			}, err
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxPersistedCommandBodyBytes+1))
+		if err != nil {
+			return "", nil, nil, err
 		}
 	}
-	if _, err = temp.Seek(0, io.SeekStart); err != nil {
-		cleanup()
-		return "", nil, func() {
-			// cleanup 已经关闭并删除了临时文件，避免重复释放资源。
-		}, err
+	if len(body) > maxPersistedCommandBodyBytes {
+		if persistBody || (protectedRoutes[route] && route != fileUploadRoute) {
+			return "", nil, nil, &http.MaxBytesError{Limit: maxPersistedCommandBodyBytes}
+		}
+		return spoolRequestBody(r, body, hasher)
 	}
+	_, _ = hasher.Write(body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	var requestBody []byte
 	if persistBody {
-		requestBody, err = io.ReadAll(io.LimitReader(temp, maxPersistedCommandBodyBytes+1))
-		if err != nil || len(requestBody) > maxPersistedCommandBodyBytes {
-			cleanup()
-			if err == nil {
-				err = errors.New("recoverable command body exceeds persistence limit")
-			}
-			return "", nil, func() {
-				// cleanup 已经关闭并删除了临时文件，避免重复释放资源。
-			}, err
-		}
+		requestBody = body
 		// 无请求体的命令仍需显式不可变载荷，使恢复无需猜测载荷是否丢失。
 		if len(requestBody) == 0 {
 			requestBody = []byte("null")
 		}
 		if !json.Valid(requestBody) {
-			cleanup()
-			return "", nil, func() {
-				// cleanup 已经关闭并删除了临时文件，避免重复释放资源。
-			}, errors.New("recoverable command body is not valid JSON")
-		}
-		if _, err = temp.Seek(0, io.SeekStart); err != nil {
-			cleanup()
-			return "", nil, func() {
-				// cleanup 已经关闭并删除了临时文件，避免重复释放资源。
-			}, err
+			return "", nil, nil, errors.New("recoverable command body is not valid JSON")
 		}
 	}
+	return hex.EncodeToString(hasher.Sum(nil)), requestBody, nil, nil
+}
+
+func spoolRequestBody(r *http.Request, prefix []byte, hasher hash.Hash) (string, []byte, func(), error) {
+	temp, err := os.CreateTemp("", "edugrade-idempotency-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	cleanup := func() { _ = temp.Close(); _ = os.Remove(temp.Name()) }
+	if _, err := io.Copy(io.MultiWriter(temp, hasher), io.MultiReader(bytes.NewReader(prefix), r.Body)); err != nil {
+		cleanup()
+		return "", nil, nil, err
+	}
+	if _, err := temp.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return "", nil, nil, err
+	}
 	r.Body = temp
-	return hex.EncodeToString(hasher.Sum(nil)), requestBody, cleanup, nil
+	// 请求体文件覆盖执行和重放路径，调用方在处理结束后释放。
+	return hex.EncodeToString(hasher.Sum(nil)), nil, cleanup, nil
 }
 
 func retryableStatus(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooEarly || status == http.StatusPreconditionRequired || status == http.StatusTooManyRequests || status >= 500
 }
 
-func replayHeaders(header http.Header) map[string]string {
+func replayHeaders(route string, header http.Header) map[string]string {
+	names := []string{"Content-Type", "ETag", "Location", "X-EduGrade-Watermark"}
+	if route == examReportExportRoute {
+		// 同步 CSV 的文件名和报表 ID 随新回执保存。旧记录没有这些值，重放只使用已保存的响应头。
+		names = append(names, "Content-Disposition", "X-EduGrade-Report-ID")
+	}
 	out := map[string]string{}
-	for _, name := range []string{"Content-Type", "ETag", "Location", "X-EduGrade-Watermark"} {
+	for _, name := range names {
 		if value := header.Get(name); value != "" {
 			out[name] = value
 		}
@@ -330,15 +414,4 @@ func writeReplay(w http.ResponseWriter, record Record) {
 	w.Header().Set("Idempotency-Replayed", "true")
 	w.WriteHeader(record.ResponseStatus)
 	_, _ = w.Write(record.ResponseBody)
-}
-
-func copyResponse(w http.ResponseWriter, header http.Header, status int, body []byte, replayed string) {
-	for key, values := range header {
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
-	w.Header().Set("Idempotency-Replayed", replayed)
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
 }

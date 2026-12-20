@@ -6,6 +6,8 @@ import type { AiGrade, ReviewTask } from "../../../../api/review";
 import type { assignmentGroups } from "../assignmentPlan";
 import { EvidenceInspector, WorkbenchAiRecord, type EvidenceInspectorProps } from "./EvidenceInspector";
 import { TaskRail, type TaskRailProps } from "./TaskRail";
+import featureStyles from "../teacher-product-ux.module.css";
+import managementStyles from "../grading-management.module.css";
 
 vi.mock("antd", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
@@ -31,13 +33,13 @@ vi.mock("antd", async () => {
     Space: container, Tooltip: container, Tabs: () => null
   };
 });
-vi.mock("../../../../components/StatusTag", () => ({ StatusTag: ({ tone, children }: { tone: string; children: ReactNode }) => <span data-tone={tone}>{children}</span> }));
-vi.mock("../../../../components/PageState", () => ({
+vi.mock("../../../../components/common/StatusTag", () => ({ StatusTag: ({ tone, children }: { tone: string; children: ReactNode }) => <span data-tone={tone}>{children}</span> }));
+vi.mock("../../../../components/common/PageState", () => ({
   LoadingState: ({ label }: { label: string }) => <div>{label}</div>,
   EmptyState: ({ title }: { title: string }) => <div>{title}</div>,
   ErrorState: ({ message, onRetry }: { message: string; onRetry: () => void }) => <div>{message}<button onClick={onRetry}>重试</button></div>
 }));
-vi.mock("../../../../components/ResponsiveTable", () => ({
+vi.mock("../../../../components/common/ResponsiveTable", () => ({
   // 响应式布局由共享表格测试覆盖；这里保留真实分配表的列渲染、选择回调和禁用条件。
   ResponsiveTable: ({ dataSource, columns, rowSelection, loading }: {
     dataSource: ReturnType<typeof assignmentGroups>;
@@ -126,7 +128,7 @@ describe("阅卷展示分支回归", () => {
   it("管理员全部队列使用分配表，并沿用选择、查看和分配回调", async () => {
     const props = rail();
     await render(<TaskRail {...props} />);
-    expect(host.querySelector(".grading-assignment-workspace")).not.toBeNull();
+    expect(host.querySelector('[aria-label="阅卷任务分配"]')).not.toBeNull();
     expect(host.querySelector(".grading-task-rail")).toBeNull();
     const checkbox = host.querySelector<HTMLInputElement>('input[aria-label="选择任务 task"]')!;
     await act(async () => checkbox.click());
@@ -162,9 +164,9 @@ describe("阅卷展示分支回归", () => {
     const props = rail();
     await render(<TaskRail {...props} queueScope="mine" />);
     expect(host.querySelector(".grading-task-rail")).not.toBeNull();
-    expect(host.querySelector(".grading-assignment-workspace")).toBeNull();
+    expect(host.querySelector('[aria-label="阅卷任务分配"]')).toBeNull();
     await render(<TaskRail {...props} canManageTasks={false} />);
-    expect(host.querySelector(".grading-task-select")).not.toBeNull();
+    expect(host.querySelector(`.${featureStyles.taskSelect}`)).not.toBeNull();
     expect(host.querySelector('input[aria-label="选择 Q1 匿名001"]')).toBeNull();
   });
 
@@ -204,7 +206,7 @@ describe("阅卷展示分支回归", () => {
     await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="选择任务 a"]')!.click());
     expect(vi.mocked(props.onToggleAssignment).mock.calls).toEqual([["a", true], ["b", true]]);
     await act(async () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "查看答卷")!.click());
-    expect(host.querySelectorAll("aside .grading-assignment-answer")).toHaveLength(4);
+    expect(host.querySelectorAll(`aside .${managementStyles.assignmentAnswer}`)).toHaveLength(4);
     await act(async () => host.querySelector<HTMLButtonElement>("aside button")!.click());
     expect(props.onSelectTask).toHaveBeenCalledWith("a");
   });
@@ -241,7 +243,7 @@ describe("阅卷展示分支回归", () => {
     await act(async () => more.click());
     expect(props.onLoadMoreTasks).toHaveBeenCalledOnce();
     await render(<TaskRail {...props} actioning="assign-tasks" />);
-    expect(host.querySelector<HTMLButtonElement>(".grading-task-select")!.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>(`.${featureStyles.taskSelect}`)!.disabled).toBe(true);
   });
 
   it.each([

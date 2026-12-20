@@ -1,9 +1,9 @@
 import { Alert, App, Button, Empty, Form, Input, InputNumber, Pagination, Segmented, Select, Space, Tag } from "antd";
 import { ArrowLeft, Copy, Settings2, ShieldCheck } from "lucide-react";
 import type { QuestionBankItem, QuestionBankVersion } from "@edugrade/sdk";
-import { ErrorState } from "../../components/PageState";
-import { ResponsiveTable } from "../../components/ResponsiveTable";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { ErrorState } from "../../components/common/PageState";
+import { ResponsiveTable } from "../../components/common/ResponsiveTable";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { getUserErrorMessage } from "../../api/client";
 import { hasEveryPermission } from "../../auth/session";
 import { ScoringEditor } from "./ScoringEditor";
@@ -12,19 +12,20 @@ import { subjects, types } from "./questionBankOptions";
 import type { QuestionBankWorkspaceProps } from "./questionBankWorkspaceTypes";
 import { defaultExperience, pathForExperience } from "../../router/experience";
 import { hasPathAccess } from "../../router/navigation";
-import { InternalRouteButton } from "../../components/InternalRouteButton";
-import { referenceText } from "../grading/workbench/components/FrozenQuestionReference";
+import { InternalRouteButton } from "../../components/common/InternalRouteButton";
+import { referenceText } from "../shared/referenceText";
 import { QuestionBankReferenceImages } from "./QuestionBankReferenceImages";
 import { useState } from "react";
 import { HandoffAssignees, handoffSelectionValid, QuestionBankHandoffPanel, type HandoffSelection } from "./QuestionBankHandoffPanel";
+import featureStyles from "./question-bank.module.css";
 
 const workflowLabels = { draft: "草稿", reviewing: "审核中", approved: "已批准", published: "已发布" };
 type SelectedProps = QuestionBankWorkspaceProps & Readonly<{ selected: QuestionBankVersion }>;
-type ListProps = Pick<QuestionBankWorkspaceProps, "bank" | "kind" | "onKindChange" | "canManage" | "openSchema" | "openAcl" | "items" | "selectItem" | "offset" | "setOffset" | "item"> & Readonly<{ onReselect: () => void }>;
+type ListProps = Pick<QuestionBankWorkspaceProps, "bank" | "kind" | "onKindChange" | "canManage" | "openSchema" | "openAcl" | "items" | "selectItem" | "itemPagination" | "item"> & Readonly<{ onReselect: () => void }>;
 type ListItem = QuestionBankItem & { display_stem?: string; display_version_id?: string; display_status?: keyof typeof workflowLabels };
 
-export function QuestionBankList({ bank, kind, onKindChange, canManage, openSchema, openAcl, items, selectItem, offset, setOffset, item, onReselect }: ListProps) {
-  return <section className="question-bank-list" aria-label="题目列表">
+export function QuestionBankList({ bank, kind, onKindChange, canManage, openSchema, openAcl, items, selectItem, itemPagination, item, onReselect }: ListProps) {
+  return <section className={featureStyles.list} aria-label="题目列表">
     <Space wrap>
       <Segmented value={kind} options={[{ value: "question", label: "题目" }, { value: "rubric_template", label: "评分标准模板" }]} onChange={(value) => onKindChange(value as typeof kind)} />
       {canManage ? <><Button icon={<Settings2 size={14} />} onClick={openSchema} disabled={!bank}>题目分类与知识点</Button><Button icon={<ShieldCheck size={14} />} onClick={openAcl} disabled={!bank}>访问权限</Button></> : null}
@@ -38,15 +39,22 @@ export function QuestionBankList({ bank, kind, onKindChange, canManage, openSche
         { title: "年级范围", dataIndex: "grade_scope", render: gradeScopeLabel },
         { title: "状态", render: (_, record) => <Tag>{record.display_status ? workflowLabels[record.display_status] : record.current_published_version_id ? "有已发布版本" : "尚未发布"}</Tag> },
       ]}
-      pagination={{ current: offset / 20 + 1, pageSize: 20, total: items.data?.total, showSizeChanger: false, onChange: (page) => setOffset((page - 1) * 20) }}
+      pagination={itemPagination.mode === "offset"
+        ? { current: itemPagination.offset / 20 + 1, pageSize: 20, total: items.data?.total, showSizeChanger: false, onChange: page => itemPagination.setOffset((page - 1) * 20) }
+        : false}
     />}
+    {itemPagination.mode === "cursor" && (itemPagination.previousPage || itemPagination.nextPage) ? <Space>
+      <Button onClick={itemPagination.previousPage} disabled={!itemPagination.previousPage}>上一页题目</Button>
+      <span>第 {itemPagination.page} 页</span>
+      <Button onClick={itemPagination.nextPage} disabled={!itemPagination.nextPage}>下一页题目</Button>
+    </Space> : null}
   </section>;
 }
 
 function QuestionBankVersionPreview({ selected }: Readonly<{ selected: QuestionBankVersion }>) {
   return <>
     {selected.import_provenance ? <Alert type="info" showIcon message={`精选来源：第 ${selected.import_provenance.source.question_no} 题`} description={`保留原考试已确认的题目、答案与评分依据 · ${selected.import_provenance.dedup_decision === "new_version" ? "关联为新版本" : "新建题目"}`} /> : null}
-    <div className="question-bank-preview">
+    <div className={featureStyles.preview}>
       <span>{types.find((type) => type.value === selected.question_type)?.label}{" "}· {selected.default_score} 分</span>
       <MathMarkdown promoteInlineMath={false}>{selected.stem}</MathMarkdown>
       {selected.options.map((option, index) => <MathMarkdown key={`${index}:${option}`} promoteInlineMath={false}>{`${String.fromCodePoint(65 + index)}. ${option}`}</MathMarkdown>)}
@@ -129,7 +137,7 @@ function QuestionBankReview(props: SelectedProps) {
     try { await navigator.clipboard.writeText(reviewLink); message.success(`链接已复制，请发给${contact}。`); }
     catch { message.warning(`复制失败，请手动复制下方链接，并联系${contact}。`); }
   }
-  return <section className="question-bank-review">
+  return <section className={featureStyles.review}>
     <h3>审核与发布</h3>
     {selected.workflow_status === "draft" ? <p>提交后锁定当前内容，需由其他教师审核。</p> : null}
     {selected.workflow_status === "reviewing" ? <p>审核中，当前内容已锁定。</p> : null}
@@ -151,10 +159,10 @@ export function QuestionBankInspector(props: QuestionBankWorkspaceProps & Readon
   const { item, onBack, selected, saving, loadLatest, canEdit, bank, derive, canRetire, retireItem, versions, version, setVersionId, versionOffset } = props;
   const [editingVersion, setEditingVersion] = useState("");
   const editing = Boolean(selected && (selected.id === editingVersion || props.contentDirty || props.scoringDirty) && selected.workflow_status === "draft" && canEdit);
-  return <section className="question-bank-inspector" aria-label="题目详情">
-    {item ? <Button className="question-bank-back" type="link" icon={<ArrowLeft size={16} />} onClick={onBack}>返回题目列表</Button> : null}
+  return <section className={featureStyles.inspector} aria-label="题目详情">
+    {item ? <Button className={featureStyles.back} type="link" icon={<ArrowLeft size={16} />} onClick={onBack}>返回题目列表</Button> : null}
     {!item ? <Empty description="选择题目，查看预览与版本历史。" /> : <>
-      <div className="question-bank-version-heading">
+      <div className={featureStyles.versionHeading}>
         <h2>{item.item_code}</h2>
         {selected && <Tag color={selected.workflow_status === "published" ? "green" : "gold"}>{workflowLabels[selected.workflow_status]} v{selected.version_no}</Tag>}
         {selected ? <Button disabled={saving} onClick={() => { loadLatest(); }}>查看最新版本</Button> : null}

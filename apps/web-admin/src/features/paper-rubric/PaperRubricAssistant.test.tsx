@@ -11,7 +11,9 @@ vi.mock("antd", async (original) => {
   const { withFixedTextAreaLayout } = await import("../../test-utils/antdTextAreaLayout");
   return { ...withFixedTextAreaLayout(await original<typeof import("antd")>()), App: { useApp: () => ({ modal: { confirm: mocks.confirm } }) } };
 });
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+// 手工配分的控件由 PaperRubricStepAllocator.test.tsx 覆盖。这里保留真实切换入口和 AI 编辑区。
+vi.mock("./PaperRubricStepAllocator", () => ({ PaperRubricStepAllocator: () => null }));
 
 const question: Question = { id: "q1", tenant_id: "tenant", exam_id: "exam", question_no: "16", question_type: "calculation", score: 6,
   options: [], knowledge_points: [], sort_order: 1, status: "draft", stem: "解方程",
@@ -43,8 +45,9 @@ describe("正式题目 AI 分值建议", () => {
     const props = { question, disabled: false, contentDirty: false, hasExistingPoints: false, dirty: false, onDirtyChange: vi.fn(), onApply: vi.fn() };
     const view = render(<PaperRubricAssistant {...props} />);
     expect(screen.getByText("按步骤配分与其他工具").closest("details")?.open).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "生成 AI 采分建议" }));
-    await screen.findByText("AI 建议 · 待教师核对"); expect(mocks.generate).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "生成 AI 采分建议" })); });
+    expect(screen.getByText("AI 建议 · 待教师核对")).toBeDefined();
+    expect(mocks.generate).toHaveBeenCalledTimes(1);
     view.rerender(<PaperRubricAssistant {...props} />);
     expect(mocks.generate).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "返回采分点草稿" }));

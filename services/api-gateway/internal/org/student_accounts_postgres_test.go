@@ -17,7 +17,7 @@ func newStudentAccountsPostgresFixture(t *testing.T) cohortPostgresFixture {
 	if _, err := f.db.Exec(`UPDATE tenant SET code='synthetic-tenant' WHERE id=$1`, f.tenant); err != nil {
 		t.Fatal(err)
 	}
-	// 沿用随机 schema，只复制正式表结构；账号 SQL、登录查询及外键都在隔离数据上执行。
+	// 不调用 public 鉴权函数的用例只需复制表结构。学校代码、微信和会话查询另用独立迁移库。
 	for _, table := range []string{"permission", "role_permission", "auth_session", "auth_trusted_device", "wechat_identity",
 		"exam_candidate_snapshot", "exam_student_attendance", "submission", "submission_grade", "score_release_item", "answer_sheet_print_sheet", "capture_page", "appeal", "question_appeal"} {
 		if _, err := f.db.Exec(`CREATE TABLE ` + table + ` (LIKE public.` + table + ` INCLUDING ALL)`); err != nil {
@@ -68,11 +68,16 @@ func createSyntheticStudentSession(t *testing.T, store *auth.PostgresStore, user
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 先确认会话能查到本人，防止夹具写入其他 schema 时，后续撤销断言始终得到未登录。
+	current, err := store.FindUserBySession(t.Context(), hash, time.Now())
+	if err != nil || current.ID != user.ID || current.TenantID != user.TenantID {
+		t.Fatalf("student session %q did not resolve its original account: %v", label, err)
+	}
 	return hash
 }
 
 func TestStudentAccountsPostgresLoginProjectionAndFirstPasswordChange(t *testing.T) {
-	f := newStudentAccountsPostgresFixture(t)
+	f := newStudentLoginPostgresFixture(t)
 	student := provisionSyntheticStudent(t, f, "00123")
 	if student.AccountStatus != "active" || student.LoginAccount != "00123" || student.LoginSchoolCode != "synthetic" || !student.MustChangePassword {
 		t.Fatalf("created account projection=%+v", student)
@@ -133,7 +138,7 @@ func TestStudentAccountsPostgresLoginProjectionAndFirstPasswordChange(t *testing
 }
 
 func TestStudentAccountsPostgresSchoolAliasesAndTenantAmbiguity(t *testing.T) {
-	f := newStudentAccountsPostgresFixture(t)
+	f := newStudentLoginPostgresFixture(t)
 	first := provisionSyntheticStudent(t, f, "00123")
 	otherSchool, err := f.store.CreateSchool(t.Context(), f.tenant, School{Name: "Synthetic other school", Code: "synthetic-other"})
 	if err != nil {
@@ -365,7 +370,7 @@ func TestStudentAccountsPostgresOpeningIsUniqueAndRejectsInactive(t *testing.T) 
 }
 
 func TestStudentAccountsPostgresEditsAndLifecycleKeepOneIdentity(t *testing.T) {
-	f := newStudentAccountsPostgresFixture(t)
+	f := newStudentLoginPostgresFixture(t)
 	student := provisionSyntheticStudent(t, f, "before")
 	store := auth.NewPostgresStore(f.db)
 	user, err := store.FindUserByLogin(t.Context(), "synthetic", "before")
@@ -414,6 +419,18 @@ func TestStudentAccountsPostgresEditsAndLifecycleKeepOneIdentity(t *testing.T) {
 	if err = f.db.QueryRow(`SELECT count(*) FROM app_user WHERE tenant_id=$1 AND student_id=$2`, f.tenant, student.ID).Scan(&boundUsers); err != nil || boundUsers != 1 {
 		t.Fatalf("lifecycle created another account: count=%d err=%v", boundUsers, err)
 	}
+	// 原来的文本比较不会接受 UUID 的其他格式，改为索引查询后仍保留这个行为。
+	for _, id := range []string{"invalid", "{" + student.ID + "}"} {
+		if err := f.store.DeleteStudent(t.Context(), f.tenant, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("delete with noncanonical ID %q: expected not found, got %v", id, err)
+		}
+	}
+	if err := f.store.DeleteStudent(t.Context(), uuid.NewString(), student.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete under another tenant: expected not found, got %v", err)
+	}
+	if err := f.store.DeleteStudent(t.Context(), f.tenant, student.ID); !errors.Is(err, ErrStudentMustBeInactive) {
+		t.Fatalf("delete active student: expected status conflict, got %v", err)
+	}
 	sessionHash = createSyntheticStudentSession(t, store, restored, "before-delete")
 	if _, err = f.store.UpdateStudentStatus(t.Context(), f.tenant, student.ID, "inactive"); err != nil {
 		t.Fatal(err)
@@ -430,5 +447,12 @@ func TestStudentAccountsPostgresEditsAndLifecycleKeepOneIdentity(t *testing.T) {
 	var cleared, deleted bool
 	if err = f.db.QueryRow(`SELECT student_id IS NULL,deleted_at IS NOT NULL FROM app_user WHERE id=$1`, user.ID).Scan(&cleared, &deleted); err != nil || !cleared || !deleted {
 		t.Fatalf("deleted student's account was not retained and unbound: cleared=%v deleted=%v err=%v", cleared, deleted, err)
+	}
+	var rosterRemoved, enrollmentRemoved bool
+	if err = f.db.QueryRow(`SELECT
+ NOT EXISTS(SELECT 1 FROM student WHERE tenant_id=$1 AND id=$2::uuid),
+ NOT EXISTS(SELECT 1 FROM student_enrollment WHERE tenant_id=$1 AND student_id=$2::uuid)`,
+		f.tenant, student.ID).Scan(&rosterRemoved, &enrollmentRemoved); err != nil || !rosterRemoved || !enrollmentRemoved {
+		t.Fatalf("roster removed=%t enrollment removed=%t: %v", rosterRemoved, enrollmentRemoved, err)
 	}
 }

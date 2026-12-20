@@ -11,7 +11,7 @@ var errAtomicRuntimeUnavailable = errors.New("atomic OCR runtime coordination is
 
 type atomicRuntimeCoordinator interface {
 	CreateTask(ctx context.Context, tenantID, submissionID, actorID string, input CreateTaskInput) (Task, error)
-	CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (Task, error)
+	CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (task Task, replayed bool, err error)
 	FailTask(ctx context.Context, tenantID, taskID string, input FailTaskInput) (Task, error)
 }
 
@@ -76,28 +76,71 @@ func getOCRRuntimeTask(ctx context.Context, runtimeTx *workerruntime.MemoryTx, t
 	return runtimeTask, nil
 }
 
-func (c *memoryRuntimeCoordinator) CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (Task, error) {
+func checkOCRCompletionScope(ctx context.Context, runtimeTask workerruntime.Task, sourceTaskID string) error {
+	if runtimeTask.SourceType != "ocr_task" || runtimeTask.SourceID != sourceTaskID {
+		return workerruntime.ErrInvalidInput
+	}
+	if capability, ok := workerruntime.TaskCapabilityFromContext(ctx); ok &&
+		(capability.ID != runtimeTask.ID || capability.TenantID != runtimeTask.TenantID || capability.LeaseToken != runtimeTask.LeaseToken ||
+			capability.AttemptCount != runtimeTask.AttemptCount || capability.WorkerService != runtimeTask.WorkerService ||
+			capability.WorkerInstanceID != runtimeTask.WorkerInstanceID ||
+			(capability.Status == workerruntime.StatusSucceeded && runtimeTask.Status != workerruntime.StatusSucceeded)) {
+		return workerruntime.ErrLeaseMismatch
+	}
+	return nil
+}
+
+func (c *memoryRuntimeCoordinator) CompleteTask(ctx context.Context, tenantID, taskID string, input CompleteTaskInput) (Task, bool, error) {
 	var sourceTask Task
+	var replayed bool
 	err := c.source.runAtomic(func(sourceTx *memoryTx) error {
 		return c.runtime.RunAtomic(func(runtimeTx *workerruntime.MemoryTx) error {
-			runtimeTask, err := getOCRRuntimeTask(ctx, runtimeTx, tenantID, input.RuntimeTaskID, taskID)
+			if _, err := getOCRRuntimeTask(ctx, runtimeTx, tenantID, input.RuntimeTaskID, taskID); err != nil {
+				return err
+			}
+			runtimeTask, err := runtimeTx.LockTaskForCompletion(ctx, tenantID, input.RuntimeTaskID, input.RuntimeLeaseToken)
 			if err != nil {
 				return err
+			}
+			if err = checkOCRCompletionScope(ctx, runtimeTask, taskID); err != nil {
+				return err
+			}
+			replayed = runtimeTask.Status == workerruntime.StatusSucceeded
+			if replayed {
+				before, err := sourceTx.GetTask(ctx, tenantID, taskID)
+				if err != nil {
+					return err
+				}
+				if before.Status != "completed" || len(before.Results) != before.ResultCount {
+					return ErrResultConflict
+				}
 			}
 			sourceTask, err = sourceTx.CompleteTask(ctx, tenantID, taskID, input)
 			if err != nil {
 				return err
 			}
-			if err = c.runHook("complete.after_source"); err != nil {
+			if !replayed {
+				if err = c.runHook("complete.after_source"); err != nil {
+					return err
+				}
+			}
+			runtimeInput, err := runtimeReceiptInput(sourceTask, runtimeTask, input)
+			if err != nil {
 				return err
 			}
-			if _, err = runtimeTx.Complete(ctx, tenantID, runtimeTask.ID, runtimeCompleteInput(sourceTask, input.RuntimeLeaseToken)); err != nil {
+			if _, err = runtimeTx.Complete(ctx, tenantID, runtimeTask.ID, runtimeInput); err != nil {
+				if replayed && errors.Is(err, workerruntime.ErrConflict) {
+					return ErrResultConflict
+				}
 				return err
+			}
+			if replayed {
+				return nil
 			}
 			return c.runHook("complete.after_runtime")
 		})
 	})
-	return sourceTask, err
+	return sourceTask, replayed, err
 }
 
 func (c *memoryRuntimeCoordinator) FailTask(ctx context.Context, tenantID, taskID string, input FailTaskInput) (Task, error) {

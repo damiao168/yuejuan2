@@ -10,9 +10,11 @@ import (
 func (s *PostgresStore) GetMatchingQueue(ctx context.Context, tenantID, batchID string) (MatchingQueue, error) {
 	var queue MatchingQueue
 	queue.BatchID = batchID
-	if err := s.db.QueryRowContext(ctx, `SELECT exam_id::text FROM capture_batch WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, tenantID, batchID).Scan(&queue.ExamID); err != nil {
-		return MatchingQueue{}, mapNotFound(err)
+	examID, err := matchingBatchExamID(ctx, s.db, tenantID, batchID)
+	if err != nil {
+		return MatchingQueue{}, err
 	}
+	queue.ExamID = examID
 	rows, err := s.db.QueryContext(ctx, `SELECT student_id::text,student_no_snapshot,student_name_snapshot,class_id_snapshot::text,class_name_snapshot
 FROM exam_candidate_snapshot
 WHERE tenant_id=$1 AND exam_id=$2::uuid
@@ -20,82 +22,103 @@ ORDER BY class_name_snapshot,student_no_snapshot`, tenantID, queue.ExamID)
 	if err != nil {
 		return MatchingQueue{}, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var x StudentCandidate
 		if err = rows.Scan(&x.ID, &x.StudentNo, &x.Name, &x.ClassID, &x.ClassName); err != nil {
-			rows.Close()
 			return MatchingQueue{}, err
 		}
 		queue.Candidates = append(queue.Candidates, x)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return MatchingQueue{}, err
 	}
 	if err = rows.Close(); err != nil {
 		return MatchingQueue{}, err
 	}
-	subs, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.id::text,COALESCE(s.student_id::text,''),COALESCE(s.candidate_no,''),s.identity_status,s.identity_revision,s.identity_evidence
-FROM capture_page cp JOIN submission s ON s.tenant_id=cp.tenant_id AND s.id=cp.submission_id
-WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cp.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY 1`, tenantID, batchID)
+	queue.Submissions, err = listMatchingSubmissions(ctx, s.db, tenantID, batchID, nil)
 	if err != nil {
 		return MatchingQueue{}, err
-	}
-	for subs.Next() {
-		var x MatchingSubmission
-		var evidence []byte
-		if err = subs.Scan(&x.ID, &x.StudentID, &x.CandidateNo, &x.IdentityStatus, &x.IdentityRevision, &evidence); err != nil {
-			subs.Close()
-			return MatchingQueue{}, err
-		}
-		if err = json.Unmarshal(evidence, &x.IdentityEvidence); err != nil {
-			subs.Close()
-			return MatchingQueue{}, err
-		}
-		if x.IdentityEvidence == nil {
-			x.IdentityEvidence = map[string]any{}
-		}
-		queue.Submissions = append(queue.Submissions, x)
-	}
-	if err = subs.Err(); err != nil {
-		subs.Close()
-		return MatchingQueue{}, err
-	}
-	if err = subs.Close(); err != nil {
-		return MatchingQueue{}, err
-	}
-	// 先读完并关闭答卷行集，归还连接后再读子页；单连接池也不能等待本请求自己释放连接。
-	for i := range queue.Submissions {
-		pages, pageErr := s.listSubmissionCapturePages(ctx, tenantID, batchID, queue.Submissions[i].ID)
-		if pageErr != nil {
-			return MatchingQueue{}, pageErr
-		}
-		queue.Submissions[i].Pages = pages
 	}
 	if queue.Candidates == nil {
 		queue.Candidates = []StudentCandidate{}
 	}
-	if queue.Submissions == nil {
-		queue.Submissions = []MatchingSubmission{}
-	}
 	return queue, nil
 }
 
-func (s *PostgresStore) listSubmissionCapturePages(ctx context.Context, tenantID, batchID, submissionID string) ([]Page, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+pageColumns+` FROM capture_page WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=$3::uuid AND deleted_at IS NULL ORDER BY sequence_no`, tenantID, batchID, submissionID)
+func listMatchingSubmissions(ctx context.Context, db collectionQueryer, tenantID, batchID string, selected []string) ([]MatchingSubmission, error) {
+	query := `SELECT DISTINCT s.id::text,COALESCE(s.student_id::text,''),COALESCE(s.candidate_no,''),s.identity_status,s.identity_revision,s.identity_evidence
+FROM capture_page cp JOIN submission s ON s.tenant_id=cp.tenant_id AND s.id=cp.submission_id
+WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cp.deleted_at IS NULL AND s.deleted_at IS NULL`
+	args := []any{tenantID, batchID}
+	if selected != nil {
+		query += ` AND cp.submission_id=ANY($3::uuid[])`
+		args = append(args, selected)
+	}
+	subs, err := db.QueryContext(ctx, query+` ORDER BY 1`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []Page{}
-	for rows.Next() {
-		x, e := scanPage(rows)
-		if e != nil {
-			return nil, e
+	defer subs.Close()
+	out := []MatchingSubmission{}
+	for subs.Next() {
+		var x MatchingSubmission
+		var evidence []byte
+		if err = subs.Scan(&x.ID, &x.StudentID, &x.CandidateNo, &x.IdentityStatus, &x.IdentityRevision, &evidence); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(evidence, &x.IdentityEvidence); err != nil {
+			return nil, err
+		}
+		if x.IdentityEvidence == nil {
+			x.IdentityEvidence = map[string]any{}
 		}
 		out = append(out, x)
 	}
-	return out, rows.Err()
+	if err = subs.Err(); err != nil {
+		return nil, err
+	}
+	if err = subs.Close(); err != nil {
+		return nil, err
+	}
+	// 关闭答卷行集后一次读取已选答卷的采集页。保留批次与答卷边界以及每份答卷原有的页序。
+	if err := populateMatchingSubmissionPages(ctx, db, tenantID, batchID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func populateMatchingSubmissionPages(ctx context.Context, db collectionQueryer, tenantID, batchID string, submissions []MatchingSubmission) error {
+	if len(submissions) == 0 {
+		return nil
+	}
+	pos := make(map[string]int, len(submissions))
+	ids := make([]string, 0, len(submissions))
+	for i := range submissions {
+		id := submissions[i].ID
+		pos[id] = i
+		ids = append(ids, id)
+		submissions[i].Pages = []Page{}
+	}
+	rows, err := db.QueryContext(ctx, `
+SELECT `+pageColumns+` FROM capture_page
+WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND submission_id=ANY($3::uuid[]) AND deleted_at IS NULL
+ORDER BY submission_id, sequence_no, id
+`, tenantID, batchID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		page, err := scanPage(rows)
+		if err != nil {
+			return err
+		}
+		if index, ok := pos[page.SubmissionID]; ok {
+			submissions[index].Pages = append(submissions[index].Pages, page)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *PostgresStore) ConfirmStudentMatch(ctx context.Context, tenantID, submissionID, actorID string, input ConfirmStudentMatchInput) (MatchingSubmission, error) {

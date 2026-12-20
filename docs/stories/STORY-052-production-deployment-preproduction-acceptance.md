@@ -198,7 +198,7 @@ preflight
 - `infra/docker-compose/scripts/preflight.ps1`
 - `infra/docker-compose/scripts/smoke-test.ps1`
 - `docs/deployment/preproduction-runbook.md`
-- `scripts/check-story052-production-deployment.mjs`
+- [历史部署检查脚本](../../scripts/ci/archive/check-story052-production-deployment.mjs)
 
 修改：
 

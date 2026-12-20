@@ -78,14 +78,26 @@ export function measureBuild(directory) {
 }
 
 export function checkBuildBudget(report, budget) {
-  if (!Number.isInteger(budget.maxInitialJavaScriptGzipBytes) || budget.maxInitialJavaScriptGzipBytes <= 0) {
-    throw new Error("Build budget must declare a positive integer maxInitialJavaScriptGzipBytes.");
+  for (const field of ["maxInitialJavaScriptGzipBytes", "maxInitialChunkGzipBytes", "maxJavaScriptChunkGzipBytes"]) {
+    if (!Number.isInteger(budget[field]) || budget[field] <= 0) throw new Error(`Build budget must declare a positive integer ${field}.`);
   }
+  const deferredLimits = (budget.deferredChunkLimits ?? []).map(({ pattern, maxGzipBytes }) => {
+    if (typeof pattern !== "string" || !pattern.startsWith("^") || !pattern.endsWith("$") ||
+        !Number.isInteger(maxGzipBytes) || maxGzipBytes <= 0) throw new Error("Invalid deferred chunk budget.");
+    return { pattern: new RegExp(pattern), maxGzipBytes };
+  });
   const failures = [];
   if (report.initialJavaScriptTotal.gzipBytes > budget.maxInitialJavaScriptGzipBytes) failures.push("Initial JavaScript exceeds the gzip budget.");
   for (const pattern of budget.blockedInitialChunkPatterns ?? []) {
     const blocked = report.initialJavaScript.filter((asset) => new RegExp(pattern).test(asset.file));
     if (blocked.length) failures.push(`Deferred feature entered initial graph: ${blocked.map((asset) => asset.file).join(", ")}`);
+  }
+  const initial = new Set(report.initialJavaScript.map(({ file }) => file));
+  for (const { file, gzipBytes } of report.javascriptAssets) {
+    // 单独限制随 OCR 加载的运行时文件；首屏始终使用更小的预算，不能继承延迟加载额度。
+    const limit = initial.has(file) ? budget.maxInitialChunkGzipBytes :
+      deferredLimits.find(({ pattern }) => pattern.test(file))?.maxGzipBytes ?? budget.maxJavaScriptChunkGzipBytes;
+    if (gzipBytes > limit) failures.push(`JavaScript chunk exceeds gzip budget: ${file} (${gzipBytes} > ${limit}).`);
   }
   return failures;
 }

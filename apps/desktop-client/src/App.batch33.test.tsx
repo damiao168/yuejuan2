@@ -1,22 +1,33 @@
 // @vitest-environment jsdom
+import { componentColorValues } from "@edugrade/design-tokens";
+import type { ConfigProviderProps, ThemeConfig } from "antd";
 import { act, useEffect, useState, type ReactNode, type ComponentProps } from "react";
 import type { OfflineLeaveGuard } from "./components/OfflineWorkbench";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import type { SystemStatus } from "./types";
 
 const data = vi.hoisted(() => ({
-  serviceStatus: null as null | { status: string; service: string; environment: string; generated_at: string; dependencies: unknown[] },
+  serviceStatus: null as null | Pick<SystemStatus, "status" | "service" | "environment" | "generated_at" | "dependencies">,
   logs: [] as { id: string; at: string; level: string; message: string }[],
   native: false, requestLeave: vi.fn(), shouldBlockClose: vi.fn(), closeRequested: undefined as undefined | ((event: { preventDefault: () => void }) => Promise<void>),
-  session: {} as Record<string, unknown>, renew: vi.fn(), setOfflineDraftCount: vi.fn(), editScore: undefined as undefined | ((value: string) => void), editorLease: ""
+  session: {} as Record<string, unknown>, renew: vi.fn(), setOfflineDraftCount: vi.fn(), editScore: undefined as undefined | ((value: string) => void), editorLease: "",
+  themeTokens: undefined as ThemeConfig["token"]
 }));
 
-vi.mock("@edugrade/design-tokens", () => ({ readReadingSize: () => "standard", applyReadingSize: vi.fn() }));
+vi.mock("@edugrade/design-tokens", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@edugrade/design-tokens")>(),
+  readReadingSize: () => "standard", applyReadingSize: vi.fn()
+}));
 vi.mock("antd", () => {
   const Wrapper = ({ children }: { children: ReactNode }) => <div>{children}</div>;
   return {
-    ConfigProvider: Wrapper, Form: Object.assign(Wrapper, { Item: Wrapper }), Space: Wrapper, Tooltip: Wrapper,
+    ConfigProvider: ({ children, theme }: ConfigProviderProps) => {
+      data.themeTokens = theme?.token;
+      return <div>{children}</div>;
+    },
+    Form: Object.assign(Wrapper, { Item: Wrapper }), Space: Wrapper, Tooltip: Wrapper,
     Button: ({ children, onClick, disabled }: ComponentProps<"button">) => <button onClick={onClick} disabled={disabled}>{children}</button>,
     Tag: ({ children, color }: { children?: ReactNode; color?: string }) => <span data-color={color}>{children}</span>,
     Alert: ({ message }: { message?: ReactNode }) => <p>{message}</p>, Empty: ({ description }: { description?: ReactNode }) => <p>{description}</p>,
@@ -40,10 +51,6 @@ vi.mock("./components/DesktopStatusViews", () => ({
 }));
 vi.mock("./lib/durableStore", () => ({ claimLegacyDurableStore: vi.fn(), hasDurableDesktopStore: () => data.native }));
 vi.mock("./lib/offlineStore", () => ({ listOfflineDraftEnvelopes: vi.fn(async () => []) }));
-vi.mock("./lib/scanFiles", () => ({
-  dependencyLabel: (value: string) => value, dependencyTone: () => "warning",
-  estimateLocalCacheBytes: () => 0, formatBytes: () => "0 B", formatDate: (value: string) => value
-}));
 vi.mock("./features/session/useDesktopSession", () => ({ useDesktopSession: () => ({
   client: {}, serverUrl: "http://localhost:8080", setServerUrl: vi.fn(), tenantCode: "demo", setTenantCode: vi.fn(),
   username: "teacher", setUsername: vi.fn(), password: "", setPassword: vi.fn(), rememberLogin: false,
@@ -79,6 +86,7 @@ describe("desktop status and log views", () => {
     vi.clearAllMocks();
     data.serviceStatus = null;
     data.logs = [];
+    data.themeTokens = undefined;
     data.native = false; data.closeRequested = undefined;
     data.session = {}; data.editScore = undefined; data.editorLease = "";
     data.requestLeave.mockResolvedValue(true); data.shouldBlockClose.mockReturnValue(false);
@@ -98,12 +106,44 @@ describe("desktop status and log views", () => {
     await act(async () => (button as HTMLButtonElement).click());
   }
 
+  it("Ant Design 使用共享状态色，切换大字阅读沿用原有控件尺寸", async () => {
+    await act(async () => root.render(<App />));
+    const colors = {
+      colorPrimary: componentColorValues.action,
+      colorSuccess: componentColorValues.successAccent,
+      colorWarning: componentColorValues.warning,
+      colorError: componentColorValues.danger,
+      colorInfo: componentColorValues.info
+    };
+    expect(data.themeTokens).toMatchObject({ ...colors, fontSize: 14, fontSizeSM: 13, controlHeight: 40 });
+
+    const toggle = [...container.querySelectorAll("button")].find((button) => button.textContent === "大字阅读");
+    expect(toggle).toBeDefined();
+    await act(async () => toggle!.click());
+    expect(data.themeTokens).toMatchObject({ ...colors, fontSize: 16, fontSizeSM: 14, controlHeight: 44 });
+  });
+
   it.each([[null, "idle"], ["healthy", "ready"], ["degraded", "warning"]] as const)("keeps both service tones for status=%s", async (status, tone) => {
     if (status) data.serviceStatus = { status, service: "api", environment: "test", generated_at: "2026-10-07", dependencies: [] };
     await showView("系统诊断");
     expect(container.querySelector('[data-status-line="Server"]')?.getAttribute("data-tone")).toBe(tone);
     expect(container.querySelector('[data-status-line="Status"]')?.getAttribute("data-tone")).toBe(tone);
     expect(container.querySelector('[data-status-line="Status"]')?.textContent).toBe(status ?? "未检查");
+  });
+
+  it.each([
+    ["disabled", "已关闭", "default"],
+    ["mock", "演示模式", "processing"]
+  ] as const)("系统诊断显示 AI 依赖状态 %s", async (status, label, tone) => {
+    const checkedAt = "2026-10-07T08:00:00Z";
+    data.serviceStatus = {
+      status: "healthy", service: "api", environment: "test", generated_at: checkedAt,
+      dependencies: [{ name: "ai_service", status, required: false, duration_ms: 0, checked_at: checkedAt }]
+    };
+    await showView("系统诊断");
+    const tag = container.querySelector(".dependency-chip-list [data-color]");
+    expect(tag?.textContent).toBe(`ai_service: ${label}`);
+    expect(tag?.getAttribute("data-color")).toBe(tone);
   });
 
   it("keeps error, warning and info colors in the log view", async () => {

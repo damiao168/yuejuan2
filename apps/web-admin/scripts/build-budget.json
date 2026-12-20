@@ -1,7 +1,6 @@
 {
-  "maxInitialJavaScriptGzipBytes": 616190,
-  "blockedInitialChunkPatterns": ["assets/(?:SchoolConversation|MathMarkdown|conversationPdf|pdf)[-.]"],
-  "baselineInitialJavaScriptGzipBytes": 560172,
-  "measuredOn": "2026-10-04",
-  "growthAllowance": 0.1
+  "maxInitialJavaScriptGzipBytes": 570000,
+  "maxInitialChunkGzipBytes": 200000,
+  "maxJavaScriptChunkGzipBytes": 320000,
+  "blockedInitialChunkPatterns": ["assets/(?:SchoolConversation|MathMarkdown|conversationPdf|pdf|vendor-(?:pdf|markdown-math|katex))[-.]"]
 }

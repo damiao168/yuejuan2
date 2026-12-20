@@ -278,8 +278,8 @@ func (s *scoringRecoveryTestStore) GetOMRRun(_ context.Context, _ string, _ stri
 	return grading.OMRRun{}, grading.ErrNotFound
 }
 
-func (s *scoringRecoveryTestStore) ApplyOMRResult(_ context.Context, _ string, _ string, _ string, _ grading.OMRResultInput, _ *grading.Engine) (grading.OMRRun, *grading.QuestionGrade, error) {
-	return grading.OMRRun{}, nil, grading.ErrNotFound
+func (s *scoringRecoveryTestStore) SubmitOMRResultCommand(_ context.Context, _ string, _ string, _ string, _ grading.OMRResultInput, _ *grading.Engine) (grading.OMRRun, *grading.QuestionGrade, bool, error) {
+	return grading.OMRRun{}, nil, false, grading.ErrNotFound
 }
 
 func (s *scoringRecoveryTestStore) ApplyOMRFailure(_ context.Context, _ string, _ string, _ string, _ map[string]any, _ bool) (grading.OMRRun, error) {

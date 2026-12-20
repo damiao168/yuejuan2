@@ -2,31 +2,34 @@ package workerruntime
 
 import "edugrade-enterprise/services/api-gateway/internal/auth"
 
-// 租约只绑定任务，不能代替调用方的已认证服务角色。队列和 worker_service
-// 都来自请求或任务头，属于不可信声明，必须由服务端白名单决定。
+const subjectiveGradingQueue = "subjective-grading"
+
+type queueIdentity struct {
+	role    string
+	service string
+}
+
+// 队列所有权来自登录后加载的角色。请求里的 worker_service 必须与该队列的固定服务名一致。
+var queueIdentities = map[string]queueIdentity{
+	"page-processing":      {auth.RolePageProcessingWorker, "page-processing"},
+	"ocr":                  {auth.RoleOCRWorker, "ocr-worker"},
+	"math-understanding":   {auth.RoleOCRWorker, "ocr-worker"},
+	"paper-formula":        {auth.RoleOCRWorker, "ocr-worker"},
+	"math-verification":    {auth.RoleOCRWorker, "ocr-worker"},
+	"image-quality":        {auth.RoleImageQualityWorker, "image-quality-worker"},
+	subjectiveGradingQueue: {auth.RoleSubjectiveGradingWorker, "subjective-grading-worker"},
+}
+
+func workerRoleOwnsQueue(user auth.User, queueName string) bool {
+	identity, known := queueIdentities[queueName]
+	return known && auth.WorkerRole(user) == identity.role
+}
+
 func workerIdentityAllows(user auth.User, queueName, workerService string) bool {
-	if !auth.IsServiceUser(user) {
-		return true
-	}
-	if auth.HasRole(user, "subjective_grading_worker") {
-		return queueName == "subjective-grading" && workerService == "subjective-grading-worker"
-	}
-	if !auth.HasRole(user, "page_processing_worker") {
-		return false
-	}
-	switch queueName {
-	case "page-processing":
-		return workerService == "page-processing"
-	// 数学理解与 OCR 共用 page_processing_worker 身份，仍只接受 ocr-worker 服务声明。
-	case "ocr", "math-understanding", "paper-formula", "math-verification":
-		return workerService == "ocr-worker"
-	case "image-quality":
-		return workerService == "image-quality-worker"
-	default:
-		return false
-	}
+	return workerRoleOwnsQueue(user, queueName) && queueIdentities[queueName].service == workerService
 }
 
 func workerIdentityAllowsTask(user auth.User, task Task) bool {
-	return workerIdentityAllows(user, task.QueueName, task.WorkerService)
+	return (task.TenantID == user.TenantID || auth.IsPlatformWorker(user)) &&
+		workerIdentityAllows(user, task.QueueName, task.WorkerService)
 }

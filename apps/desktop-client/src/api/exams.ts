@@ -1,69 +1,66 @@
-import type { Exam } from "../types";
-import type { DesktopApiClient } from "./client";
+import {
+  EduGradeApi, type CaptureBatchDetailItem, type CaptureBatchSubmissionListResponse,
+  type CaptureFile, type CaptureScanContextResponse, type operations,
+} from "@edugrade/sdk";
+import { ApiClientError, type DesktopApiClient } from "./client";
+import { getApiErrorMessage } from "./userError";
 
-export interface ExamListFilter {
-  status?: string;
-  school_id?: string;
-}
+export type ExamListFilter = Pick<NonNullable<operations["listExams"]["args"]["query"]>, "status" | "school_id">;
 
 /** 扫描站用于选择真实服务端批次的精简采集批次结构。
  * 原生客户端不会在本地自行生成批次 UUID。 */
-export interface CaptureBatch {
-  id: string;
-  exam_id: string;
-  name: string;
+export type CaptureBatch = Pick<CaptureBatchDetailItem, "id" | "exam_id" | "name" | "file_count" | "page_count" | "created_at"> & {
+  // 服务端可能新增批次状态，客户端保留原值，具体操作仍由工作区按已知状态判断。
   source_type: string;
-  // 服务端可能新增批次状态；客户端保留原值，具体操作仍由工作区按已知状态判断。
   status: string;
-  file_count: number;
-  page_count: number;
-  created_at: string;
-}
+};
 
 export async function listExams(client: DesktopApiClient, filter: ExamListFilter = {}) {
-  const params = new URLSearchParams();
-  if (filter.status) {
-    params.set("status", filter.status);
-  }
-  if (filter.school_id) {
-    params.set("school_id", filter.school_id);
-  }
-  const query = params.toString();
-  const querySuffix = query ? `?${query}` : "";
-  return client.request<{ exams: Exam[] }>(`/api/v1/exams${querySuffix}`);
+  const { status, school_id } = filter;
+  return new EduGradeApi(client).listExams({ query: { status, school_id } });
 }
 
 export async function listCaptureBatches(client: DesktopApiClient, examId: string) {
-  const encodedExamID = encodeURIComponent(examId);
-  return client.request<{ batches: CaptureBatch[]; next_cursor?: string; has_more?: boolean }>(
-    `/api/v1/exams/${encodedExamID}/capture-batches?limit=100`
-  );
+  return new EduGradeApi(client).listExamCaptureBatches({ path: { examId }, query: { limit: 100 } });
 }
 
-export interface CaptureBatchProcessingDetail {
-  batch: CaptureBatch;
-  pages: { id: string; status: string; source_index: number; submission_id?: string; submission_page_id?: string }[];
-  files: { id: string; original_name: string; status: string; error_code?: string }[];
-}
-export function getCaptureBatchDetail(client: DesktopApiClient, batchId: string) {
-  return client.request<CaptureBatchProcessingDetail>(`/api/v1/capture-batches/${encodeURIComponent(batchId)}`);
+export interface CaptureBatchProgress {
+  batch: CaptureBatch & { submission_count: number };
+  has_pending_files: boolean;
 }
 
-export interface CaptureScanContext {
-  batch: CaptureBatch;
-  exam: { id: string; name: string; subject: string };
-  template_status: "ready" | "missing" | "invalid";
-  template_issue?: string;
-  template?: {
-    id: string; name: string; version_no: number; page_count: number;
-    content_hash: string; binding_revision: number;
-    layout: { pages: { page_no: number; width: number; height: number;
-      registration_marks: ScanTemplateRegion[]; identity_regions: ScanTemplateRegion[]; question_regions: ScanTemplateRegion[] }[] };
-  };
+export type LinkedCaptureSubmission = Pick<CaptureBatchSubmissionListResponse["submissions"][number], "submission_id" | "page_count">;
+export type CaptureProgressFile = Pick<CaptureFile, "id" | "original_name" | "status" | "error_code">;
+
+export async function getCaptureBatchProgress(client: DesktopApiClient, batchId: string): Promise<CaptureBatchProgress> {
+  const { batch, has_pending_files: hasPendingFiles } = await new EduGradeApi(client).getCaptureBatchDetail({
+    path: { id: batchId }, query: { view: "scan-progress" },
+  });
+  // 旧网关可能忽略 view 并返回完整详情。缺少标记时不能误判后台已处理完成。
+  if (typeof hasPendingFiles !== "boolean") {
+    throw new ApiClientError(502, "capture_progress_unavailable", getApiErrorMessage("capture_progress_unavailable", 502));
+  }
+  return { batch, has_pending_files: hasPendingFiles };
 }
-export interface ScanTemplateRegion { id: string; label?: string; x: number; y: number; width: number; height: number }
+
+export function listCaptureBatchSubmissions(client: DesktopApiClient, batchId: string, filter: { cursor?: string; submissionId?: string } = {}) {
+  return new EduGradeApi(client).listCaptureBatchSubmissions({
+    path: { id: batchId }, query: { limit: 20, cursor: filter.cursor, submission_id: filter.submissionId },
+  });
+}
+
+export function listCaptureBatchFiles(client: DesktopApiClient, batchId: string, cursor = "") {
+  return new EduGradeApi(client).listCaptureBatchFiles({
+    path: { id: batchId }, query: { limit: 20, cursor: cursor || undefined },
+  });
+}
+
+export type CaptureScanContext = Omit<CaptureScanContextResponse, "batch"> & {
+  batch: CaptureBatch;
+};
 
 /** 只投影当前获授权采集批次的考试与锁定模板；扫描员无需获得考试配置权限。 */
 export function getCaptureScanContext(client: DesktopApiClient, batchId: string) {
-  return client.request<CaptureScanContext>(`/api/v1/capture-batches/${encodeURIComponent(batchId)}/scan-context`);
+  // 网关在扫描上下文中返回完整批次，计数字段即使为 0 也会写入响应。
+  return new EduGradeApi(client).getCaptureScanContext({ path: { id: batchId } }) as Promise<CaptureScanContext>;
 }

@@ -1,29 +1,14 @@
 from __future__ import annotations
 
-import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib import error, request
+from urllib import error
 
 import pytest
-from image_quality.api import APIError, EduGradeImageQualityClient, _RejectRedirects
-
-
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-def test_rejected_redirect_closes_original_response(status):
-    response = io.BytesIO(b"synthetic-response")
-    req = request.Request("http://127.0.0.1/synthetic")
-    headers = {"Location": "http://127.0.0.1/other", "Retry-After": "2"}
-    handler = getattr(_RejectRedirects(), f"http_error_{status}")
-    with pytest.raises(error.HTTPError) as caught:
-        handler(req, response, status, "redirect", headers)
-    assert response.closed
-    assert caught.value.code == status
-    assert caught.value.headers is headers
-    caught.value.close()
-
+from edugrade_worker_runtime import TaskLeaseContext
+from image_quality.api import APIError, EduGradeImageQualityClient
 
 RESPONSE = {"access_token": "synthetic-access-token", "file": {"id": "asset-1", "hash_sha256": "synthetic-sha256"}}
 ACTIONS = ['get', 'post', 'download', 'upload', 'login']
@@ -92,17 +77,17 @@ def gateway(origins, monkeypatch):
 
 
 def _call(action, base_url, lease="synthetic-lease"):
-    client = EduGradeImageQualityClient(base_url, "synthetic-tenant", "synthetic-worker", "synthetic-password", token="synthetic-access-token", worker_instance_id="synthetic-instance")
-    job = {"runtime_task_id": "synthetic-task", "lease_token": lease, "submission_page_id": "page-1", "submission_id": "submission-1", "exam_id": "exam-1"}
-    client.activate_job(job)
+    client = EduGradeImageQualityClient(base_url, "synthetic-tenant", "synthetic-worker", "synthetic-password", token="synthetic-access-token")
+    job = {"submission_page_id": "page-1", "submission_id": "submission-1", "exam_id": "exam-1"}
+    context = TaskLeaseContext("synthetic-task", lease, "image-quality-worker", "synthetic-instance")
     if action == "login":
         client.login()
         return client.token
     if action == "download":
-        return client.download("/asset")
+        return client.download("/asset", context)
     if action == "upload":
-        return client.upload_normalized({"upload_url": "/upload"}, job, b"synthetic-png", "synthetic-sha256")
-    return client._request("GET" if action == "get" else "POST", "/operation", {"synthetic": True})
+        return client.upload_normalized({"upload_url": "/upload"}, job, context, b"synthetic-png", "synthetic-sha256")
+    return client._request("GET" if action == "get" else "POST", "/operation", {"synthetic": True}, lease=context)
 
 
 @pytest.mark.parametrize("action", ACTIONS)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +14,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/binaryresourcehttp"
 	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"github.com/google/uuid"
 )
@@ -36,8 +40,9 @@ func TestA01ReferenceFreezePostgres(t *testing.T) {
 	}
 	db := e2eOpenPostgresTestDB(t, dsn)
 	e2eApplyPostgresMigrations(t, db)
-	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
-	router := e2ePostgresRouter(db)
+	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin", "grader"})
+	objects := files.NewMemoryObjectStorage()
+	router := e2ePostgresRouterWithObjects(db, objects)
 	token := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
 	// 复用旧组织/题目前提，但按当前锁定接口提供准确 revision；旧夹具本身仍保留。
 	fixtureRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,11 +58,11 @@ func TestA01ReferenceFreezePostgres(t *testing.T) {
 		}
 		router.ServeHTTP(w, r)
 	})
-	f := e2eCreateStory056MutableTemplateFixture(t, db, fixtureRouter, token, strings.ReplaceAll(uuid.NewString(), "-", ""), nil)
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	f := e2eCreateStory056MutableTemplateFixture(t, db, fixtureRouter, token, suffix, nil)
 	ctx := context.Background()
 	scope := auth.AccessScope{TenantID: f.TenantID, ActorID: f.AdminID, TenantWide: true}
 	assets := files.NewPostgresStore(db)
-	objects := files.NewMemoryObjectStorage()
 	svc := paper.NewReferenceMaterialsService(db, assets, objects, "synthetic")
 	var pngBody bytes.Buffer
 	if err := png.Encode(&pngBody, image.NewNRGBA(image.Rect(0, 0, 16, 12))); err != nil {
@@ -97,6 +102,20 @@ func TestA01ReferenceFreezePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	questionListPath := "/api/v1/exams/" + f.ExamID + "/questions"
+	e2eExpectStatus(t, router, http.MethodGet, questionListPath, "", "", http.StatusUnauthorized)
+	listed := e2eGetJSON(t, router, questionListPath, token, http.StatusOK)["questions"].([]any)
+	var materialBinding map[string]any
+	for _, value := range listed {
+		entry := value.(map[string]any)
+		if entry["id"] == q {
+			materialBinding, _ = entry["reference_materials"].(map[string]any)
+			break
+		}
+	}
+	if materialBinding["manifest_id"] != m.ID || materialBinding["image_count"] != float64(1) || materialBinding["content_hash"] != m.ContentHash {
+		t.Fatalf("question list material binding: %#v", materialBinding)
+	}
 	store := paper.NewPostgresStore(db)
 	ready, err := store.Readiness(ctx, f.TenantID, f.ExamID)
 	if err != nil || !ready.Ready {
@@ -114,9 +133,12 @@ func TestA01ReferenceFreezePostgres(t *testing.T) {
 	if err != nil || frozen.ID != m.ID || !frozen.Frozen || len(frozen.Items) != 1 {
 		t.Fatalf("exact frozen=%+v %v", frozen, err)
 	}
-	if _, err = svc.FrozenImage(ctx, f.TenantID, f.ExamID, q, snapshot, frozen.Items[0].ID); err != nil {
+	frozenImage, err := svc.FrozenImage(ctx, f.TenantID, f.ExamID, q, snapshot, frozen.Items[0].ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	e2eSeedStory056AcceptanceAnswersWithQuestionTypes(t, db, f, suffix, 1, []string{"single_choice"})
+	reviewImagePath := assertFrozenReferenceReadAudit(t, db, router, token, f, q, frozen.Items[0].ID, frozenImage)
 	input.CommandID = uuid.NewString()
 	input.ExpectedRevision = 1
 	if _, err = svc.Save(ctx, scope, f.ExamID, q, input); !errors.Is(err, paper.ErrExamFrozen) {
@@ -128,11 +150,89 @@ func TestA01ReferenceFreezePostgres(t *testing.T) {
 	if _, err = store.StartCollection(ctx, f.TenantID, f.ExamID, f.AdminID); !errors.Is(err, paper.ErrNotReady) {
 		t.Fatalf("withdrawn materials allowed collection: %v", err)
 	}
+	e2eExpectStatus(t, router, http.MethodGet, reviewImagePath, token, "", http.StatusConflict)
 	// HTTP读取仍是已冻结版本，不能回落成历史未记录或找草稿最新版。
 	response := e2eGetJSON(t, router, "/api/v1/exams/"+f.ExamID+"/questions/"+q+"/reference-materials", token, http.StatusOK)
 	if response["materials"].(map[string]any)["manifest_id"] != m.ID {
 		t.Fatalf("frozen route=%+v", response)
 	}
+}
+
+// 同一冻结图片分别由受派阅卷员和管理员请求，核对实际响应与各自的审计出口。
+func assertFrozenReferenceReadAudit(t *testing.T, db *sql.DB, router http.Handler, admin string, f story056AcceptanceFixture, question, item string, image []byte) string {
+	t.Helper()
+	graderID := e2eLookupUserID(t, db, "demo", "grader")
+	e2eBindStory056ReviewActor(t, db, f, graderID)
+	grader := e2eLoginWithTenant(t, router, "demo", "grader", "ChangeMe123!")
+	var segmentID string
+	if err := db.QueryRow(`SELECT id::text FROM answer_segment WHERE tenant_id=$1 AND question_id=$2`, f.TenantID, question).Scan(&segmentID); err != nil {
+		t.Fatal(err)
+	}
+	task := e2ePostJSON(t, router, http.MethodPost, "/api/v1/review-tasks", admin,
+		story056JSON(t, map[string]any{"answer_segment_id": segmentID, "source": "manual_sample", "assigned_to": graderID}), http.StatusCreated)
+	taskID := e2eString(t, task["task"].(map[string]any), "id")
+	prefix := "/api/v1/review-tasks/" + taskID + "/reference-materials/"
+	path := prefix + item + "/image"
+	var logs bytes.Buffer
+	routine := binaryresourcehttp.WithRoutineAccessLog(router, logger.New(&logs, "error"))
+
+	e2eAssertSeedReferenceImageResponse(t, router, path, grader, http.StatusOK, image)
+	response := e2eExpectStatus(t, routine, http.MethodGet, path, grader, "", http.StatusOK)
+	if !bytes.Equal(response.Body.Bytes(), image) ||
+		response.Header().Get("Content-Type") != "image/png" ||
+		response.Header().Get("Cache-Control") != "private, no-store" ||
+		response.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		response.Header().Get("Content-Length") != strconv.Itoa(len(image)) {
+		t.Fatalf("frozen image response headers=%v bytes=%d want=%d", response.Header(), response.Body.Len(), len(image))
+	}
+	countSeals := func(actor string) int {
+		t.Helper()
+		var total, sealed, scoped int
+		if err := db.QueryRow(`
+SELECT count(*),
+       count(*) FILTER (WHERE a.append_sequence IS NOT NULL AND a.record_hash IS NOT NULL AND a.target_type='review_task' AND a.target_id=$3 AND strpos(a.reason,$4)>0),
+       count(*) FILTER (WHERE s.school_id=$5 AND s.exam_id=$6)
+FROM audit_log a LEFT JOIN audit_log_scope s ON s.tenant_id=a.tenant_id AND s.audit_id=a.id
+WHERE a.tenant_id=$1 AND a.actor_id=$2 AND a.action='review.reference_image_viewed'
+`, f.TenantID, actor, taskID, item, f.SchoolID, f.ExamID).Scan(&total, &sealed, &scoped); err != nil || total != sealed || total != scoped {
+			t.Fatalf("reference image audit actor=%s rows=%d sealed=%d scoped=%d err=%v", actor, total, sealed, scoped, err)
+		}
+		return sealed
+	}
+	if n := countSeals(graderID); n != 1 {
+		t.Fatalf("default and opt-in grader image seals=%d, want 1", n)
+	}
+	e2eAssertSeedReferenceImageResponse(t, routine, path, admin, http.StatusOK, image)
+	if n := countSeals(f.AdminID); n != 1 {
+		t.Fatalf("administrator image seals=%d, want 1", n)
+	}
+	for _, invalid := range []string{"bad-item-id", uuid.NewString()} {
+		e2eExpectStatus(t, routine, http.MethodGet, prefix+invalid+"/image", grader, "", http.StatusConflict)
+	}
+	mustScoringTrialExec(t, db, `UPDATE review_task SET assigned_to=NULL WHERE tenant_id=$1 AND id=$2`, f.TenantID, taskID)
+	e2eExpectStatus(t, routine, http.MethodGet, path, grader, "", http.StatusForbidden)
+	if n := countSeals(graderID); n != 1 {
+		t.Fatalf("rejected reads changed grader image seals to %d", n)
+	}
+
+	var event struct {
+		Event     string `json:"event"`
+		TenantID  string `json:"tenant_id"`
+		ActorID   string `json:"actor_id"`
+		Action    string `json:"action"`
+		Type      string `json:"target_type"`
+		TargetID  string `json:"target_id"`
+		RequestID string `json:"request_id"`
+		Size      int    `json:"bytes_sent"`
+	}
+	requestID := response.Header().Get("X-Request-ID")
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Event != "binary_resource_access" ||
+		event.TenantID != f.TenantID || event.ActorID != graderID || event.Action != "review.reference_image_viewed" ||
+		event.Type != "review_task" || event.TargetID != taskID || requestID == "" ||
+		event.RequestID != requestID || event.Size != len(image) {
+		t.Fatalf("frozen image access log=%q, request ID=%q, err=%v", logs.String(), requestID, err)
+	}
+	return path
 }
 
 func (o *referenceMaterialTestObjects) Put(ctx context.Context, bucket, key string, data io.Reader, size int64, kind string) error {

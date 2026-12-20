@@ -3,6 +3,7 @@ package workerruntime
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -96,6 +97,9 @@ FOR UPDATE SKIP LOCKED`, candidate.TenantID, candidate.ID, candidate.SourceType,
 	if err != nil {
 		return "", 0, err
 	}
+	if reservedRubricDraft(task.TaskType, task.QueueName, task.SourceType) {
+		return "", 0, ErrSourceActivation
+	}
 	if task.Status == StatusDeadLetter && task.ErrorDetail["reason"] == exhaustionReason {
 		switch task.ErrorCode {
 		case "lease_expired", exhaustionReason:
@@ -113,32 +117,45 @@ FOR UPDATE SKIP LOCKED`, candidate.TenantID, candidate.ID, candidate.SourceType,
 	if task.AttemptCount < task.MaxAttempts || (!queued && !expired) {
 		return "", 0, nil
 	}
-	code, err = deadLetterExhaustedInTx(ctx, tx, task.TenantID, task.ID, task.Status, now)
-	return code, task.AttemptCount, err
-}
-
-func deadLetterExhaustedInTx(ctx context.Context, tx *sql.Tx, tenantID, taskID, status string, now time.Time) (string, error) {
 	errorCode := exhaustionReason
-	if status == StatusLeased || status == StatusRunning {
+	if task.Status == StatusLeased || task.Status == StatusRunning {
 		errorCode = "lease_expired"
 	}
-	// 存量任务可能缺少未结束的尝试记录，仍需结算任务，以免阻塞同一队列。
-	_, err := tx.ExecContext(ctx, `
-UPDATE agent_worker_task_attempt
-SET status = 'lease_expired', completed_at = $3, error_code = 'lease_expired',
-  error_detail = '{"reason":"max_attempts_exhausted"}'::jsonb
-WHERE tenant_id = $1 AND task_id = $2::uuid AND completed_at IS NULL
-`, tenantID, taskID, now)
+	if err := deadLetterExhaustedTasksInTx(ctx, tx, []claimCandidate{{TenantID: task.TenantID, ID: task.ID, Status: task.Status}}, now); err != nil {
+		return "", 0, err
+	}
+	return errorCode, task.AttemptCount, nil
+}
+
+// 调用方已持有任务行锁。关闭旧尝试和任务转入死信必须在同一事务提交。
+func deadLetterExhaustedTasksInTx(ctx context.Context, tx *sql.Tx, candidates []claimCandidate, now time.Time) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	selected, err := json.Marshal(candidates)
 	if err != nil {
-		return "", err
+		return err
+	}
+	// 存量任务可能缺少未结束的尝试记录，仍需结算任务，以免阻塞同一队列。
+	_, err = tx.ExecContext(ctx, `
+UPDATE agent_worker_task_attempt AS attempt
+SET status = 'lease_expired', completed_at = $2, error_code = 'lease_expired',
+  error_detail = jsonb_build_object('reason', $3::text)
+FROM jsonb_to_recordset($1::jsonb) AS selected(tenant_id uuid, id uuid)
+WHERE attempt.tenant_id = selected.tenant_id AND attempt.task_id = selected.id AND attempt.completed_at IS NULL
+`, selected, now, exhaustionReason)
+	if err != nil {
+		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-UPDATE agent_worker_task
-SET status = 'dead_letter', max_attempts = GREATEST(max_attempts, attempt_count),
+UPDATE agent_worker_task AS task
+SET status = 'dead_letter', max_attempts = GREATEST(task.max_attempts, task.attempt_count),
   lease_token = NULL, lease_expires_at = NULL, leased_by = NULL,
-  error_code = $3, error_detail = '{"reason":"max_attempts_exhausted"}'::jsonb,
-  completed_at = $4, updated_at = $4, revision = revision + 1
-WHERE tenant_id = $1 AND id = $2::uuid
-`, tenantID, taskID, errorCode, now)
-	return errorCode, err
+  error_code = CASE WHEN selected.status IN ('leased', 'running') THEN 'lease_expired' ELSE $3::text END,
+  error_detail = jsonb_build_object('reason', $3::text),
+  completed_at = $2, updated_at = $2, revision = task.revision + 1
+FROM jsonb_to_recordset($1::jsonb) AS selected(tenant_id uuid, id uuid, status text)
+WHERE task.tenant_id = selected.tenant_id AND task.id = selected.id
+`, selected, now, exhaustionReason)
+	return err
 }

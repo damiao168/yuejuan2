@@ -105,14 +105,22 @@ func TestFormalCSVMissingReleaseItemsAreNotAbsentOrZero(t *testing.T) {
 
 type formalHandlerStore struct {
 	Store
-	result formalExportResult
-	called bool
-	err    error
+	result         formalExportResult
+	called         bool
+	workbookCalled bool
+	err            error
 }
 
 func (s *formalHandlerStore) ExportCurrentPublishedCSV(_ context.Context, _ auth.AccessScope, _ string, _ time.Time) (formalExportResult, error) {
 	s.called = true
 	return s.result, s.err
+}
+
+func (s *formalHandlerStore) LoadCurrentPublishedWorkbookData(_ context.Context, _ auth.AccessScope, _ string) (formalExportResult, error) {
+	s.workbookCalled = true
+	result := s.result
+	result.Content = nil
+	return result, s.err
 }
 
 type formalAuditSink struct {
@@ -145,6 +153,12 @@ func TestFormalExportHandlerRequiresManagedScopeAndDurableAudit(t *testing.T) {
 	if response.Code != 200 || sink.event.Action != "score_release.formal_exported" || sink.event.TargetType != "exam" || sink.event.AfterValue["sha256"] != fmt.Sprintf("%x", sha256.Sum256(store.result.Content)) || response.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("missing export provenance: status=%d event=%#v", response.Code, sink.event)
 	}
+	shortResponse := &shortFormalExportResponse{ResponseRecorder: httptest.NewRecorder()}
+	handler.ExportCurrentPublished(shortResponse, request())
+	if shortResponse.Code != http.StatusOK || shortResponse.writes != 1 || shortResponse.Body.String() != "syn" ||
+		shortResponse.Header().Get("X-EduGrade-Content-SHA256") != fmt.Sprintf("%x", sha256.Sum256(store.result.Content)) {
+		t.Fatalf("short formal export changed the committed response: status=%d writes=%d body=%q", shortResponse.Code, shortResponse.writes, shortResponse.Body.String())
+	}
 	sink.err = errors.New("synthetic audit outage")
 	response = httptest.NewRecorder()
 	handler.ExportCurrentPublished(response, request())
@@ -166,4 +180,14 @@ func TestFormalExportHandlerRequiresManagedScopeAndDurableAudit(t *testing.T) {
 	if response.Code != 409 {
 		t.Fatalf("unpublished sibling not blocked: %d", response.Code)
 	}
+}
+
+type shortFormalExportResponse struct {
+	*httptest.ResponseRecorder
+	writes int
+}
+
+func (response *shortFormalExportResponse) Write(content []byte) (int, error) {
+	response.writes++
+	return response.ResponseRecorder.Write(content[:min(3, len(content))])
 }

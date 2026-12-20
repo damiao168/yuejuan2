@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   returnReviewTask: vi.fn(), confirm: vi.fn(), refreshCurrent: vi.fn(), mathRefresh: vi.fn(),
   rememberCurrent: vi.fn(), loadTaskContext: vi.fn(), runAction: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn()
 }));
-vi.mock("antd", () => ({ Modal: { confirm: mocks.confirm } }));
+vi.mock("antd", () => ({ App: { useApp: () => ({ modal: { confirm: mocks.confirm } }) } }));
 vi.mock("../../../../api/review", () => ({ submitHumanGrade: mocks.submitHumanGrade, returnReviewTask: mocks.returnReviewTask }));
 vi.mock("../../../../auth/reviewDraftFallback", () => ({
   removeReviewDraftFallback: mocks.removeFallback, loadReviewDraftFallback: vi.fn(), saveReviewDraftFallback: vi.fn()

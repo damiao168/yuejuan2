@@ -63,6 +63,8 @@ type ManagedChatEvent struct {
 	Type       string                 `json:"type"`
 	Delta      string                 `json:"delta,omitempty"`
 	Completion *ManagedChatCompletion `json:"completion,omitempty"`
+	Code       string                 `json:"code,omitempty"`
+	Message    string                 `json:"message,omitempty"`
 }
 
 type ManagedAPIStreamChatter interface {

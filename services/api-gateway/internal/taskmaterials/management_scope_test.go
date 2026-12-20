@@ -142,9 +142,10 @@ func TestWorkflowDirectoryScopesSchoolActiveStatusAndActualPermission(t *testing
 	}
 }
 func TestCaptureTargetRequiresExactExamAndRosterOrSubmissionFilter(t *testing.T) {
-	db := openDB(t, sqlStep{required: []string{"sub.tenant_id=$1::uuid", "sub.exam_id=$2::uuid", "sub.id::text=$3", "sub.student_id::text=$4", "batch.exam_id=sub.exam_id", "cp.status<>'deleted'"}, args: []any{tenant, exam, submission, "student"}, rows: [][]driver.Value{{"batch", submission, "page", "1008"}}})
+	const studentID = "20000000-0000-4000-8000-000000000001"
+	db := openDB(t, sqlStep{required: []string{"sub.tenant_id=$1::uuid", "sub.exam_id=$2::uuid", "($3::uuid IS NULL OR sub.id=$3::uuid)", "($4::uuid IS NULL OR sub.student_id=$4::uuid)", "batch.exam_id=sub.exam_id", "cp.status<>'deleted'"}, args: []any{tenant, exam, submission, studentID}, rows: [][]driver.Value{{"batch", submission, "page", "1008"}}})
 	store := capture.NewPostgresStore(db)
-	targets, err := store.FindTargets(context.Background(), tenant, exam, submission, "student")
+	targets, err := store.FindTargets(context.Background(), tenant, exam, submission, studentID)
 	if err != nil || len(targets) != 1 || targets[0].SubmissionID != submission {
 		t.Fatalf("targets=%#v %v", targets, err)
 	}

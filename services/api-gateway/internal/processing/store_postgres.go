@@ -127,7 +127,7 @@ WHERE tenant_id=$1::uuid AND exam_id=$2::uuid
 `, tenantID, examID).Scan(&result.TotalPages, &result.ReadyPages, &result.BlockedPages, &result.PendingPages, &result.GeneratedAt); err != nil {
 		return Summary{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `
+	stageRows, err := tx.QueryContext(ctx, `
 SELECT current_stage, COUNT(*)
 FROM submission_page_processing_state
 WHERE tenant_id=$1::uuid AND exam_id=$2::uuid
@@ -136,18 +136,22 @@ GROUP BY current_stage ORDER BY current_stage
 	if err != nil {
 		return Summary{}, err
 	}
-	for rows.Next() {
+	defer stageRows.Close()
+	for stageRows.Next() {
 		var item StageCount
-		if err := rows.Scan(&item.Stage, &item.Count); err != nil {
-			rows.Close()
+		if err := stageRows.Scan(&item.Stage, &item.Count); err != nil {
 			return Summary{}, err
 		}
 		result.ByStage = append(result.ByStage, item)
 	}
-	if err := rows.Close(); err != nil {
+	// 流中断后阶段计数已不完整，不能继续读取问题计数并返回同一快照的汇总。
+	if err := stageRows.Err(); err != nil {
 		return Summary{}, err
 	}
-	rows, err = tx.QueryContext(ctx, `
+	if err := stageRows.Close(); err != nil {
+		return Summary{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `
 SELECT issue_code, COUNT(*)
 FROM submission_page_processing_state
 WHERE tenant_id=$1::uuid AND exam_id=$2::uuid AND issue_code IS NOT NULL

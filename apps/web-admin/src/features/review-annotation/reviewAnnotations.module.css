@@ -1,0 +1,15 @@
+.workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+:global(.immersive-workspace) :global(.answer-panel):has(> .workspace) { padding: 4px 6px; min-height: 0; }
+.workspace > :global(.ant-alert) { flex-shrink: 0; }
+.layout { display: grid; flex: 1; min-width: 0; min-height: 0; grid-template-columns: 42px minmax(0, 1fr); grid-template-areas: "tools canvas"; gap: 4px; overflow: hidden; align-items: stretch; }
+/* 工具栏常驻且宽度固定，不展开侧栏、不挤走评分区；图像仍按原尺寸计算一组分段。 */
+.rail { grid-area: tools; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 3px; min-height: 0; overflow-y: auto; border-right: 1px solid var(--border, #e5e8eb); }
+.rail > :global(.ant-btn), .viewTools > :global(.ant-btn) { flex: 0 0 34px; width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.viewTools { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border, #e5e8eb); }
+.canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; grid-area: canvas; }
+.canvas > * { flex: 1; min-width: 0; min-height: 0; }
+/* 学生公开批注保持原投影坐标；既有文字批注仍可查看，但不恢复已删除的评语编辑功能。 */
+.overlay { position: absolute; inset: 0; pointer-events: none; }
+.mark { position: absolute; z-index: 2; box-sizing: border-box; min-width: 0; min-height: 0; padding: 0; border: 2px solid #cf1322; border-radius: 2px; background: rgb(207 19 34 / 8%); pointer-events: auto; cursor: pointer; }
+.mark:hover, .mark:global(.is-selected) { outline: 3px solid rgb(22 119 255 / 24%); outline-offset: 2px; }
+.point { width: 14px !important; height: 14px !important; border: 3px solid #fff; border-radius: 50%; background: #cf1322; box-shadow: 0 0 0 2px #cf1322; transform: translate(-50%, -50%); }

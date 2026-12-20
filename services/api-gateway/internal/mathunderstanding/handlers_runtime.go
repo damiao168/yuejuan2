@@ -2,20 +2,24 @@ package mathunderstanding
 
 import (
 	"context"
-	"edugrade-enterprise/services/api-gateway/internal/httpx"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
-func RegisterRuntimeRoutes(mux *http.ServeMux, handler *Handler, requireWorker func(http.HandlerFunc) http.Handler) {
+// RegisterRuntimeRoutes 只允许完成回调使用成功租约回放，读取输入和提交失败仍要求活跃租约。
+func RegisterRuntimeRoutes(mux *http.ServeMux, handler *Handler, requireWorker, requireCompletion func(http.HandlerFunc) http.Handler) {
 	mux.Handle("GET /api/v1/internal/math-understanding/tasks/{taskId}/input", requireWorker(handler.GetRuntimeInput))
-	mux.Handle("POST /api/v1/internal/math-understanding/tasks/{taskId}/complete", requireWorker(handler.CompleteRuntimeTask))
+	mux.Handle("POST /api/v1/internal/math-understanding/tasks/{taskId}/complete", requireCompletion(handler.CompleteRuntimeTask))
 	mux.Handle("GET /api/v1/internal/math-verification/tasks/{taskId}/input", requireWorker(handler.GetVerificationRuntimeInput))
-	mux.Handle("POST /api/v1/internal/math-verification/tasks/{taskId}/complete", requireWorker(handler.CompleteVerificationRuntimeTask))
+	mux.Handle("POST /api/v1/internal/math-verification/tasks/{taskId}/complete", requireCompletion(handler.CompleteVerificationRuntimeTask))
+	// 旧 worker 升级前仍可用 /fail，两条路由应用同一个数学验证任务守卫。
+	mux.Handle("POST /api/v1/internal/math-verification/tasks/{taskId}/failure", requireWorker(handler.FailVerificationRuntimeTask))
 	mux.Handle("POST /api/v1/internal/math-verification/tasks/{taskId}/fail", requireWorker(handler.FailVerificationRuntimeTask))
 }
 
@@ -78,6 +82,9 @@ func (h *Handler) CompleteRuntimeTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeMathJSON(w, r, &input) {
 		return
 	}
+	if !requireMathCompletionBodyLease(w, r, input.LeaseToken) {
+		return
+	}
 	task, err := h.runtime.Get(r.Context(), user.TenantID, r.PathValue("taskId"))
 	if err != nil || task.QueueName != "math-understanding" || task.SourceType != "answer_segment" {
 		httpx.Error(w, r, http.StatusNotFound, "math_runtime_task_not_found", "math understanding task was not found")
@@ -90,15 +97,12 @@ func (h *Handler) CompleteRuntimeTask(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_math_runtime_result", "math runtime result does not match its immutable task input")
 		return
 	}
-	// 服务端重新构建解题步骤和连线；worker 已给出的空间关系会保留，缺失时才根据几何位置补算。
-	preparedArtifact, err := prepareRuntimeArtifact(input.Artifact)
+	payloadHash, err := mathCompletionFingerprint(input.Artifact)
 	if err != nil {
 		writeMathError(w, r, err)
 		return
 	}
-	artifact, verificationTaskID, err := h.completeRuntimeArtifact(r.Context(), recognitionRuntimeCompletion{
-		Task: task, ActorID: user.ID, Input: preparedArtifact, LeaseToken: input.LeaseToken, DurationMS: input.DurationMS,
-	})
+	artifact, verificationTaskID, err := h.completeRecognitionCallback(r.Context(), task, user.ID, input, payloadHash)
 	if err != nil {
 		if errors.Is(err, workerruntime.ErrConflict) || errors.Is(err, workerruntime.ErrLeaseExpired) || errors.Is(err, workerruntime.ErrLeaseMismatch) || errors.Is(err, workerruntime.ErrInvalidTransition) {
 			httpx.Error(w, r, http.StatusConflict, "math_runtime_completion_failed", "math runtime lease or accepted result no longer matches")
@@ -108,6 +112,23 @@ func (h *Handler) CompleteRuntimeTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"artifact": artifact, "verification_task_id": verificationTaskID})
+}
+
+func (h *Handler) completeRecognitionCallback(ctx context.Context, task workerruntime.Task, actorID string, input completeRuntimeRequest, payloadHash string) (Artifact, string, error) {
+	if err := matchMathCompletionAttempt(ctx, task); err != nil {
+		return Artifact{}, "", err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		return replayRecognitionCompletion(task, input.LeaseToken, payloadHash, h.mathArtifactLoader(ctx, task.TenantID))
+	}
+	// 服务端重新构建解题步骤和连线；worker 已给出的空间关系会保留，缺失时才根据几何位置补算。
+	prepared, err := prepareRuntimeArtifact(input.Artifact)
+	if err != nil {
+		return Artifact{}, "", err
+	}
+	return h.completeRuntimeArtifact(ctx, recognitionRuntimeCompletion{
+		Task: task, ActorID: actorID, Input: prepared, LeaseToken: input.LeaseToken, DurationMS: input.DurationMS, PayloadHash: payloadHash,
+	})
 }
 
 func (h *Handler) GetVerificationRuntimeInput(w http.ResponseWriter, r *http.Request) {
@@ -143,32 +164,33 @@ func (h *Handler) CompleteVerificationRuntimeTask(w http.ResponseWriter, r *http
 	if !decodeMathJSON(w, r, &input) {
 		return
 	}
+	if !requireMathCompletionBodyLease(w, r, input.LeaseToken) {
+		return
+	}
 	task, err := h.runtime.Get(r.Context(), user.TenantID, r.PathValue("taskId"))
 	if err != nil || !isVerificationTask(task) {
 		httpx.Error(w, r, http.StatusNotFound, "math_verification_task_not_found", verificationTaskNotFound)
 		return
 	}
-	artifact, contract, correctionRevision, err := h.verificationTaskContract(r.Context(), user.TenantID, task)
-	if err != nil {
-		writeMathError(w, r, err)
-		return
-	}
-	if strings.TrimSpace(input.LeaseToken) == "" || input.DurationMS < 0 || input.ArtifactID != artifact.ID ||
-		input.ArtifactVersion != artifact.Version || input.CorrectionRevision != correctionRevision {
+	artifactVersion, versionOK := int64Payload(task.Payload, "artifact_version")
+	correctionRevision, revisionOK := int64Payload(task.Payload, "correction_revision")
+	if strings.TrimSpace(input.LeaseToken) == "" || input.DurationMS < 0 || input.ArtifactID != task.SourceID ||
+		!versionOK || input.ArtifactVersion != artifactVersion || !revisionOK || input.CorrectionRevision != correctionRevision {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_math_verification_result", "math verification result does not match its immutable task input")
 		return
 	}
-	verifiedContract, quality, err := applySymbolicVerifications(contract, input.Verifications, correctionRevision)
+	payloadHash, err := mathCompletionFingerprint(input.Verifications)
 	if err != nil {
 		writeMathError(w, r, err)
 		return
 	}
-	derived, superseded, err := h.completeVerifiedRuntime(r.Context(), verifiedRuntimeCompletion{
-		Task: task, Parent: artifact, CorrectionRevision: correctionRevision, Contract: verifiedContract,
-		Quality: quality, LeaseToken: input.LeaseToken, DurationMS: input.DurationMS,
-	})
+	derived, superseded, err := h.completeVerificationCallback(r.Context(), task, input, payloadHash)
 	if err != nil {
-		httpx.Error(w, r, http.StatusConflict, "math_verification_completion_failed", "math verification lease is no longer valid")
+		if errors.Is(err, workerruntime.ErrConflict) || errors.Is(err, workerruntime.ErrLeaseExpired) || errors.Is(err, workerruntime.ErrLeaseMismatch) || errors.Is(err, workerruntime.ErrInvalidTransition) {
+			httpx.Error(w, r, http.StatusConflict, "math_verification_completion_failed", "math verification lease or accepted result no longer matches")
+		} else {
+			writeMathError(w, r, err)
+		}
 		return
 	}
 	if superseded {
@@ -176,6 +198,31 @@ func (h *Handler) CompleteVerificationRuntimeTask(w http.ResponseWriter, r *http
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"artifact": derived, "superseded": false})
+}
+
+func (h *Handler) completeVerificationCallback(ctx context.Context, task workerruntime.Task, input completeVerificationRuntimeRequest, payloadHash string) (Artifact, bool, error) {
+	if err := matchMathCompletionAttempt(ctx, task); err != nil {
+		return Artifact{}, false, err
+	}
+	if task.Status == workerruntime.StatusSucceeded {
+		return replayVerificationCompletion(task, input.LeaseToken, payloadHash, h.mathArtifactLoader(ctx, task.TenantID))
+	}
+	artifact, contract, correctionRevision, err := h.verificationTaskContract(ctx, task.TenantID, task)
+	if err != nil {
+		return Artifact{}, false, err
+	}
+	verifiedContract, quality, err := applySymbolicVerifications(contract, input.Verifications, correctionRevision)
+	if err != nil {
+		return Artifact{}, false, err
+	}
+	derived, superseded, err := h.completeVerifiedRuntime(ctx, verifiedRuntimeCompletion{
+		Task: task, Parent: artifact, CorrectionRevision: correctionRevision, Contract: verifiedContract,
+		Quality: quality, LeaseToken: input.LeaseToken, DurationMS: input.DurationMS, PayloadHash: payloadHash,
+	})
+	if err != nil {
+		return Artifact{}, false, errors.Join(workerruntime.ErrConflict, err)
+	}
+	return derived, superseded, nil
 }
 
 func (h *Handler) FailVerificationRuntimeTask(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, Checkbox, Input, List } from 'antd';
-import { StatusTag } from '../../../components/StatusTag';
+import { StatusTag } from '../../../components/common/StatusTag';
 import type { TemplateQuestionPaneView } from './templateViewTypes';
 
 export function TemplateQuestionPane({ view }: Readonly<{ view: TemplateQuestionPaneView }>) {

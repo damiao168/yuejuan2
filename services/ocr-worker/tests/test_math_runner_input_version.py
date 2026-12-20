@@ -35,4 +35,4 @@ def test_math_runner_never_labels_new_crop_bytes_with_old_input_hash(monkeypatch
     else:
         api.fail_runtime_task.assert_not_called()
         api.complete_math_task.assert_called_once()
-        assert api.complete_math_task.call_args.args[2]["input_hash"] == expected
+        assert api.complete_math_task.call_args.args[1]["input_hash"] == expected

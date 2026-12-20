@@ -1,7 +1,7 @@
 import { Alert, Button, Drawer, Empty, List } from "antd";
 import type { ReactNode } from "react";
 import type { ScoreRelease } from "../../../api/scoreReleases";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { formatReleaseTime } from "../releaseStatus";
 
 const sourceLabels: Record<string, string> = {

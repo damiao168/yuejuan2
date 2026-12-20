@@ -31,6 +31,12 @@ func (s *PostgresStore) UpdateManagedUserProfile(ctx context.Context, actor User
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(phone_normalized,'') FROM app_user WHERE tenant_id=$1::uuid AND id=$2::uuid`, actor.TenantID, user.ID).Scan(&oldPhone); err != nil {
 		return ManagedUser{}, false, err
 	}
+	return commitProfileUpdate(ctx, tx, actor.TenantID, user, oldPhone, input)
+}
+
+// 两个入口各自校验权限和旧值，再持账户行锁进入这里。
+// 资料与凭据撤销一起提交，失败或没有变更时由调用方的 defer 回滚并释放锁。
+func commitProfileUpdate(ctx context.Context, tx *sql.Tx, tenantID string, user ManagedUser, oldPhone string, input UpdateManagedUserProfileInput) (ManagedUser, bool, error) {
 	phone := oldPhone
 	if input.Phone != nil {
 		phone = *input.Phone
@@ -51,7 +57,10 @@ func (s *PostgresStore) UpdateManagedUserProfile(ctx context.Context, actor User
 		return user, false, nil
 	}
 	// 手机号和工号是租户内登录别名；唯一索引负责并发查重，不能先查再写后假定无冲突。
-	_, err = tx.ExecContext(ctx, `UPDATE app_user SET display_name=$3,employee_no=NULLIF($4,''),phone_normalized=NULLIF($5,''),teaching_subjects=string_to_array($7,','),security_epoch=security_epoch+CASE WHEN $6 THEN 1 ELSE 0 END,updated_at=now() WHERE tenant_id=$1::uuid AND id=$2::uuid`, actor.TenantID, user.ID, input.DisplayName, input.EmployeeNo, phone, credentialsChanged, strings.Join(subjects, ","))
+	_, err := tx.ExecContext(ctx, `UPDATE app_user SET display_name=$3,employee_no=NULLIF($4,''),phone_normalized=NULLIF($5,''),
+teaching_subjects=CASE WHEN $7 THEN string_to_array($8,',') ELSE teaching_subjects END,
+security_epoch=security_epoch+CASE WHEN $6 THEN 1 ELSE 0 END,updated_at=now()
+WHERE tenant_id=$1::uuid AND id=$2::uuid`, tenantID, user.ID, input.DisplayName, input.EmployeeNo, phone, credentialsChanged, subjectsChanged, strings.Join(subjects, ","))
 	if err != nil {
 		lowerError := strings.ToLower(err.Error())
 		if strings.Contains(lowerError, "uq_app_user_tenant_phone") || strings.Contains(lowerError, "uq_app_user_tenant_employee_no") {
@@ -61,7 +70,7 @@ func (s *PostgresStore) UpdateManagedUserProfile(ctx context.Context, actor User
 	}
 	// 学科资格变化也撤销旧凭据，使后续分配按管理员最新维护的资格复核。
 	if credentialsChanged {
-		if err := revokeManagedProfileCredentials(ctx, tx, actor.TenantID, user.ID); err != nil {
+		if err := revokeManagedProfileCredentials(ctx, tx, tenantID, user.ID); err != nil {
 			return ManagedUser{}, false, err
 		}
 	}
@@ -108,50 +117,55 @@ func (s *MemoryStore) UpdateManagedUserProfile(_ context.Context, actor User, sc
 		if err := validateManagedProfileTarget(actor, scope, user, input); err != nil {
 			return ManagedUser{}, false, err
 		}
-		phone := target.PhoneNormalized
-		if input.Phone != nil {
-			phone = *input.Phone
-		}
-		if target.Username == "" && phone == "" && input.EmployeeNo == "" {
-			return ManagedUser{}, false, errInvalidManagedProfile
-		}
-		identityChanged := phone != target.PhoneNormalized || input.EmployeeNo != target.EmployeeNo
-		subjects := target.TeachingSubjects
-		if input.TeachingSubjects != nil {
-			subjects = input.TeachingSubjects
-		}
-		credentialsChanged := identityChanged || !slices.Equal(subjects, target.TeachingSubjects)
-		if !credentialsChanged && input.DisplayName == target.DisplayName {
-			return user, false, nil
-		}
-		// 同一写锁内排除目标后查重；失败时不改变资料、安全版本或链接。
-		for _, existing := range s.users {
-			if existing.TenantID == actor.TenantID && existing.ID != target.ID && existing.Status != "deleted" &&
-				((phone != "" && phone == existing.PhoneNormalized) || (input.EmployeeNo != "" && input.EmployeeNo == existing.EmployeeNo)) {
-				return ManagedUser{}, false, ErrIdentityExists
-			}
-		}
-		target.DisplayName, target.EmployeeNo, target.PhoneNormalized = input.DisplayName, input.EmployeeNo, phone
-		target.TeachingSubjects = append([]string{}, subjects...)
-		if credentialsChanged {
-			target.SecurityEpoch++
-			s.revokeUserCredentials(target.TenantID, target.ID)
-			now := time.Now().UTC()
-			for hash, activation := range s.activations {
-				if activation.TenantID == target.TenantID && activation.UserID == target.ID && activation.UsedAt.IsZero() {
-					activation.UsedAt = now
-					s.activations[hash] = activation
-				}
-			}
-			for hash, recovery := range s.recoveries {
-				if recovery.TenantID == target.TenantID && recovery.UserID == target.ID && recovery.UsedAt.IsZero() {
-					recovery.UsedAt = now
-					s.recoveries[hash] = recovery
-				}
-			}
-		}
-		s.users[key] = target
-		return managedUserFromMemory(target, schoolID), identityChanged, nil
+		return s.saveProfileLocked(key, target, user, input)
 	}
 	return ManagedUser{}, false, ErrManagedUserNotFound
+}
+
+// 调用方持有写锁并已校验目标。查重、保存与会话失效都在释放写锁前完成。
+func (s *MemoryStore) saveProfileLocked(key string, target UserWithPassword, user ManagedUser, input UpdateManagedUserProfileInput) (ManagedUser, bool, error) {
+	phone := target.PhoneNormalized
+	if input.Phone != nil {
+		phone = *input.Phone
+	}
+	if target.Username == "" && phone == "" && input.EmployeeNo == "" {
+		return ManagedUser{}, false, errInvalidManagedProfile
+	}
+	identityChanged := phone != target.PhoneNormalized || input.EmployeeNo != target.EmployeeNo
+	subjects := target.TeachingSubjects
+	if input.TeachingSubjects != nil {
+		subjects = input.TeachingSubjects
+	}
+	credentialsChanged := identityChanged || !slices.Equal(subjects, target.TeachingSubjects)
+	if !credentialsChanged && input.DisplayName == target.DisplayName {
+		return user, false, nil
+	}
+	// 同一写锁内排除目标后查重；失败时不改变资料、安全版本或链接。
+	for _, existing := range s.users {
+		if existing.TenantID == target.TenantID && existing.ID != target.ID && existing.Status != "deleted" &&
+			((phone != "" && phone == existing.PhoneNormalized) || (input.EmployeeNo != "" && input.EmployeeNo == existing.EmployeeNo)) {
+			return ManagedUser{}, false, ErrIdentityExists
+		}
+	}
+	target.DisplayName, target.EmployeeNo, target.PhoneNormalized = input.DisplayName, input.EmployeeNo, phone
+	target.TeachingSubjects = append([]string{}, subjects...)
+	if credentialsChanged {
+		target.SecurityEpoch++
+		s.revokeUserCredentials(target.TenantID, target.ID)
+		now := time.Now().UTC()
+		for hash, activation := range s.activations {
+			if activation.TenantID == target.TenantID && activation.UserID == target.ID && activation.UsedAt.IsZero() {
+				activation.UsedAt = now
+				s.activations[hash] = activation
+			}
+		}
+		for hash, recovery := range s.recoveries {
+			if recovery.TenantID == target.TenantID && recovery.UserID == target.ID && recovery.UsedAt.IsZero() {
+				recovery.UsedAt = now
+				s.recoveries[hash] = recovery
+			}
+		}
+	}
+	s.users[key] = target
+	return managedUserFromMemory(target, user.SchoolID), identityChanged, nil
 }

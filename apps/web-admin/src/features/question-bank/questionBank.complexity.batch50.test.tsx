@@ -33,9 +33,9 @@ vi.mock("./QuestionBankWorkspace", () => ({ QuestionBankWorkspace: (props: Quest
 vi.mock("./QuestionBankDialogs", () => ({ QuestionBankDialogs: (props: ComponentProps<typeof QuestionBankDialogs>) => { mocks.dialogs = props; return null; } }));
 vi.mock("./ContentFields", () => ({ ContentFields: () => null, gradeScopeLabel: (value: string) => value }));
 vi.mock("./ScoringEditor", () => ({ ScoringEditor: () => null }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: ReactNode }>) => children }));
-vi.mock("../../components/PageState", () => ({ ErrorState: ({ message }: Readonly<{ message: string }>) => <p role="alert">{message}</p> }));
-vi.mock("../../components/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource, columns }: Readonly<{
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: Readonly<{ children: ReactNode }>) => children }));
+vi.mock("../../components/common/PageState", () => ({ ErrorState: ({ message }: Readonly<{ message: string }>) => <p role="alert">{message}</p> }));
+vi.mock("../../components/common/ResponsiveTable", () => ({ ResponsiveTable: ({ dataSource, columns }: Readonly<{
   dataSource: Record<string, unknown>[];
   columns: { render?: (value: unknown, row: Record<string, unknown>) => ReactNode }[];
 }>) => <div>{dataSource.map((row, index) => <div key={index}>{columns.map((column, cell) => <span key={cell}>{column.render?.(undefined, row)}</span>)}</div>)}</div> }));
@@ -80,7 +80,7 @@ function inspectorProps(): Mutable<ComponentProps<typeof QuestionBankInspector>>
   return {
     bank, item, selected: version, user, onBack: vi.fn(), kind: "question", onKindChange: vi.fn(),
     canManage: true, openSchema: vi.fn(), openAcl: vi.fn(), items: query({ items: [item], total: 1, limit: 20, offset: 0 }),
-    selectItem: vi.fn(), offset: 0, setOffset: vi.fn(), versions: query({ versions: [version], total: 1, limit: 20, offset: 0 }),
+    selectItem: vi.fn(), itemPagination: { mode: "cursor", page: 1 }, versions: query({ versions: [version], total: 1, limit: 20, offset: 0 }),
     version: query({ version }), versionOffset: 0, setVersionId: vi.fn(), saving: false,
     loadLatest: vi.fn(), canEdit: true, derive: vi.fn(), canRetire: false, retireItem: vi.fn(),
     boundSchema: query({ schema }), editor: {} as QuestionBankWorkspaceProps["editor"], saveVersion: vi.fn(),

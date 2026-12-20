@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/files"
 )
 
 var (
@@ -47,25 +49,26 @@ type CompleteInput struct {
 }
 
 type Session struct {
-	CompletionToken      string     `json:"-"`
-	CompletionLeaseUntil time.Time  `json:"-"`
-	ID                   string     `json:"remote_upload_id"`
-	TenantID             string     `json:"-"`
-	ExamID               string     `json:"exam"`
-	BatchID              string     `json:"batch"`
-	IdempotencyKey       string     `json:"-"`
-	OriginalName         string     `json:"-"`
-	ContentType          string     `json:"mime"`
-	SHA256               string     `json:"sha256"`
-	Size                 int64      `json:"size"`
-	ChunkSize            int64      `json:"chunk_size"`
-	ConfirmedOffset      int64      `json:"confirmed_offset"`
-	Status               string     `json:"status"`
-	FileAssetID          string     `json:"file_asset_id,omitempty"`
-	CaptureFileID        string     `json:"capture_file_id,omitempty"`
-	ErrorCode            string     `json:"error_code,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	CompletedAt          *time.Time `json:"completed_at,omitempty"`
+	Multipart            files.MultipartUploadRef `json:"-"`
+	CompletionToken      string                   `json:"-"`
+	CompletionLeaseUntil time.Time                `json:"-"`
+	ID                   string                   `json:"remote_upload_id"`
+	TenantID             string                   `json:"-"`
+	ExamID               string                   `json:"exam"`
+	BatchID              string                   `json:"batch"`
+	IdempotencyKey       string                   `json:"-"`
+	OriginalName         string                   `json:"-"`
+	ContentType          string                   `json:"mime"`
+	SHA256               string                   `json:"sha256"`
+	Size                 int64                    `json:"size"`
+	ChunkSize            int64                    `json:"chunk_size"`
+	ConfirmedOffset      int64                    `json:"confirmed_offset"`
+	Status               string                   `json:"status"`
+	FileAssetID          string                   `json:"file_asset_id,omitempty"`
+	CaptureFileID        string                   `json:"capture_file_id,omitempty"`
+	ErrorCode            string                   `json:"error_code,omitempty"`
+	CreatedAt            time.Time                `json:"created_at"`
+	CompletedAt          *time.Time               `json:"completed_at,omitempty"`
 }
 
 type InitResponse struct {

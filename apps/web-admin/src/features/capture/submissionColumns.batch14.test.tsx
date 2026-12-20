@@ -6,9 +6,9 @@ import type { OcrTask } from "../../api/submissions";
 import type { SubmissionView } from "./captureQueries";
 import { captureSubmissionColumns } from "./submissionColumns";
 
-const writes = vi.hoisted(() => ({ integrity: vi.fn(), quality: vi.fn(), ready: vi.fn(), ocr: vi.fn(), segments: vi.fn() }));
+const writes = vi.hoisted(() => ({ integrity: vi.fn(), quality: vi.fn(), ready: vi.fn(), ocr: vi.fn() }));
 vi.mock("../../api/capture", () => ({ runImageQualityCheck: writes.quality }));
-vi.mock("../../api/submissions", () => ({ runQualityCheck: writes.integrity, updateSubmissionStatus: writes.ready, createOcrTask: writes.ocr, generateAnswerSegments: writes.segments }));
+vi.mock("../../api/submissions", () => ({ runQualityCheck: writes.integrity, updateSubmissionStatus: writes.ready, createOcrTask: writes.ocr }));
 type Options = Parameters<typeof captureSubmissionColumns>[0];
 function row(quality = "passed", status = "ready_for_ocr", task = "", count = 0): SubmissionView {
   return { submission: { id: "submission-row-14", tenant_id: "tenant-14", exam_id: "exam-14", candidate_no: "考号与对象 ID 不同", source_type: "image_upload", status,

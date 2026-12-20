@@ -1,6 +1,6 @@
 import { Alert, Button, Checkbox, Input, List, Modal, Spin, Table } from "antd";
 import { Download, Printer } from "lucide-react";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import type { StudentPrintBatchSummary, StudentPrintCandidate } from "../../../api/printing";
 import type { TemplatePrintingView } from "./templateViewTypes";
 import { StudentPrintLayoutModal } from "../printing/StudentPrintLayoutModal";
@@ -126,7 +126,13 @@ export function StudentPrintPanel({ view }: Readonly<{ view: TemplatePrintingVie
 			) : null}
 			{printContext ? (
 				<>
-					{view.printing.downloadPendingBatch ? <Alert type="warning" showIcon message="答题卡已生成，打印包尚未下载" description="旧卡作废与新卡生成的结果已保存；请继续下载这份文件。" action={<Button loading={view.printing.printBusy} onClick={() => void view.printing.downloadPrintBatch(view.printing.downloadPendingBatch!)}>下载已生成的打印包</Button>} /> : null}
+					{view.printing.downloadPendingBatch ? <Alert
+						type={view.printing.printBusy ? "info" : "warning"}
+						showIcon
+						message={view.printing.printBusy ? "正在准备打印包" : "答题卡已签发，打印包尚未下载"}
+						description={view.printing.printBusy ? "文件准备好后会自动下载。" : "请继续下载这一批次的打印包。"}
+						action={<Button loading={view.printing.printBusy} onClick={() => void view.printing.downloadPrintBatch(view.printing.downloadPendingBatch!)}>下载已生成的打印包</Button>}
+					/> : null}
 					<div className="print-package-metrics">
 						<div>
 							<span>应考</span>

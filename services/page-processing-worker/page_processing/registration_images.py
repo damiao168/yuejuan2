@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
+from contextlib import closing
 
 import cv2
 import numpy as np
 import pypdfium2 as pdfium
 
-from .decoder import DecodeError, decode_document
+from .decoder import PDFIUM_LOCK, DecodeError, open_decoded_document
 from .registration_errors import RegistrationError
 
 
@@ -22,12 +23,16 @@ def _decode_page(data: bytes, content_type: str, render_dpi: int, page_index: in
     if data.startswith(b"%PDF-"):
         return _decode_pdf_page(data, render_dpi, page_index)
     try:
-        pages, _ = decode_document(data, content_type, render_dpi=render_dpi, max_pages=100, max_page_pixels=60_000_000, max_total_pixels=600_000_000)
+        with open_decoded_document(
+            data, content_type, render_dpi=render_dpi,
+            max_pages=100, max_page_pixels=60_000_000, max_total_pixels=600_000_000,
+        ) as document:
+            page = document.consume_page(page_index)
     except DecodeError as exc:
         raise RegistrationError(str(exc)) from exc
-    if page_index > len(pages):
+    if page is None:
         raise RegistrationError("template_page_missing")
-    return _decode_png(pages[page_index - 1].png)
+    return _decode_png(page.png)
 
 
 def _decode_pdf_page(data: bytes, render_dpi: int, page_index: int) -> np.ndarray:
@@ -36,35 +41,22 @@ def _decode_pdf_page(data: bytes, render_dpi: int, page_index: int) -> np.ndarra
     if not isinstance(render_dpi, int) or isinstance(render_dpi, bool) or not 36 <= render_dpi <= 600:
         raise RegistrationError("render_dpi_out_of_range")
     try:
-        document = pdfium.PdfDocument(data)
-        try:
+        with PDFIUM_LOCK, closing(pdfium.PdfDocument(data)) as document:
             if len(document) > 100:
                 raise RegistrationError("pdf_page_limit_exceeded")
             if page_index > len(document):
                 raise RegistrationError("template_page_missing")
-            page = document[page_index - 1]
-            try:
+            with closing(document[page_index - 1]) as page:
                 width, height = page.get_size()
                 if not all(math.isfinite(value) and value > 0 for value in (width, height)):
                     raise RegistrationError("invalid_pdf_page_size")
                 scale = min(render_dpi / 72.0, 4096 / max(width, height), math.sqrt(16_000_000 / (width * height)))
-                bitmap = page.render(scale=scale)
-                try:
-                    image = bitmap.to_pil()
-                    try:
-                        rgb = image.convert("RGB")
-                        try:
-                            return np.array(rgb)
-                        finally:
-                            rgb.close()
-                    finally:
-                        image.close()
-                finally:
-                    bitmap.close()
-            finally:
-                page.close()
-        finally:
-            document.close()
+                with (
+                    closing(page.render(scale=scale)) as bitmap,
+                    closing(bitmap.to_pil()) as image,
+                    closing(image.convert("RGB")) as rgb,
+                ):
+                    return np.array(rgb)
     except RegistrationError:
         raise
     except Exception as exc:

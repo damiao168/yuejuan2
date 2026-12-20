@@ -6,41 +6,12 @@ import type { LayoutRegion, TemplateEditorCandidate, TemplateLayout } from "../.
 import type { Question } from "../../../api/papers";
 import type { TemplateLayoutAction } from "./templateLayoutReducer";
 import { detectAnswerSheetFrames } from "./answerSheetImageRegions";
-import { matchAnswerSheetRegions, type SheetWord } from "./answerSheetRegionMatching";
 import { collectUnassignedFrames, mergeUnassignedFrames, type UnassignedRegions } from "./unassignedAnswerSheetRegions";
 import type { RemotePageAnalyzer } from "./analyzeTemplatePage";
 import type { TemplateFillGradingGroup } from "../../../api/answerSheetTemplateAnalysis";
 import { validObjectiveBox } from "./objectiveGridGeometry";
 import { candidateMaps, commitPageAnalysis, isReplaceableSuggestion, type PageAnalysisCommit } from "./regionLifecycle";
 import { normalizeIdentityRegionLabel } from "./identityRegionFields";
-
-function clamp(value: number, min = 0, max = 1) { return Math.min(max, Math.max(min, value)); }
-function roundCoordinate(value: number) { return Number(value.toFixed(6)); }
-
-type NormalizedQuestion = { question: Question; key: string };
-type QuestionAnchor = { question: Question; top: number };
-type PDFPage = Awaited<ReturnType<PDFDocumentProxy["getPage"]>>;
-type AnswerSheetOCR = Awaited<ReturnType<typeof import("./answerSheetOCR")["createAnswerSheetOCR"]>>;
-
-function collectPageAnchors(content: Awaited<ReturnType<PDFPage["getTextContent"]>>, height: number, normalized: NormalizedQuestion[], unmatched: Set<string>): QuestionAnchor[] {
-  const anchors: QuestionAnchor[] = [];
-  for (const raw of content.items) {
-    if (!("str" in raw) || !("transform" in raw)) continue;
-    const text = String(raw.str).replace(/\s+/g, "").toLowerCase();
-    const candidate = normalized.find(({ question, key }) => unmatched.has(question.id)
-      && (text === key || text.startsWith(`${key}.`)
-        || text.startsWith(`${key}、`) || text.startsWith(`${key}．`)));
-    if (!candidate) continue;
-    const transform = raw.transform as number[];
-    // PDF 文字坐标从底部起算；区域编辑器使用从顶部起算的 0～1 页面比例。
-    anchors.push({
-      question: candidate.question,
-      top: clamp(1 - ((transform[5] || 0) + Math.abs(transform[3] || transform[0] || 12)) / height)
-    });
-    unmatched.delete(candidate.question.id);
-  }
-  return anchors.sort((a, b) => a.top - b.top);
-}
 
 export function useRegionSuggestion({
   pdfRef, questions, readonly, dispatchLayout, sourceKey, analysisRevision, imageUrl, coveredQuestionIDs, coveredRegions, analyzePage, editorLayout, sourceHash
@@ -72,7 +43,7 @@ export function useRegionSuggestion({
   const assigningQuestions = useRef(new Set<string>());
   const generation = useRef(0);
   const busy = useRef(false);
-  const cancelOCR = useRef<(() => void) | undefined>(undefined);
+  const cancelAnalysis = useRef<AbortController | undefined>(undefined);
   const latestCovered = useRef(coveredQuestionIDs);
   latestCovered.current = coveredQuestionIDs;
   const latestRegions = useRef(coveredRegions);
@@ -93,8 +64,8 @@ export function useRegionSuggestion({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 身份或只读状态改变时必须取消旧请求，不能删去触发身份。
   useEffect(() => {
     setSuggestingRegions(false); setSuggestionProgress(undefined); setSuggestionError(undefined); setSuggestionModel(undefined);
-    cancelOCR.current?.();
-    return () => { generation.current++; cancelOCR.current?.(); };
+    cancelAnalysis.current?.abort();
+    return () => { generation.current++; cancelAnalysis.current?.abort(); };
   }, [identity]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 候选只在账户、来源或题目清单改变时清空，临时只读保留人工候选。
   useEffect(() => {
@@ -175,8 +146,8 @@ export function useRegionSuggestion({
 
   const suggestQuestionRegions = async () => {
     const pdf = pdfRef.current;
-    if ((!pdf && !imageUrl) || readonly || (!questions.length && !sourceKey)) {
-      message.warning("当前文件没有可分析的 PDF 页面，或模板已锁定");
+    if ((!pdf && !imageUrl) || readonly) {
+      message.warning("当前文件没有可分析的页面，或模板已锁定");
       return;
     }
     if (busy.current) return;
@@ -190,12 +161,9 @@ export function useRegionSuggestion({
     setSuggestionTone("info");
     const total = pdf?.numPages ?? 1;
     setSuggestionProgress({ completed: 0, total });
-    let ocr: AnswerSheetOCR | undefined;
-    let ocrInitialization: Promise<AnswerSheetOCR> | undefined;
     const abort = new AbortController();
-    cancelOCR.current = () => { abort.abort(); void ocr?.terminate(); };
+    cancelAnalysis.current = abort;
     try {
-      const anchors = new Map<number, Array<{ question: Question; top: number }>>();
       const used = new Set<string>(editorLayout ? editorLayout.pages.flatMap(page => page.question_regions
         .filter(region => !isReplaceableSuggestion(region)).flatMap(region => region.question_id ? [region.question_id] : []))
         : [...(coveredQuestionIDs ?? [])].filter((id): id is string => Boolean(id)));
@@ -214,25 +182,25 @@ export function useRegionSuggestion({
       const successfulPages: number[] = [];
       const retainLocalFillPages: number[] = [];
       let detectedFrames = 0;
-      // 先匹配较长题号，避免 1.1 的文字锚点被较短的题号 1 抢占。
-      const normalized = questions.map((question) => ({
-        question, key: question.question_no.replace(/\s+/g, "").toLowerCase()
-      })).sort((a, b) => b.key.length - a.key.length);
       for (let pageIndex = 1; pageIndex <= total; pageIndex += 1) {
         if (!isCurrent()) return;
         try {
-        const page = pdf ? await pdf.getPage(pageIndex) : undefined;
-        if (analyzePage) {
-          const { renderAnswerSheetPage } = await import("./answerSheetOCR");
+          const page = pdf ? await pdf.getPage(pageIndex) : undefined;
+          const { renderAnswerSheetPage } = await import("./renderAnswerSheetPage");
           const canvas = await renderAnswerSheetPage(page, imageUrl);
           if (!isCurrent()) return;
-          // 本地框线只作为几何建议；未知模板逐页交给多模态判断题号，不能被看似完整的 OCR 配对短路。
+          // 框线只提供几何坐标。题号和区域用途由多模态分析识别，或由教师核对后填写。
           let frames: ReturnType<typeof detectAnswerSheetFrames> = [];
           try {
             const context = canvas.getContext("2d", { willReadFrequently: true });
             if (context) frames = detectAnswerSheetFrames(context.getImageData(0, 0, canvas.width, canvas.height));
-          } catch { /* 本地框线读取失败仍可发送整页图像，由后台提取候选。 */ }
+          } catch { /* 框线读取失败仍可发送整页图像。 */ }
           detectedFrames += frames.length;
+          if (!analyzePage) {
+            unassigned.set(pageIndex, collectUnassignedFrames(frames, latestRegions.current?.get(pageIndex) ?? []));
+            setSuggestionProgress({ completed: pageIndex, total });
+            continue;
+          }
           const regions: LayoutRegion[] = [];
           const identityRegions: LayoutRegion[] = [];
           const remoteUnassigned: LayoutRegion[] = [];
@@ -273,7 +241,7 @@ export function useRegionSuggestion({
             }
           } catch (error) {
             if (!isCurrent()) return;
-            // 模型失败不能退回质量较差的本地题号关联；几何框独立保留，等待重试或人工确认。
+            // 模型请求失败时，几何框只能供人工核对，不能据此推断题号。
             remoteFailedPages.push(pageIndex);
             const reason = getUserErrorMessage(error, "");
             if (reason) remoteNotices.push(`第 ${pageIndex} 页：${reason}`);
@@ -288,77 +256,9 @@ export function useRegionSuggestion({
             new Map([[pageIndex, remoteUnassigned]]), new Map([[pageIndex, coveredOnPage]]));
           unassigned.set(pageIndex, combined.get(pageIndex) ?? []);
           setSuggestionProgress({ completed: pageIndex, total });
-          continue;
-        }
-        const viewport = page?.getViewport({ scale: 1 });
-        // 文字层损坏不等于图像不可读，扫描识别仍尝试渲染该页。
-        const content = page ? await page.getTextContent().catch(error => {
-          if (!sourceKey) throw error;
-          return undefined;
-        }) : undefined;
-        if (!isCurrent()) return;
-        const pageAnchors = content && viewport ? collectPageAnchors(content, viewport.height, normalized,
-          sourceKey ? new Set(unmatched) : unmatched) : [];
-        // 没有sourceKey的调用只保留原文字层路径；真实页面始终遍历全部页并分析边框。
-        if (sourceKey) {
-          const { renderAnswerSheetPage } = await import("./answerSheetOCR");
-          const canvas = await renderAnswerSheetPage(page, imageUrl);
+        } catch {
           if (!isCurrent()) return;
-          const context = canvas.getContext("2d", { willReadFrequently: true });
-          if (!context) throw new Error("浏览器无法读取答题卡图像");
-          const frames = detectAnswerSheetFrames(context.getImageData(0, 0, canvas.width, canvas.height));
-          detectedFrames += frames.length;
-          let words: SheetWord[] = [];
-          if (content && viewport) {
-            words = content.items.flatMap(raw => {
-              if (!("str" in raw) || !("transform" in raw)) return [];
-              const transform = raw.transform;
-              const height = Math.abs(transform[3] || transform[0] || 12);
-              return [{ text: String(raw.str), x: transform[4] / viewport.width,
-                y: 1 - (transform[5] + height) / viewport.height, width: raw.width / viewport.width,
-                height: height / viewport.height, confidence: 100, source: "pdf_text" as const }];
-            });
-          }
-          let regions = matchAnswerSheetRegions(frames, words, questions, used);
-          if (frames.length && unmatched.size && (words.length === 0 || regions.length < frames.length)) {
-            try {
-              // 单次整份扫描共享初始化结果，失败也保留；避免每一页重新等待同一次资源故障。
-              // 用户重新发起扫描时会创建新Promise，后续页面仍能独立使用文字层和边框匹配。
-              ocrInitialization ??= import("./answerSheetOCR").then(({ createAnswerSheetOCR }) => createAnswerSheetOCR(abort.signal));
-              ocr = await ocrInitialization;
-              if (!isCurrent()) return;
-              words = await ocr.recognize(canvas, frames);
-              if (!isCurrent()) return;
-              regions.push(...matchAnswerSheetRegions(frames, words, questions, used));
-            } catch {
-              if (!isCurrent()) return;
-              // OCR失败不撤销本页已由文字层和边框配对的候选区域，缺失部分按失败页提示。
-              failedPages.push(pageIndex);
-            }
-          }
-          if (regions.length) {
-            imageSuggestions.set(pageIndex, regions);
-            for (const region of regions) unmatched.delete(region.question_id!);
-          }
-          const coveredOnPage = [...regions, ...(latestRegions.current?.get(pageIndex) ?? [])];
-          const localUnassigned = collectUnassignedFrames(frames, coveredOnPage);
-          unassigned.set(pageIndex, localUnassigned);
-          // 图片有闭合边框时不再用整页宽的题号启发式覆盖它；无法配对的框留待核对。
-          if (frames.length || regions.length) {
-            setSuggestionProgress({ completed: pageIndex, total });
-            continue;
-          }
-        }
-        if (pageAnchors.length) {
-          anchors.set(pageIndex, pageAnchors);
-          for (const anchor of pageAnchors) { unmatched.delete(anchor.question.id); used.add(anchor.question.id); }
-        }
-        successfulPages.push(pageIndex);
-        setSuggestionProgress({ completed: pageIndex, total });
-        } catch (pageError) {
-          if (!isCurrent()) return;
-          if (!sourceKey) throw pageError;
-          // 一个页面无法解码或 OCR 失败时继续后页；已成功的结果可直接使用，失败页单独提示。
+          // 页图解码失败时仍处理后续页面，并单独报告失败页。
           failedPages.push(pageIndex);
           setSuggestionProgress({ completed: pageIndex, total });
         }
@@ -413,15 +313,17 @@ export function useRegionSuggestion({
       candidateRef.current = candidates;
       setUnassignedRegions(candidates);
       const candidateCount = [...candidates.values()].reduce((sum, regions) => sum + regions.length, 0);
-      const remoteNotice = [remoteFailedPages.length ? `第 ${remoteFailedPages.join("、")} 页多模态后台分析未完成，已保留未关联的几何框；未使用本地 OCR 自动关联，请重试或人工核对。` : "", ...remoteNotices].filter(Boolean).join(" ") || undefined;
-      if (!anchors.size && !imageSuggestions.size && !identitySuggestions.size && !objectiveSuggestions.size) {
-        const notice = remoteNotice ?? (sourceKey ? failedPages.length
-          ? `第 ${failedPages.join("、")} 页识别未完成；已保留 ${candidateCount} 个待关联框，可先关联题目或重试。`
+      const remoteNotice = [
+        remoteFailedPages.length ? `第 ${remoteFailedPages.join("、")} 页多模态后台分析未完成，请重试或人工核对几何框。` : "",
+        ...remoteNotices,
+        !analyzePage ? "多模态分析尚未就绪，请重试或人工标注区域。" : ""
+      ].filter(Boolean).join(" ") || undefined;
+      if (!imageSuggestions.size && !identitySuggestions.size && !objectiveSuggestions.size) {
+        const notice = remoteNotice ?? (failedPages.length
+          ? `第 ${failedPages.join("、")} 页识别未完成；可先核对已显示的区域或重试。`
           : candidateCount ? undefined
           : detectedFrames ? "已检查全部页面，识别到的答题框已有配置；原有区域已保留。"
-          : "已检查全部页面，暂未检测到可靠的闭合答题框；可先手动补充区域，或换用更清晰的图片重试。"
-          : "没有找到与本场题目相符的题号。请在左侧选择题目，再在答题卡上拖拽框选区域。");
-        // 未关联框已显示在画布中，无需重复横幅；页面读取或识别失败仍提示。
+          : "已检查全部页面，暂未检测到可靠的答题框；可先手动补充区域，或换用更清晰的图片重试。");
         if (notice) {
           setSuggestionError(notice);
           setSuggestionTone(failedPages.length || remoteNotice ? "warning" : "info");
@@ -430,18 +332,6 @@ export function useRegionSuggestion({
         return;
       }
       const pages = new Map<number, LayoutRegion[]>(imageSuggestions);
-      for (const [pageNo, pageAnchors] of anchors) {
-        pages.set(pageNo, pageAnchors.map(({ question, top }, index) => {
-          const y = clamp(top - .01, .02, .94);
-          return {
-            id: crypto.randomUUID(), question_id: question.id, label: question.question_no,
-            x: .04, y: roundCoordinate(y), width: .92,
-            height: roundCoordinate(clamp((pageAnchors[index + 1]?.top ?? .96) - y - .012, .04, .42)),
-            option_regions: [], suggestion_confidence: .72,
-            suggestion_source: "pdf_text_anchor" as const
-          };
-        }));
-      }
       if (!isCurrent()) return;
       // 异步处理期间可能由外部刷新或恢复草稿补入人工区域，只填仍未配置的题。
       for (const [pageNo, regions] of pages) pages.set(pageNo,
@@ -474,9 +364,8 @@ export function useRegionSuggestion({
         message.error(notice);
       }
     } finally {
-      await ocr?.terminate().catch(() => undefined);
       if (isCurrent()) {
-        cancelOCR.current = undefined;
+        cancelAnalysis.current = undefined;
         busy.current = false;
         setSuggestingRegions(false);
       }

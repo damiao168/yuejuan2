@@ -6,32 +6,35 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) ListExamGrades(ctx context.Context, tenantID string, examID string, filter GradeListFilter) (GradeListResult, error) {
 	result := GradeListResult{Grades: []SubmissionGrade{}}
+	examKey := gradeReadUUID(examID)
 	if err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*), COALESCE(BOOL_AND(locked OR status IN ('published', 'locked')), false)
 FROM submission_grade
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL
-`, tenantID, examID).Scan(&result.Total, &result.AllLocked); err != nil {
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
+`, tenantID, examKey).Scan(&result.Total, &result.AllLocked); err != nil {
 		return GradeListResult{}, err
 	}
 
-	where := "sg.tenant_id = $1 AND sg.exam_id::text = $2 AND sg.deleted_at IS NULL"
-	args := []any{tenantID, examID}
+	where := "sg.tenant_id = $1 AND sg.exam_id = $2::uuid AND sg.deleted_at IS NULL"
+	args := []any{tenantID, examKey}
 	if filter.Status != "" {
 		args = append(args, filter.Status)
 		where += fmt.Sprintf(" AND sg.status = $%d", len(args))
 	}
 	if query := strings.TrimSpace(filter.Query); query != "" {
-		args = append(args, "%"+query+"%")
-		placeholder := fmt.Sprintf("$%d", len(args))
-		where += " AND (sg.anonymous_code ILIKE " + placeholder +
-			" OR sg.submission_id::text ILIKE " + placeholder +
-			" OR COALESCE(candidate.student_name_snapshot, '') ILIKE " + placeholder +
-			" OR COALESCE(candidate.student_no_snapshot, '') ILIKE " + placeholder +
-			" OR COALESCE(candidate.class_name_snapshot, '') ILIKE " + placeholder + ")"
+		args = append(args, "%"+db.EscapeLikePattern(query)+"%")
+		pattern := fmt.Sprintf(`$%d ESCAPE E'\\'`, len(args))
+		where += " AND (sg.anonymous_code ILIKE " + pattern +
+			" OR sg.submission_id::text ILIKE " + pattern +
+			" OR COALESCE(candidate.student_name_snapshot, '') ILIKE " + pattern +
+			" OR COALESCE(candidate.student_no_snapshot, '') ILIKE " + pattern +
+			" OR COALESCE(candidate.class_name_snapshot, '') ILIKE " + pattern + ")"
 	}
 	countQuery := `
 SELECT COUNT(*)
@@ -117,10 +120,10 @@ SELECT sg.id::text, sg.tenant_id::text, sg.exam_id::text, sg.submission_id::text
   COALESCE(sg.confirmed_by::text, ''), sg.confirmed_at, COALESCE(sg.published_by::text, ''), sg.published_at,
   sg.revision, sg.created_by::text, sg.created_at, sg.updated_at
 FROM submission_grade sg
-WHERE sg.tenant_id=$1 AND sg.exam_id::text=$2 AND sg.student_id::text=$3
+WHERE sg.tenant_id=$1 AND sg.exam_id=$2::uuid AND sg.student_id=$3::uuid
   AND sg.status='published' AND sg.locked AND sg.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM score_release_current c WHERE c.tenant_id=sg.tenant_id AND c.exam_id=sg.exam_id)
-`, tenantID, examID, studentID))
+`, tenantID, gradeReadUUID(examID), gradeReadUUID(studentID)))
 	if err != nil {
 		return SubmissionGrade{}, err
 	}
@@ -152,6 +155,14 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// 旧文本等值只匹配 PostgreSQL 的规范 UUID。把其他写法绑定为 NULL，允许索引且保留原空结果。
+func gradeReadUUID(value string) any {
+	if canonical, ok := db.OptionalCanonicalUUIDFilter(value); ok {
+		return canonical
+	}
+	return nil
+}
+
 func (s *PostgresStore) listGradesWithQueryer(ctx context.Context, q queryer, tenantID string, examID string, withItems bool) ([]SubmissionGrade, error) {
 	rows, err := q.QueryContext(ctx, `
 SELECT id::text, tenant_id::text, exam_id::text, submission_id::text, COALESCE(student_id::text, ''),
@@ -159,9 +170,9 @@ SELECT id::text, tenant_id::text, exam_id::text, submission_id::text, COALESCE(s
   COALESCE(confirmed_by::text, ''), confirmed_at, COALESCE(published_by::text, ''), published_at,
   revision, created_by::text, created_at, updated_at
 FROM submission_grade
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
 ORDER BY anonymous_code, created_at
-`, tenantID, examID)
+`, tenantID, gradeReadUUID(examID))
 	if err != nil {
 		return nil, err
 	}
@@ -202,9 +213,9 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code, score::float8, max_score::float8,
   source, status, locked, created_by::text, created_at, updated_at
 FROM final_grade
-WHERE tenant_id = $1 AND submission_id::text = $2 AND deleted_at IS NULL
-ORDER BY question_no, created_at DESC
-`, tenantID, submissionID)
+WHERE tenant_id = $1 AND submission_id = $2::uuid AND deleted_at IS NULL
+ORDER BY question_no, grade_sequence DESC, created_at DESC, id DESC
+`, tenantID, gradeReadUUID(submissionID))
 	if err != nil {
 		return nil, err
 	}
@@ -226,9 +237,9 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code, score::float8, max_score::float8,
   source, status, locked, created_by::text, created_at, updated_at
 FROM final_grade
-WHERE tenant_id = $1 AND exam_id::text = $2 AND deleted_at IS NULL
-ORDER BY submission_id, question_no, created_at DESC
-`, tenantID, examID)
+WHERE tenant_id = $1 AND exam_id = $2::uuid AND deleted_at IS NULL
+ORDER BY submission_id, question_no, grade_sequence DESC, created_at DESC, id DESC
+`, tenantID, gradeReadUUID(examID))
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +277,7 @@ SELECT id::text, tenant_id::text, exam_id::text, question_id::text, question_no,
   source, status, locked, created_by::text, created_at, updated_at
 FROM final_grade
 WHERE tenant_id = $1 AND submission_id IN (`+strings.Join(placeholders, ",")+`) AND deleted_at IS NULL
-ORDER BY submission_id, question_no, created_at DESC
+ORDER BY submission_id, question_no, grade_sequence DESC, created_at DESC, id DESC
 `, args...)
 	if err != nil {
 		return nil, err

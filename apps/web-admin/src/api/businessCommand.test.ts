@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { captureBusinessCommandSession, executeBusinessCommand, resumePersistedBusinessCommand, setBusinessCommandScope } from "./businessCommand";
+import { captureBusinessCommandSession, executeBusinessCommand, inspectPersistedBusinessCommand, resumePersistedBusinessCommand, setBusinessCommandScope } from "./businessCommand";
 import { apiClient, ApiClientError } from "./client";
+import { submitHumanGrade } from "./review";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function setup() {
@@ -9,6 +10,81 @@ function setup() {
   setBusinessCommandScope("tenant", "actor");
   return values;
 }
+
+it.each([
+  ["review.submit", "review"],
+  ["score.publish", "score"],
+  ["report.export", "report"],
+])("通过本领域只读回执查询 %s，保留原命令记录", async (operation, domain) => {
+  const values = setup();
+  const command = { id: "command/1" };
+  const key = `business-command:tenant:actor:${operation}:target`;
+  values.set(key, JSON.stringify(command));
+  const receipt = { command_id: command.id, operation, target_id: "target", status: "takeover_ready", payload: { expected_revision: 3 } };
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await expect(inspectPersistedBusinessCommand(operation, "target", captureBusinessCommandSession())).resolves.toEqual(receipt);
+  expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/v1/${domain}-commands/command%2F1`, expect.objectContaining({
+    method: "GET", credentials: "include",
+  }));
+  expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+  expect(values.get(key)).toBe(JSON.stringify(command));
+});
+
+it("交分只接收原任务的回执，断线恢复保留原命令且不重复交分", async () => {
+  const values = setup();
+  const key = "business-command:tenant:actor:review.submit:task";
+  const grade = { score: 0, expected_revision: 3, rubric_selections: [], comments: "", private_note: "", student_feedback: "", reason: "" };
+  const result = { task: { id: "task", status: "submitted", revision: 4 } };
+  const request = vi.spyOn(apiClient, "request").mockResolvedValueOnce({ task: { ...result.task, id: "other" } });
+  await expect(submitHumanGrade("task", grade, "tenant")).rejects.toThrow("交分回执与当前任务不匹配");
+  const saved = values.get(key)!;
+  const receipt = { command_id: JSON.parse(saved).id, status: "succeeded" };
+  request.mockResolvedValueOnce({ ...receipt, result: { ...result, human_grade: { tenant_id: "tenant", review_task_id: "other" } } });
+  await expect(submitHumanGrade("task", grade, "tenant")).rejects.toThrow("交分回执与当前任务不匹配");
+  expect(values.get(key)).toBe(saved);
+  request.mockResolvedValueOnce({ ...receipt, result: { task: { ...result.task, tenant_id: "other" } } });
+  await expect(submitHumanGrade("task", grade, "tenant")).rejects.toThrow("交分回执与当前任务不匹配");
+  expect(values.get(key)).toBe(saved);
+  request.mockResolvedValueOnce({ ...receipt, result });
+  await expect(submitHumanGrade("task", grade, "tenant")).resolves.toEqual(result);
+  expect(request.mock.calls.map(([, options]) => options?.method)).toEqual(["POST", "GET", "GET", "GET"]);
+  expect(values.has(key)).toBe(false);
+});
+
+it("无法识别的旧命令保留在原账号下，不拼接回执路径或重发原操作", async () => {
+  const values = setup();
+  const session = captureBusinessCommandSession();
+  const key = "business-command:tenant:actor:legacy.export:target";
+  const record = JSON.stringify({ id: "old-command" });
+  values.set(key, record);
+  const request = vi.spyOn(apiClient, "request").mockRejectedValue(new Error("unexpected request"));
+  const send = vi.fn();
+
+  await expect(inspectPersistedBusinessCommand("legacy.export", "target", session))
+    .rejects.toThrow("无法识别原操作类型");
+  await expect(resumePersistedBusinessCommand("legacy.export", "target", send, value => value, session))
+    .rejects.toThrow("无法识别原操作类型");
+  expect(request).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(values.get(key)).toBe(record);
+});
+
+it("回执查询失败时保留网关原错误与待确认记录", async () => {
+  const values = setup();
+  const key = "business-command:tenant:actor:score.publish:exam";
+  values.set(key, JSON.stringify({ id: "score-command" }));
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: { code: "business_command_scope_forbidden" } }, { status: 403 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await expect(inspectPersistedBusinessCommand("score.publish", "exam", captureBusinessCommandSession())).rejects.toMatchObject({
+    name: "ApiClientError", status: 403, code: "business_command_scope_forbidden",
+  });
+  expect(values.has(key)).toBe(true);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it("coalesces double click without persisting or reconstructing the business payload", async () => {
   const values = setup();
   const send = vi.fn(async (_id: string, _input: unknown) => { throw new Error("503"); });

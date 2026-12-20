@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from edugrade_worker_runtime import TaskLeaseContext
+
 from .paper_formula_projection import _progress
 from .runner import _LeaseHeartbeat
 
@@ -21,6 +23,7 @@ class FormulaCropStage:
         self,
         pages: list[dict[str, Any]],
         policy: dict[str, Any],
+        lease: TaskLeaseContext,
         heartbeat: _LeaseHeartbeat,
         max_padding: int,
         edge_threshold: float,
@@ -39,7 +42,7 @@ class FormulaCropStage:
                     page_total,
                     "page",
                     self.detector.model_version,
-                    "正在从本地模型缓存加载公式区域检测模型",
+                    "正在初始化公式区域检测模型",
                     cold_start=True,
                     **self.runtime_plan,
                 ),
@@ -54,7 +57,7 @@ class FormulaCropStage:
                 page_total,
                 "page",
                 self.detector.model_version,
-                "公式区域检测模型已就绪，正在检测页面",
+                "正在检测页面中的公式区域",
                 cold_start=False,
                 **self.runtime_plan,
             ),
@@ -62,7 +65,7 @@ class FormulaCropStage:
         )
         for page_index, page in enumerate(pages, 1):
             heartbeat.raise_if_failed()
-            image_bytes = self.api.download(str(page["download_url"]))
+            image_bytes = self.api.download(str(page["download_url"]), lease)
             image = open_image(image_bytes)
             min_score = float(policy.get("min_detector_score", 0.45))
             padding = int(policy.get("roi_padding_pixels", self.padding))

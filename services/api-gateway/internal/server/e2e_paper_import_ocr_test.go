@@ -2,18 +2,25 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
-	"edugrade-enterprise/services/api-gateway/internal/files"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
-	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	dbpool "edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const recoveryVisionModel = "synthetic-ocr-recovery"
 
 // OCR 回调原子交接持久解析任务，新执行器模拟进程重启，提交失败后按原租约恢复。
 func e2eAssertPaperOCRParseRecovery(t *testing.T, scenario paperApplyGateScenario) {
@@ -23,9 +30,12 @@ func e2eAssertPaperOCRParseRecovery(t *testing.T, scenario paperApplyGateScenari
 	e2eCompleteOCRAndAssertParseHandoff(t, recovery)
 
 	parser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode parser request: %v", err)
+		var request paper.DocumentParseRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.VisualPages) != 1 ||
+			request.ManagedModel == nil || request.ManagedModel.ModelName != recoveryVisionModel {
+			t.Errorf("expected one recovered page and its tenant model: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"documents":[],"question_candidates":[{"candidate_id":"q-recovered","question_no_raw":"1","question_type":"short_answer","stem":"What is 6 x 7?","score":1,"confidence":0.99}],"answer_candidates":[],"solution_candidates":[],"rubric_candidates":[],"issues":[]}`))
@@ -111,7 +121,7 @@ func e2eCompleteOCRAndAssertParseHandoff(t *testing.T, recovery paperParseRecove
 	parseInput := paper.PaperImportParseRequest{Documents: []paper.PaperImportParseDocument{{
 		SourceID: parseJob.Sources[0].ID, FileAssetID: paperFileID, DocumentIndex: 0, RoleHint: "question", Content: block.Text, Blocks: []paper.PaperImportOCRBlock{block},
 	}}}
-	if completeErr := store.CompletePaperImportOCR(ctx, tenantID, parseJob.ID, paper.PaperImportOCRResult{
+	if _, _, completeErr := store.CompletePaperImportOCR(ctx, tenantID, parseJob.ID, paper.PaperImportOCRResult{
 		TaskID: claimed[0].ID, LeaseToken: claimed[0].LeaseToken, DurationMS: 10, Blocks: []paper.PaperImportOCRBlock{block},
 	}, parseInput); completeErr != nil {
 		t.Fatalf("complete OCR and queue parse: %v", completeErr)
@@ -138,7 +148,15 @@ func e2eCreateRestartedPaperParseExecutor(t *testing.T, recovery paperParseRecov
 		t.Fatalf("close direct-store dispatch fixtures: %v", updateErr)
 	}
 	// 构造新服务和执行器，模拟网关进程在 OCR 回调提交之后、解析开始之前重启。
-	restartedService := paper.NewDocumentImportService(store, fileStore, objectStore, parserURL, strings.Repeat("t", 32), time.Minute)
+	// OCR 回执含原图。重启后解析器要在本次租约的租户下重新取得受管模型，测试配置只发送给本地 HTTP 桩。
+	restartedService := paper.NewDocumentImportService(store, fileStore, objectStore, parserURL, strings.Repeat("t", 32), time.Minute).
+		WithModelResolver(func(call context.Context, tenant string) (*paper.DocumentModelConfig, error) {
+			if scope, ok := dbpool.TenantFromContext(call); !ok || scope != tenantID || tenant != tenantID {
+				return nil, errors.New("restarted parser did not bind the claimed tenant")
+			}
+			return &paper.DocumentModelConfig{AdapterType: "openai_compatible", BaseURL: "https://ocr-recovery.invalid/v1",
+				APIKey: "synthetic-test-token", ModelName: recoveryVisionModel, ModelVersion: "v1"}, nil
+		})
 	executor, executorErr := paper.NewParseTaskExecutor(restartedService, runtimeStore, time.Minute)
 	if executorErr != nil {
 		t.Fatalf("create restarted parse executor: %v", executorErr)
@@ -164,6 +182,13 @@ func e2eRollbackAndRecoverPaperParseCommit(t *testing.T, recovery paperParseReco
 	worked, runErr := executor.RunOnce(ctx)
 	if runErr == nil || !worked {
 		t.Fatalf("injected parse commit must fail after doing work: worked=%v err=%v", worked, runErr)
+	}
+	// 解析准备失败也会返回 worked=true。必须命中本任务的发布触发器，才能证明实际提交事务已回滚。
+	var execution *paper.ParseExecutionError
+	var injected *pgconn.PgError
+	if !errors.As(runErr, &execution) || execution.TaskID != parseTaskID || execution.ErrorCode != "paper_import_result_commit_failed" ||
+		!errors.As(runErr, &injected) || injected.Code != "P0001" || injected.Message != "injected parse publish failure" {
+		t.Fatalf("parse did not reach the injected publication failure: %v", runErr)
 	}
 	var taskStatus, jobStatus string
 	var candidateCount int

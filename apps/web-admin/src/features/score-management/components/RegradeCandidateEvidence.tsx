@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "antd";
 import { getRegradeReviewContext, downloadRegradeReviewImage, type RegradeReviewContext } from "../../../api/regrade";
 import { getUserErrorMessage } from "../../../api/client";
-import { TaskScoringReference } from "../../../components/TaskScoringReference";
-import { MathMarkdown } from "../../../components/MathMarkdown";
+import { TaskScoringReference } from "../../shared/TaskScoringReference";
+import { MathMarkdown } from "../../../components/common/MathMarkdown";
 
 export function RegradeCandidateEvidence({ id, revision, onReady }: Readonly<{ id: string; revision: number; onReady: (revision: number) => void }>) {
   const [open, setOpen] = useState(false);

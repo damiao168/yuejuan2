@@ -16,7 +16,7 @@ vi.mock("antd", () => ({
   Space: ({ children }: { children: ReactNode }) => <>{children}</>,
   Alert: ({ message, description }: { message: ReactNode; description: ReactNode }) => <div>{message}{description}</div>
 }));
-vi.mock("../../../components/PageState", () => ({ LoadingState: ({ label }: { label: string }) => <p>{label}</p>, ErrorState: ({ message }: { message: string }) => <p>{message}</p> }));
+vi.mock("../../../components/common/PageState", () => ({ LoadingState: ({ label }: { label: string }) => <p>{label}</p>, ErrorState: ({ message }: { message: string }) => <p>{message}</p> }));
 
 const exam: ManagementExam = { id: "session", kind: "session", name: "期中考试", school_id: "school", grade_id: "grade", exam_type: "midterm_exam", revision: 3,
   created_by: "actor", class_ids: ["class"], default_class_ids: ["class"], inherited_subject_ids: ["math"],

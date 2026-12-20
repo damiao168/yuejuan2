@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+
+	database "edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // BatchFailureSummary 仅聚合固定诊断，不含来源、模型正文或个人信息。
@@ -123,14 +125,10 @@ func (s *PostgresStore) LoadBatchFailureSummaries(ctx context.Context, tenantID 
 			ids = append(ids, batch.ID)
 		}
 	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
-	}
 	// 一次查询全部授权批次，避免概览随批次数增长产生逐批诊断查询。
 	rows, err := s.db.QueryContext(ctx, `SELECT batch_id::text,status,execution_diagnostics FROM subjective_grading_run
-WHERE tenant_id=$1::uuid AND batch_id::text IN (SELECT jsonb_array_elements_text($2::jsonb))
-AND status IN ('failed','conflict') AND deleted_at IS NULL`, tenantID, raw)
+WHERE tenant_id=$1::uuid AND batch_id=ANY($2::uuid[])
+AND status IN ('failed','conflict') AND deleted_at IS NULL`, tenantID, database.CanonicalUUIDFilters(ids))
 	if err != nil {
 		return nil, err
 	}

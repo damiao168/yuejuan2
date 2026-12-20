@@ -17,7 +17,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const receiptTenant = "bd936ed3-1d08-49cf-a5a8-5e48217a92e2"
+const (
+	receiptTenant   = "bd936ed3-1d08-49cf-a5a8-5e48217a92e2"
+	receiptRunID    = "207ee646-5c05-4e61-bec8-b47e66ed38e9"
+	receiptPermitID = "ee87be36-89d4-495c-b208-f779364b7e5d"
+)
 
 func TestMaterialPermitReplayNeverReplacesConsumedOrChangedEvidence(t *testing.T) {
 	digest, wrapper := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -132,10 +136,11 @@ func TestMaterialPermitCreationFreezesSanitizedMediaAndRollsBackWriteFailure(t *
 }
 
 func materialReceiptRequest(store *MaterialReceiptStore, body string) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, "/material-receipts/run-1/permit-1", strings.NewReader(body))
-	r.SetPathValue("runId", "run-1")
-	r.SetPathValue("permitId", "permit-1")
-	r.Header.Set("Authorization", "Bearer "+store.credential(receiptTenant, "run-1", "permit-1"))
+	// 使用数据库会返回的规范 UUID，让合法签名的测试到达正文校验或落库。
+	r := httptest.NewRequest(http.MethodPost, "/material-receipts/"+receiptRunID+"/"+receiptPermitID, strings.NewReader(body))
+	r.SetPathValue("runId", receiptRunID)
+	r.SetPathValue("permitId", receiptPermitID)
+	r.Header.Set("Authorization", "Bearer "+store.credential(receiptTenant, receiptRunID, receiptPermitID))
 	return r
 }
 
@@ -161,7 +166,7 @@ func TestMaterialReceiptRejectsCrossRunCredentialsAndMalformedBodiesBeforeDataba
 			want := http.StatusBadRequest
 			switch scenario {
 			case "wrong run":
-				r.SetPathValue("runId", "other-run")
+				r.SetPathValue("runId", "b9d4d8e6-6d96-487b-9a94-bb278a9d25e7")
 				want = http.StatusUnauthorized
 			case "wrong tenant":
 				r.Header.Set("Authorization", strings.Replace(r.Header.Get("Authorization"), receiptTenant, "1d3eb4a1-d69a-415c-b4c3-7695dca0b39a", 1))
@@ -173,7 +178,7 @@ func TestMaterialReceiptRejectsCrossRunCredentialsAndMalformedBodiesBeforeDataba
 			w := httptest.NewRecorder()
 			store.Callback(w, r)
 			if w.Code != want {
-				t.Fatalf("invalid receipt accepted: %d %s", w.Code, w.Body.String())
+				t.Fatalf("invalid receipt: want %d, got %d %s", want, w.Code, w.Body.String())
 			}
 		})
 	}
@@ -205,7 +210,7 @@ func TestMaterialReceiptAfterSendRequiresConsumedExactWireAndSanitizesUsage(t *t
 					if err := json.Unmarshal(args[3].Value.([]byte), &usage); err != nil {
 						return err
 					}
-					if args[0].Value != receiptTenant || args[1].Value != "permit-1" || args[2].Value != "provider_response_received" || args[4].Value != wantState || !reflect.DeepEqual(usage, map[string]int64{"input_tokens": 12, "total_tokens": 0}) {
+					if args[0].Value != receiptTenant || args[1].Value != receiptPermitID || args[2].Value != "provider_response_received" || args[4].Value != wantState || !reflect.DeepEqual(usage, map[string]int64{"input_tokens": 12, "total_tokens": 0}) {
 						return fmt.Errorf("receipt usage identity or filtering changed: %v %v", args, usage)
 					}
 					return nil
@@ -269,7 +274,7 @@ func TestMaterialReceiptConsumeRechecksAuthorizationAndAssetsBeforeFreezingWire(
 				if scenario == "accepted" {
 					// 模拟边界返回有效行；测试冻结值及事务顺序，不宣称替代 PostgreSQL 并发验收。
 					steps = append(steps, imageSQLStep{kind: "exec", contains: "SET consumed_at=now(),wire_payload_hash=$3", check: func(_ string, args []driver.NamedValue) error {
-						if args[0].Value != receiptTenant || args[1].Value != "permit-1" || args[2].Value != wire {
+						if args[0].Value != receiptTenant || args[1].Value != receiptPermitID || args[2].Value != wire {
 							return errors.New("consumption persisted a different wire identity")
 						}
 						return nil
@@ -282,7 +287,7 @@ func TestMaterialReceiptConsumeRechecksAuthorizationAndAssetsBeforeFreezingWire(
 			store := NewMaterialReceiptStore(imageTestDB(t, steps...), strings.Repeat("s", 32)).WithImageAdmission(func(ctx context.Context, tenant, run, actualWrapper string) error {
 				calls++
 				boundTenant, ok := database.TenantFromContext(ctx)
-				if !ok || boundTenant != receiptTenant || tenant != receiptTenant || run != "run-1" || actualWrapper != wrapper {
+				if !ok || boundTenant != receiptTenant || tenant != receiptTenant || run != receiptRunID || actualWrapper != wrapper {
 					t.Fatal("admission scope was not derived from the signed permit and frozen wrapper")
 				}
 				if scenario == "admission denied" {

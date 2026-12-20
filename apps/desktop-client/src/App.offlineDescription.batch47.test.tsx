@@ -8,7 +8,10 @@ const data = vi.hoisted(() => ({ offlineAccess: null as null | {
   actorId: string; tenantId: string; server: string; expiresAt: string; username: string; tenantCode: string;
 } }));
 
-vi.mock("@edugrade/design-tokens", () => ({ readReadingSize: () => "standard", applyReadingSize: vi.fn() }));
+vi.mock("@edugrade/design-tokens", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@edugrade/design-tokens")>(),
+  readReadingSize: () => "standard", applyReadingSize: vi.fn()
+}));
 vi.mock("antd", () => {
   const Wrapper = ({ children }: { children: ReactNode }) => <div>{children}</div>;
   const Input = ({ value }: { value: string }) => <input value={value} readOnly />;

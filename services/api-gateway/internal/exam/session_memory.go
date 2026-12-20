@@ -9,7 +9,7 @@ import (
 )
 
 func (s *MemoryStore) CreateExamSession(ctx context.Context, scope auth.AccessScope, createdBy string, input CreateSessionInput) (ExamSession, error) {
-	if !scopeAllowsRequestedClasses(scope, input.SchoolID, input.ClassIDs) || !scopeAllowsRequestedGrade(scope, input.GradeID) {
+	if !canCreateSession(scope, input) {
 		return ExamSession{}, ErrScopeForbidden
 	}
 	commandKey := ""
@@ -23,6 +23,9 @@ func (s *MemoryStore) CreateExamSession(ctx context.Context, scope auth.AccessSc
 		s.sessionMu.Lock()
 		defer s.sessionMu.Unlock()
 		if existing, ok := s.sessionsByCommand[commandKey]; ok {
+			if !canRecoverSession(scope, existing) {
+				return ExamSession{}, ErrScopeForbidden
+			}
 			if s.sessionCommandHash[commandKey] != requestHash {
 				return ExamSession{}, ErrCommandConflict
 			}
@@ -64,9 +67,7 @@ func (s *MemoryStore) CreateExamSession(ctx context.Context, scope auth.AccessSc
 		if err != nil {
 			return ExamSession{}, err
 		}
-		child.SessionID = session.ID
-		child.SessionName = session.Name
-		child.SessionGradeID = session.GradeID
+		session.bindChild(&child)
 		s.mu.Lock()
 		s.items[child.ID] = child
 		s.managementRules[child.ID] = subject.CandidateRule
@@ -91,7 +92,7 @@ func (s *MemoryStore) RecoverExamSessionCommand(_ context.Context, scope auth.Ac
 	if !ok {
 		return ExamSessionCommandResult{CommandID: commandID, Status: "not_accepted"}, nil
 	}
-	if !scopeAllowsRequestedGrade(scope, session.GradeID) || (!scope.TenantWide && len(scope.SchoolIDs) > 0 && !scope.AllowsSchool(session.SchoolID)) {
+	if !canRecoverSession(scope, session) {
 		return ExamSessionCommandResult{}, ErrScopeForbidden
 	}
 	cloned := cloneExamSession(session)

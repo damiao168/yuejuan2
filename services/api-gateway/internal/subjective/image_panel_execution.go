@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/grading"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
 
 // ImageRoleResult 保存每次真实调用；Output 只含结构化观察、采分点与用量，不含供应商私有思考正文。
@@ -63,6 +65,21 @@ func imagePlanRoleModel(plan *grading.GradingAIPlan, role string) (grading.Gradi
 }
 
 func (h *Handler) executeImageRole(ctx context.Context, tenantID string, input AdapterInput, role string, identity grading.GradingAIModel) ImageRoleResult {
+	var result ImageRoleResult
+	if err := safego.Run(ctx, h.reportPanic, "subjective_image_panel", func() error {
+		result = h.gradeImageRole(ctx, tenantID, input, role, identity)
+		return nil
+	}); err != nil {
+		return failedImageRole(role, identity)
+	}
+	return result
+}
+
+func failedImageRole(role string, identity grading.GradingAIModel) ImageRoleResult {
+	return ImageRoleResult{Role: role, Status: "failed", Model: identity, ErrorCode: "image_role_failed"}
+}
+
+func (h *Handler) gradeImageRole(ctx context.Context, tenantID string, input AdapterInput, role string, identity grading.GradingAIModel) ImageRoleResult {
 	result := ImageRoleResult{Role: role, Status: "failed", Model: identity}
 	if !supportedImageComparisonPrompt(input.ModelPolicy.PromptVersion) {
 		result.ErrorCode = "worker_result_version_conflict"
@@ -120,24 +137,28 @@ func (h *Handler) executeImagePlan(ctx context.Context, tenantID string, prepare
 		if plan.DecisionConfig.PrimaryAllowedDiffPoints == nil || (plan.EffectiveMode == "dual_conditional_arbiter" && plan.DecisionConfig.TeacherAllowedDiffPoints == nil) {
 			return AdapterOutput{}, ErrInvalidInput
 		}
-		type roleResult struct {
-			index  int
-			result ImageRoleResult
-		}
-		results := make(chan roleResult, 2)
-		for index, role := range []string{"primary_a", "primary_b"} {
+		roles := [...]string{"primary_a", "primary_b"}
+		var models [len(roles)]grading.GradingAIModel
+		// 先校验两名主评的模型配置，避免配置不全时已发出一笔无法使用的模型调用。
+		for index, role := range roles {
 			identity, ok := imagePlanRoleModel(plan, role)
 			if !ok {
 				return AdapterOutput{}, ErrInvalidInput
 			}
-			go func(index int, role string, identity grading.GradingAIModel) {
-				results <- roleResult{index: index, result: h.executeImageRole(ctx, tenantID, input, role, identity)}
-			}(index, role, identity)
+			models[index] = identity
 		}
-		execution.RoleResults = make([]ImageRoleResult, 2)
-		for range 2 {
-			result := <-results
-			execution.RoleResults[result.index] = result.result
+		execution.RoleResults = make([]ImageRoleResult, len(roles))
+		var finished [len(roles)]<-chan error
+		for index, role := range roles {
+			identity := models[index]
+			execution.RoleResults[index] = failedImageRole(role, identity)
+			finished[index] = safego.Go(ctx, h.reportPanic, "subjective_image_panel", func(ctx context.Context) error {
+				execution.RoleResults[index] = h.gradeImageRole(ctx, tenantID, input, role, identity)
+				return nil
+			})
+		}
+		for _, done := range finished {
+			<-done
 		}
 		a, b := execution.RoleResults[0], execution.RoleResults[1]
 		if a.Status == "succeeded" && b.Status == "succeeded" && a.Output != nil && b.Output != nil && imageAllowedDifferenceExceeded(math.Abs(a.Output.SuggestedScore-b.Output.SuggestedScore), *plan.DecisionConfig.PrimaryAllowedDiffPoints) && plan.EffectiveMode == "dual_conditional_arbiter" {
@@ -157,14 +178,19 @@ func (h *Handler) executeImagePlan(ctx context.Context, tenantID string, prepare
 	if output.SchemaVersion == "" {
 		execution.Decision, execution.ReasonCodes, execution.ExecutedRoles = "teacher_review", []string{"all_image_roles_failed"}, []string{}
 		identities := map[string]bool{}
+		allCircuitsOpen := true
 		for _, role := range execution.RoleResults {
-			if role.Output != nil {
+			allCircuitsOpen = allCircuitsOpen && role.ErrorCode == modelprovider.CircuitOpenCode
+			if imageRoleDispatched(role) {
 				execution.ExecutedRoles = append(execution.ExecutedRoles, role.Role)
 				identities[strings.ToLower(role.Model.ModelName)+":"+strings.ToLower(role.Model.ModelVersion)] = true
 			}
 		}
 		execution.IndependentModelCount = len(identities)
 		output.RawOutput = map[string]any{"panel_execution": imagePanelPublicOutput(execution), "score_prefill_allowed": false}
+		if allCircuitsOpen {
+			return output, &GradingAgentError{Code: modelprovider.CircuitOpenCode}
+		}
 		return output, &GradingAgentError{Code: "image_roles_failed"}
 	}
 	output.PanelExecution = execution
@@ -173,6 +199,11 @@ func (h *Handler) executeImagePlan(ctx context.Context, tenantID string, prepare
 		return output, err
 	}
 	return output, nil
+}
+
+func imageRoleDispatched(role ImageRoleResult) bool {
+	// 熔断仍保留角色诊断；只有先前实际派发过观察或判分，才把该角色计入执行模型。
+	return role.Output != nil && (role.ErrorCode != modelprovider.CircuitOpenCode || role.Output.Telemetry.Attempts > 0)
 }
 
 func imageScoringBasis(value Context) map[string]any {
@@ -224,7 +255,7 @@ func settleImagePanelOutput(value Context, policy ModelPolicy, output *AdapterOu
 			return ErrInvalidModelOutput
 		}
 		seen[result.Role] = true
-		if result.Output != nil {
+		if imageRoleDispatched(*result) {
 			execution.ExecutedRoles = append(execution.ExecutedRoles, result.Role)
 			identities[strings.ToLower(identity.ModelName)+":"+strings.ToLower(identity.ModelVersion)] = true
 		}

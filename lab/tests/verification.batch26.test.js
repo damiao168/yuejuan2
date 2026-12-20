@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LocalModelError, normalizeLocalModelOutput } from "../src/adapters/localModelAdapter.js";
+import { LocalModelError, normalizeLocalModelOutput } from "../src/adapters/historicalOutputValidation.js";
 import { checkGate } from "../src/evaluators/gateChecker.js";
 import { applyEvidenceVerification, verifyEvidence } from "../src/evidenceVerifier.js";
 import { validateGradingOutput } from "../src/schemas/gradingSchema.js";

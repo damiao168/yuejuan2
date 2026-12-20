@@ -57,6 +57,27 @@ describe("route registration boundary", () => {
     expect(hasRouteAccess({ ...base, roles: ["platform_admin"], role: "platform_admin" }, chat!, "admin")).toBe(false);
   });
 
+  it("restricts the production model management deep link to authorized platform administrators", () => {
+    const route = routeFromPath("/admin/platform/model-config", createRouteRegistry(false));
+    expect(route.path).toBe("/platform/model-config");
+    const platformAdmin = {
+      id: "user", username: "admin", displayName: "Admin", name: "Admin", role: "platform_admin",
+      roles: ["platform_admin"], tenant: "platform", school: "", currentExam: "",
+      permissions: [], publicComputer: false,
+      organizationScope: { resolved: true, tenantWide: true, schoolIds: [], gradeIds: [], classIds: [] }
+    } satisfies SessionUser;
+
+    expect(hasRouteAccess(null, route, "admin")).toBe(false);
+    expect(hasRouteAccess({ ...platformAdmin, permissions: ["model:read"] }, route, "admin")).toBe(false);
+    for (const permission of ["model:config:manage", "model:provider:manage"]) {
+      expect(hasRouteAccess({ ...platformAdmin, permissions: [permission] }, route, "admin")).toBe(true);
+    }
+    expect(hasRouteAccess({
+      ...platformAdmin, role: "school_admin", roles: ["school_admin"],
+      tenant: "school", permissions: ["model:config:manage"],
+    }, route, "admin")).toBe(false);
+  });
+
   it("cannot enable mock routes by setting the feature flag in production", () => {
     expect(shouldEnableMockRoutes({
       DEV: false,

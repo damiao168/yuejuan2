@@ -82,10 +82,10 @@ describe("answer-sheet template batch47 real entries", () => {
     expect(host.querySelector('[data-column="答题卡状态"]')?.textContent).toBe(expected);
   });
 
-  it("disables text-layer assistance when a later PDF page fails after an earlier page has text", async () => {
+  it("renders PDF pages without requesting the embedded text layer", async () => {
     const pages = [
-      { getTextContent: vi.fn().mockResolvedValue({ items: [{ str: "第1题" }] }) },
-      { getTextContent: vi.fn().mockRejectedValue(new Error("synthetic second-page text failure")) }
+      { getTextContent: vi.fn() },
+      { getTextContent: vi.fn() }
     ].map(page => ({
       ...page,
       getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
@@ -106,10 +106,9 @@ describe("answer-sheet template batch47 real entries", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
     vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => callback(new Blob(["preview"], { type: "image/png" })));
 
-    // 前页命中文字仍须读取后页；后页失败后整份文字层辅助回退，PDF 预览不报错。
     await act(async () => root.render(<PreviewProbe paper={answerSource} />));
-    for (const page of pages) expect(page.getTextContent).toHaveBeenCalledOnce();
-    expect(current.preview).toMatchObject({ pageCount: 2, textLayerAvailable: false, textLayerChecking: false });
+    for (const page of pages) expect(page.getTextContent).not.toHaveBeenCalled();
+    expect(current.preview).toMatchObject({ pageCount: 2, imageUrl: "blob:batch47-preview" });
     expect(current.preview.error).toBeUndefined();
   });
 });

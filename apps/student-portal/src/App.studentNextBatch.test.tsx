@@ -1,3 +1,4 @@
+import type { StudentSessionSubject } from "@edugrade/sdk";
 import {
 	act,
 	fireEvent,
@@ -42,7 +43,7 @@ describe("学生查分与复核第二批真实边界", () => {
 			"physics",
 			"chemistry",
 			"biology",
-		].map((subject, index) => ({
+		].map<StudentSessionSubject>((subject, index) => ({
 			exam_id: `exam-${index}`,
 			subject,
 			name: subject,

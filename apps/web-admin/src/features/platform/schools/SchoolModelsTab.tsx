@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Spin } from "antd";
 import { getPlatformSchoolModelHealth, type SchoolModelHealthResponse } from "../../../api/platformSchools";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
-import { InternalRouteButton } from "../../../components/InternalRouteButton";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
+import { InternalRouteButton } from "../../../components/common/InternalRouteButton";
 import { fullDate } from "./schoolPresentation";
 
 const roleLabel = { primary_a: "主评 A", primary_b: "主评 B", arbiter: "仲裁" };

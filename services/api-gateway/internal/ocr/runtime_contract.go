@@ -1,8 +1,15 @@
 package ocr
 
-import "edugrade-enterprise/services/api-gateway/internal/workerruntime"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
+)
 
 const RuntimeResultSchema = "ocr-result.v1"
+const runtimeResultReceiptSchema = "ocr-result.v2"
 
 // RuntimeResult 是映射到 Worker Runtime 的标准来源结果。
 // 保持结构精简且由来源事实生成，使重试比较保持确定性。
@@ -38,4 +45,35 @@ func runtimeCompleteInput(task Task, leaseToken string) workerruntime.CompleteIn
 		LeaseToken: leaseToken, ResultSchemaVersion: RuntimeResultSchema,
 		DurationMS: task.DurationMS, Result: RuntimeResult(task),
 	}
+}
+
+// Runtime 只保存 OCR 原响应的指纹。识别文本仍由 OCR 来源表保管，回放时拒绝缺失或已变更的结果。
+func runtimeReceiptInput(task Task, runtimeTask workerruntime.Task, result CompleteTaskInput) (workerruntime.CompleteInput, error) {
+	input := runtimeCompleteInput(task, result.RuntimeLeaseToken)
+	if runtimeTask.Status == workerruntime.StatusSucceeded {
+		switch runtimeTask.ResultSchemaVersion {
+		case RuntimeResultSchema:
+			if task.CompletedAt == nil || !matchesPersistedCompletion(task, result) {
+				return workerruntime.CompleteInput{}, ErrResultConflict
+			}
+			// 旧任务未保存响应指纹。结果行由原事务统一生成，时间不一致时已无法证明还原了原响应。
+			for _, row := range task.Results {
+				if !task.CompletedAt.Equal(row.CreatedAt) {
+					return workerruntime.CompleteInput{}, ErrResultConflict
+				}
+			}
+			return input, nil
+		case runtimeResultReceiptSchema:
+		default:
+			return workerruntime.CompleteInput{}, ErrResultConflict
+		}
+	}
+	response, err := json.Marshal(task)
+	if err != nil {
+		return workerruntime.CompleteInput{}, err
+	}
+	digest := sha256.Sum256(response)
+	input.ResultSchemaVersion = runtimeResultReceiptSchema
+	input.Result["response_sha256"] = hex.EncodeToString(digest[:])
+	return input, nil
 }

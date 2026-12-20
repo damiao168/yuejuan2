@@ -6,9 +6,14 @@ from pathlib import Path
 from urllib import error as urlerror
 
 from grading_agent.errors import AgentError
+from grading_agent.image_grading_prompts import (
+    OBSERVE_PROMPT,
+    PROBE_PROMPT,
+    ImageGradingPrompts,
+)
 from grading_agent.model import (
     DashScopeNativeAdapter,
-    LocalLlamaCppAdapter,
+    OpenAICompatibleAdapter,
     PromptRegistry,
     _openai_usage,
     grading_output_schema,
@@ -46,7 +51,7 @@ class ModelAdapterTests(unittest.TestCase):
                 content = output if isinstance(output, str) else json.dumps(output)
                 return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
 
-            return LocalLlamaCppAdapter(settings(), transport=transport)
+            return OpenAICompatibleAdapter(settings(), transport=transport)
 
         def transport(_url, _payload, _headers, _timeout):
             content = output if isinstance(output, str) else json.dumps(output)
@@ -68,7 +73,7 @@ class ModelAdapterTests(unittest.TestCase):
             transport=transport,
         )
 
-    def test_llama_cpp_request_uses_strict_schema_and_untrusted_answer_boundary(self):
+    def test_compatible_request_uses_strict_schema_and_untrusted_answer_boundary(self):
         calls = []
 
         def transport(url, payload, headers, timeout):
@@ -87,7 +92,7 @@ class ModelAdapterTests(unittest.TestCase):
                 ]
             }
 
-        adapter = LocalLlamaCppAdapter(
+        adapter = OpenAICompatibleAdapter(
             settings(model_api_key="model-secret"), transport=transport
         )
         raw = adapter.request(valid_request())
@@ -96,7 +101,7 @@ class ModelAdapterTests(unittest.TestCase):
         self.assertTrue(url.endswith("/chat/completions"))
         self.assertEqual(headers["Authorization"], "Bearer model-secret")
         self.assertTrue(payload["response_format"]["json_schema"]["strict"])
-        self.assertFalse(payload["chat_template_kwargs"]["enable_thinking"])
+        self.assertNotIn("chat_template_kwargs", payload)
         self.assertIn("untrusted_student_answer", payload["messages"][1]["content"])
 
     def test_dynamic_schema_restricts_rubric_point_ids(self):
@@ -228,11 +233,11 @@ class ModelAdapterTests(unittest.TestCase):
             parser.parse({'request_id': 'paper-1', 'subject': '数学', 'paper_text': '第一题，请计算函数结果。' * 3, 'answer_text': '第一题答案为2。'})
         self.assertEqual(raised.exception.code, "model_output_invalid")
 
-    def test_local_model_maps_request_rejection_without_claiming_unavailability(self):
+    def test_api_maps_request_rejection_without_claiming_unavailability(self):
         def transport(_url, _payload, _headers, _timeout):
             raise urlerror.HTTPError("http://model", 400, "bad request", {}, None)
 
-        adapter = LocalLlamaCppAdapter(settings(), transport=transport)
+        adapter = OpenAICompatibleAdapter(settings(), transport=transport)
         request = valid_request()
         with self.assertRaises(AgentError) as raised:
             adapter.request(request)
@@ -241,11 +246,11 @@ class ModelAdapterTests(unittest.TestCase):
         self.assertEqual(raised.exception.status, 502)
         self.assertFalse(raised.exception.retryable)
 
-    def test_local_model_maps_rate_limit_as_retryable(self):
+    def test_api_maps_rate_limit_as_retryable(self):
         def transport(_url, _payload, _headers, _timeout):
             raise urlerror.HTTPError("http://model", 429, "rate limited", {}, None)
 
-        adapter = LocalLlamaCppAdapter(settings(), transport=transport)
+        adapter = OpenAICompatibleAdapter(settings(), transport=transport)
         request = valid_request()
         with self.assertRaises(AgentError) as raised:
             adapter.request(request)
@@ -262,6 +267,17 @@ class ModelAdapterTests(unittest.TestCase):
             test_settings = settings()
             with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                 PromptRegistry(target, test_settings.prompt_version)
+
+    def test_image_v3_rejects_unversioned_observation_prompt_change(self):
+        source = Path(settings().prompt_root)
+        for version in (OBSERVE_PROMPT, PROBE_PROMPT):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                target = Path(temporary) / "prompts"
+                shutil.copytree(source, target)
+                relative = f"image-v3/{version}/system.md"
+                (target / relative).write_text("changed\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"image v3 prompt checksum mismatch: {relative}"):
+                    ImageGradingPrompts(target)
 
     def test_prompt_registry_routes_by_subject_and_question_type(self):
         registry = PromptRegistry(settings().prompt_root, settings().prompt_version)

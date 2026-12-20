@@ -4,19 +4,25 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser, LoginResponse } from "./api/auth";
 import type { LoginFormValues } from "./pages/LoginPage";
-import type { SessionUser } from "./auth/session";
+import { sessionFromAuthUser, type SessionUser } from "./auth/session";
+import { AuthProvider, useAuth } from "./auth/AuthContext";
+import { apiClient } from "./api/client";
 import { executeBusinessCommand, getBusinessCommandSession } from "./api/businessCommand";
 import { AppShell } from "./AppShell";
-import type { RouteRenderingContext } from "./router/pageRendering";
+import { AuthenticatedRouteContent, AuthenticatedRouteMatch } from "./router/AuthenticatedRouteContent";
+import type { AppRouteParams } from "./router/pageRendering";
+import { routeFromPath } from "./router/routes";
 import { CONVERSATION_REFRESH_PREFIX } from "./features/school-assistant/conversationRefresh";
 
-type LoginProps = { onLogin: (values: LoginFormValues) => Promise<void>; onWechatAuthenticate: (authenticate: () => Promise<LoginResponse | undefined>) => Promise<void>; loading: boolean; error?: string };
-type LayoutProps = { user: SessionUser; onLogout: () => void; onLockSession: () => Promise<void>; onReauthenticate: (password: string) => Promise<void>; children: ReactNode };
+type LoginProps = { onLogin: (values: LoginFormValues) => Promise<void>; onWechatAuthenticate: (authenticate: () => Promise<LoginResponse | undefined>) => Promise<void>; loading: boolean; error?: string; notice?: string };
+type LayoutActions = { onLockSession: () => Promise<void>; onReauthenticate: (password: string) => Promise<void> };
+type LayoutProps = LayoutActions & { user: SessionUser; onLogout: () => void; children: ReactNode };
 const state = vi.hoisted(() => ({
   me: vi.fn(), login: vi.fn(), logout: vi.fn(), lock: vi.fn(), reauthenticate: vi.fn(), changePassword: vi.fn(), schools: vi.fn(),
   push: vi.fn(), replace: vi.fn(), clear: vi.fn(), cancelQueries: vi.fn(),
   loginProps: null as LoginProps | null, layoutProps: null as LayoutProps | null,
   path: "/admin/dashboard", renderContent: vi.fn(),
+  routeSession: { user: null as SessionUser | null },
   openStudent: vi.fn(),
   firstChange: null as { onChangePassword: (input: { current_password: string; new_password: string }) => Promise<void>; onLogout: () => void } | null,
 }));
@@ -25,33 +31,45 @@ vi.mock("./api/org", () => ({ listSchools: state.schools }));
 vi.mock("./auth/loginDestination", async (importOriginal) => ({ ...await importOriginal<typeof import("./auth/loginDestination")>(), openStudentPortal: state.openStudent }));
 vi.mock("./auth/FirstPasswordChange", () => ({ FirstPasswordChange: (props: NonNullable<typeof state.firstChange>) => { state.firstChange = props; return <section>首次登录请修改密码</section>; } }));
 vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ clear: state.clear, cancelQueries: state.cancelQueries }) }));
-vi.mock("@tanstack/react-router", () => ({ useRouter: () => ({ history: { push: state.push, replace: state.replace } }), useRouterState: () => state.path }));
+vi.mock("@tanstack/react-router", () => ({
+  Outlet: () => <AuthenticatedRouteMatch />,
+  useMatch: () => undefined,
+  useRouter: () => ({
+    history: { push: state.push, replace: state.replace },
+    options: { context: { routeSession: state.routeSession } }
+  }),
+  useRouterState: () => state.path
+}));
 vi.mock("antd", async () => {
   const { createElement } = await import("react");
   const wrapper = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   return { App: wrapper, ConfigProvider: wrapper };
 });
-vi.mock("./components/AppLayout", async () => {
+vi.mock("./router/layout/AppLayout", async () => {
   const { createElement } = await import("react");
-  return { AppLayout: (props: LayoutProps) => { state.layoutProps = props; return createElement("main", null, props.user.id, props.children); } };
+  return { AppLayout: (props: LayoutActions & { children: ReactNode }) => {
+    const { user, logout } = useAuth();
+    state.layoutProps = { ...props, user, onLogout: logout };
+    return createElement("main", null, user.id, props.children);
+  } };
 });
 vi.mock("./pages/LoginPage", async () => {
   const { createElement } = await import("react");
-  return { LoginPage: (props: LoginProps) => { state.loginProps = props; return createElement("section", null, "Login", props.error); } };
+  return { LoginPage: (props: LoginProps) => { state.loginProps = props; return createElement("section", null, "Login", props.error, props.notice); } };
 });
 vi.mock("./pages/ActivationPage", () => ({ ActivationPage: () => null }));
 vi.mock("./pages/RecoveryPage", () => ({ RecoveryPage: () => null }));
-vi.mock("./components/PageState", async () => {
+vi.mock("./components/common/PageState", async () => {
   const { createElement } = await import("react");
-  const { usePageLoading } = await import("./components/pageReadiness");
+  const { usePageLoading } = await import("./components/common/pageReadiness");
   return { LoadingState: ({ label }: { label: string }) => { usePageLoading(); return createElement("span", null, label); } };
 });
-vi.mock("./components/ErrorBoundary", () => ({ ErrorBoundary: ({ children }: { children: ReactNode }) => children }));
+vi.mock("./components/common/ErrorBoundary", () => ({ ErrorBoundary: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./auth/stepUpContext", () => ({ StepUpProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./features/school-assistant/SchoolAssistantProvider", () => ({ SchoolAssistantProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./features/onboarding/OnboardingGate", () => ({ OnboardingGate: () => null }));
-vi.mock("./components/PendingBusinessCommands", () => ({ PendingBusinessCommands: () => null }));
-vi.mock("./router/pageRendering", () => ({ renderAppRouteContent: state.renderContent }));
+vi.mock("./features/business-commands/PendingBusinessCommands", () => ({ PendingBusinessCommands: () => null }));
+vi.mock("./router/pageRendering", () => ({ useAppRouteRenderer: () => state.renderContent }));
 
 function authUser(id: string, publicComputer = false): AuthUser {
   return { id, tenant_id: "school", tenant_code: "school", username: id, display_name: id, status: "active", roles: ["school_admin"], permissions: [], data_scope: {}, current_session_type: publicComputer ? "public_device" : "standard" };
@@ -63,6 +81,9 @@ function deferred<T>() {
 }
 const form = (identifier: string): LoginFormValues => ({ identifier, password: "test-password", tenant_code: "school", remember_device: false, public_device: false });
 const response = (id: string): LoginResponse => ({ user: authUser(id), expires_at: "2099-01-01" });
+function unauthenticatedResponse() {
+  return new Response(JSON.stringify({ error: { code: "unauthenticated" } }), { status: 401 });
+}
 const refreshKey = (actor: string) => `${CONVERSATION_REFRESH_PREFIX}${JSON.stringify(["school", actor, ["school_admin"], ["ai_chat:use"], { schoolIds: ["school"] }, false])}`;
 
 describe("AppShell session boundaries", () => {
@@ -89,11 +110,12 @@ describe("AppShell session boundaries", () => {
     document.body.append(host);
     root = createRoot(host);
   });
-  afterEach(async () => { await act(async () => root.unmount()); host.remove(); window.history.replaceState(null, "", "/"); vi.restoreAllMocks(); });
+  afterEach(async () => { await act(async () => root.unmount()); host.remove(); window.history.replaceState(null, "", "/"); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it("统一表单的学生身份进入独立门户，保留学校和考试深链，初始密码不挂载教师业务", async () => {
-    window.history.replaceState(null, "", "/?return_to=%2Fstudent%2Fexams%2Fexam-1");
+    window.history.replaceState(null, "", "/?return_to=%2Fstudent%2Fexams%2Fexam-1&session_expired=1");
     await act(async () => root.render(<AppShell />));
+    expect(state.loginProps!.notice).toBe("登录状态已失效，请重新登录");
     state.login.mockResolvedValue({ ...response("student"), user: { ...authUser("student"), roles: ["student"], must_change_password: true } });
     await act(async () => state.loginProps!.onLogin({ ...form("00123"), tenant_code: "S053" }));
     expect(state.openStudent).toHaveBeenCalledExactlyOnceWith("/student/exams/exam-1?school=S053");
@@ -122,6 +144,107 @@ describe("AppShell session boundaries", () => {
     expect(state.changePassword).toHaveBeenCalledWith({ current_password: "initial-123", new_password: "personal-456" });
     expect(host.textContent).toContain("Login"); expect(getBusinessCommandSession().scope).toBe("");
     expect(window.sessionStorage.getItem(refreshKey("new"))).toBeNull();
+  });
+
+  it("clears the active session once on concurrent 401s and resumes the same deep link", async () => {
+    state.path = "/admin/exams/exam-1/students?section=roster";
+    state.me.mockResolvedValue({ user: authUser("teacher") });
+    vi.stubGlobal("fetch", vi.fn(async () => unauthenticatedResponse()));
+    await act(async () => root.render(<StrictMode><AppShell /></StrictMode>));
+    expect(host.textContent).toContain("teacher");
+
+    await act(async () => {
+      await Promise.allSettled([
+        apiClient.request("/api/v1/exams"),
+        apiClient.requestBlob("/api/v1/files/file-1/download"),
+        apiClient.requestEventStream("/api/v1/school-assistant/conversations/stream", {}, vi.fn())
+      ]);
+    });
+    expect(host.textContent).toContain("登录状态已失效，请重新登录");
+    expect(getBusinessCommandSession().scope).toBe("");
+    expect(state.cancelQueries).toHaveBeenCalledOnce();
+    expect(state.clear).toHaveBeenCalledOnce();
+    expect(state.logout).not.toHaveBeenCalled();
+
+    state.login.mockResolvedValue(response("teacher"));
+    await act(async () => state.loginProps!.onLogin(form("teacher")));
+    expect(state.renderContent.mock.lastCall?.[0].path).toBe(state.path);
+    expect(state.push).not.toHaveBeenCalled();
+  });
+
+  it("publishes the active identity and school scope after restoration and same-link reauthentication", async () => {
+    const actor = authUser("A");
+    const initialScope = { tenant_wide: false, school_ids: ["school-a"], grade_ids: [], class_ids: [] };
+    state.me.mockResolvedValue({ user: { ...actor, organization_scope: initialScope, permissions: ["exam:manage"] } });
+    const Profile = () => {
+      const { user, scope, permissions, hasPermission, logout } = useAuth();
+      return <button onClick={logout}>{user.id}:{scope.schoolIds.join(",")}:{permissions.join(",")}:{String(hasPermission("exam:manage"))}</button>;
+    };
+    state.renderContent.mockImplementation(() => <Profile />);
+    vi.stubGlobal("fetch", vi.fn(async () => unauthenticatedResponse()));
+    await act(async () => root.render(<AppShell />));
+    expect(host.querySelector("button")?.textContent).toBe("A:school-a:exam:manage:true");
+    const oldLogout = state.layoutProps!.onLogout;
+
+    await act(async () => { await apiClient.request("/api/v1/exams").catch(() => undefined); });
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.textContent).toContain("登录状态已失效");
+    state.login.mockResolvedValue({ ...response("A"), user: { ...actor, organization_scope: { ...initialScope, school_ids: ["school-b"] }, permissions: [] } });
+    await act(async () => state.loginProps!.onLogin(form("A")));
+    expect(host.querySelector("button")?.textContent).toBe("A:school-b::false");
+    expect(state.push).not.toHaveBeenCalled();
+
+    await act(async () => oldLogout());
+    expect(state.logout).not.toHaveBeenCalled();
+    await act(async () => host.querySelector("button")!.click());
+    expect(state.logout).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain("Login");
+  });
+
+  it("本人改名同步当前身份，修改登录标识清除会话，迟到的保存回调不影响下个账号", async () => {
+    state.me.mockResolvedValue({ user: authUser("A") });
+    let saved!: NonNullable<ReturnType<typeof useAuth>["onProfileSaved"]>;
+    const Profile = () => {
+      saved = useAuth().onProfileSaved!;
+      return null;
+    };
+    state.renderContent.mockImplementation(() => <Profile />);
+    await act(async () => root.render(<AppShell />));
+    const original = state.layoutProps!.user;
+    const oldSave = saved;
+    await act(async () => saved("李老师", false));
+    expect(state.layoutProps!.user).toEqual({ ...original, name: "李老师", displayName: "李老师" });
+    expect(state.clear).not.toHaveBeenCalled();
+    await act(async () => saved("李老师", true));
+    expect(state.loginProps!.notice).toBe("资料已保存，登录信息已变更，请重新登录。");
+    expect(state.clear).toHaveBeenCalledOnce();
+    expect(getBusinessCommandSession().scope).toBe("");
+    expect(state.logout).not.toHaveBeenCalled();
+
+    state.login.mockResolvedValue(response("B"));
+    await act(async () => state.loginProps!.onLogin(form("B")));
+    const nextUser = state.layoutProps!.user;
+    await act(async () => { oldSave("迟到的姓名", false); oldSave("迟到的姓名", true); });
+    expect(nextUser.id).toBe("B");
+    expect(state.layoutProps!.user).toBe(nextUser);
+    expect(state.clear).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain("B");
+  });
+
+  it("ignores a response from before logout and a new login", async () => {
+    const late = deferred<Response>();
+    state.me.mockResolvedValue({ user: authUser("old") });
+    vi.stubGlobal("fetch", vi.fn(() => late.promise));
+    await act(async () => root.render(<AppShell />));
+
+    const oldRequest = apiClient.request("/api/v1/exams").catch((error) => error);
+    await act(async () => state.layoutProps!.onLogout());
+    state.login.mockResolvedValue(response("new"));
+    await act(async () => state.loginProps!.onLogin(form("new")));
+    await act(async () => { late.resolve(unauthenticatedResponse()); await oldRequest; });
+
+    expect(host.textContent).toContain("new");
+    expect(state.clear).toHaveBeenCalledOnce();
   });
 
   it("serializes rapid A/B logins and never publishes A after B starts", async () => {
@@ -362,7 +485,7 @@ describe("AppShell session boundaries", () => {
     const nextPage = deferred<{ default: () => ReactNode }>();
     const Students = lazy(() => nextPage.promise);
     state.me.mockResolvedValue({ user: authUser("A") });
-    state.renderContent.mockImplementation(({ path }: RouteRenderingContext) => path.includes("/members/students")
+    state.renderContent.mockImplementation(({ path }: AppRouteParams) => path.includes("/members/students")
       ? <Students /> : <div data-current-page>工作台内容</div>);
     await act(async () => root.render(<AppShell />));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
@@ -390,5 +513,36 @@ describe("AppShell session boundaries", () => {
     await act(async () => { await state.layoutProps!.onReauthenticate("test-password"); });
     expect(host.querySelector("input")).toBe(draft);
     expect(draft.value).toBe("尚未提交的编辑");
+  });
+
+  it("同账号权限或学校范围变更时，立即移除暂存的旧页面", async () => {
+    const nextPage = deferred<{ default: () => ReactNode }>();
+    const Students = lazy(() => nextPage.promise);
+    const actor = sessionFromAuthUser(authUser("A"));
+    const navigate = vi.fn();
+    const logout = vi.fn();
+    state.renderContent.mockImplementation(({ path }: AppRouteParams) => path === "/admin/dashboard"
+      ? <div data-current-page>当前工作台</div> : <Students />);
+    const render = (user: SessionUser, path: string) => act(async () => root.render(
+      <AuthProvider user={user} logout={logout}>
+        <AuthenticatedRouteContent route={routeFromPath(path)} path={path}
+          experience="admin" navigationExperience="admin" examWorkspace={null} navigate={navigate} />
+      </AuthProvider>
+    ));
+    for (const changed of [
+      { ...actor, permissions: ["exam:manage"] },
+      { ...actor, organizationScope: { ...actor.organizationScope, schoolIds: ["school-b"] } },
+    ]) {
+      await render(actor, "/admin/dashboard");
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      await render({ ...actor, school: "学校显示名称更新" }, "/admin/members/students");
+      expect(host.querySelector("[data-current-page]")).not.toBeNull();
+
+      await render(changed, "/admin/members/students");
+      expect(host.querySelector("[data-current-page]")).toBeNull();
+      expect(host.textContent).toContain("正在加载页面");
+    }
+    await act(async () => nextPage.resolve({ default: () => <h1>学生名单</h1> }));
+    expect(host.querySelector("h1")?.textContent).toBe("学生名单");
   });
 });

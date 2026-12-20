@@ -19,7 +19,7 @@ vi.mock("antd", () => ({
   Timeline: ({ items }: { items: Array<{ color: string; children: ReactNode }> }) => <div>{items.map((item, index) => <div key={index} data-color={item.color}>{item.children}</div>)}</div>,
   DatePicker: { RangePicker: () => null }, Segmented: () => null,
 }));
-vi.mock("../../../components/ResponsiveTable", () => ({
+vi.mock("../../../components/common/ResponsiveTable", () => ({
   ResponsiveTable: ({ dataSource, columns }: { dataSource: Array<Record<string, unknown>>; columns: Array<{ dataIndex?: string; render?: (value: unknown) => ReactNode }> }) => (
     <table><tbody>{dataSource.map((row, rowIndex) => <tr key={rowIndex}>{columns.map((column, columnIndex) => {
       const value = row[column.dataIndex ?? ""];

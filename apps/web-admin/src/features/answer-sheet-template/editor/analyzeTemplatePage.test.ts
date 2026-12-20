@@ -70,6 +70,21 @@ describe("template page analysis adapter", () => {
     expect((await run()).registrationMarks).toEqual([]);
   });
 
+  it("returns supported model choice numbers for confirmation without inventing assignments", async () => {
+    const value = response();
+    const itemBox = { x: .2, y: .25, width: .3, height: .1 };
+    value.analysis.candidates = [{ ...value.analysis.candidates[0], printed_question_label: null, role: "objective_group", origin: "model",
+      objective_items: [{ printed_question_label: "1", bbox: itemBox, options: [] },
+        { printed_question_label: "99", bbox: itemBox, options: [] }] }];
+    mocks.analyze.mockResolvedValue(value);
+    const questions = [{ ...answerQuestion, question_type: "single_choice" }];
+    const result = await run(questions);
+    expect(result.objectiveNumberHints).toEqual([{ questionNo: "1", box: itemBox }]);
+    expect(result.regions).toEqual([]);
+    value.analysis.candidates[0].origin = "local_detector";
+    expect((await run(questions)).objectiveNumberHints).toEqual([]);
+  });
+
   it("reports the actual semantic model only after completed analysis", async () => {
     const value = response(); value.analysis.model_identity = { model_name: "school-vision-model" };
     mocks.analyze.mockResolvedValue(value);

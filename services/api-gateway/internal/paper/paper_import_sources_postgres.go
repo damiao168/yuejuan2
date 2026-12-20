@@ -242,6 +242,7 @@ func lockActivePaperImportSourcesInTx(ctx context.Context, tx *sql.Tx, tenantID,
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	active := map[string]bool{}
 	for rows.Next() {
 		var sourceID string

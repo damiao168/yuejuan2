@@ -34,6 +34,9 @@ func TestPostgresBookmarkEvidenceIsolationAndVersions(t *testing.T) {
 	ctx := auth.WithUser(context.Background(), user)
 	provider := NewPostgresSourceProvider(runtimeDB)
 	store := NewPostgresStore(runtimeDB, provider)
+	if _, material, err := provider.ResolveEvidence(ctx, user, task); !errors.Is(err, ErrEvidenceUnavailable) || material.SnapshotID != "" {
+		t.Fatalf("unfrozen source must return no material: snapshot=%q error=%v", material.SnapshotID, err)
+	}
 	f := bookmarkSeedEvidenceFixture(t, admin, user, task)
 
 	if _, _, err := provider.ResolveEvidence(ctx, user, task); !errors.Is(err, ErrEvidenceUnavailable) {
@@ -65,6 +68,24 @@ func TestPostgresBookmarkEvidenceIsolationAndVersions(t *testing.T) {
 	}
 	bookmarkInsertSeedEvidenceOpinion(t, admin, user, f, seedOne, 2)
 	bookmarkInsertSeedEvidenceOpinion(t, admin, user, f, seedTwo, 4)
+	t.Run("uuid_text_alias_does_not_grant_source_access", func(t *testing.T) {
+		// PostgreSQL 接受无连字符的 UUID。生产入口仍按原文本等值语义拒绝这些任务和题块别名。
+		for _, canonical := range []string{task, seedOne} {
+			for _, alias := range []string{strings.ReplaceAll(canonical, "-", ""), "{" + canonical + "}"} {
+				if _, _, err := provider.ResolveEvidence(ctx, user, alias); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("UUID alias %q resolved an existing task: %v", alias, err)
+				}
+			}
+		}
+		badSourceTask := uuid.NewString()
+		badSource := f
+		badSource.segment = strings.ReplaceAll(f.segment, "-", "")
+		bookmarkInsertSeedEvidenceTask(t, admin, user, badSource, badSourceTask)
+		bookmarkInsertSeedEvidenceOpinion(t, admin, user, f, badSourceTask, 1)
+		if _, err := provider.Resolve(ctx, user, badSourceTask); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("seed with noncanonical crop identifier returned a source: %v", err)
+		}
+	})
 	first, err := store.Put(ctx, user, seedOne, PutInput{})
 	if err != nil {
 		t.Fatal(err)

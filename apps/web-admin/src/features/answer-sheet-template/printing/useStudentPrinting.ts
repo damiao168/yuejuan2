@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { App } from "antd";
+import { getBusinessCommandSession, type BusinessCommandSession } from "../../../api/businessCommand";
 import { ApiClientError, getSafeUserText, getUserErrorMessage } from "../../../api/client";
 import type { AnswerSheetTemplate } from "../../../api/configuration";
 import {
@@ -30,10 +31,34 @@ function printLayoutError(error: unknown): string | undefined {
   return getSafeUserText(error.payload.error?.message, "答题卡底图或二维码位置无法打印，请核对模板和本批页数。");
 }
 
+type PrintingScope = {
+  templateId?: string;
+  status?: AnswerSheetTemplate["status"];
+  canManage: boolean;
+  session: BusinessCommandSession;
+  active: boolean;
+  download?: AbortController;
+};
+
+function subscribePrintingSession(notify: () => void) {
+  window.addEventListener("business-command-scope-changed", notify);
+  return () => window.removeEventListener("business-command-scope-changed", notify);
+}
+
+async function downloadForScope(scope: PrintingScope, printBatchId: string) {
+  const controller = new AbortController();
+  scope.download = controller;
+  try {
+    return await downloadStudentPrintPackage(printBatchId, controller.signal);
+  } finally {
+    scope.download = undefined;
+  }
+}
+
 export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undefined, canManage: boolean) {
   const { message } = App.useApp();
   const requestRef = useRef(0);
-  const issueRequestRef = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const issueRequestRef = useRef<{ signature: string; key: string; session: BusinessCommandSession } | undefined>(undefined);
   const [printContext, setPrintContext] = useState<StudentPrintContext>();
   const [printContextLoading, setPrintContextLoading] = useState(false);
   const [printContextError, setPrintContextError] = useState<string>();
@@ -49,16 +74,21 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
   const confirmedLayoutRef = useRef<StudentPrintLayout | undefined>(undefined);
   const reprintCommandRef = useRef<{ serial: string; reason: string; key: string } | undefined>(undefined);
   const busyRef = useRef(false);
-  // 每次切换模板或权限都会建立新作用域；切回同一个模板也不能接收切换前的迟到结果。
-  const scope = useMemo(() => ({ templateId: selectedTemplate?.id, status: selectedTemplate?.status, canManage, active: true }),
-    [selectedTemplate?.id, selectedTemplate?.status, canManage]);
+  const session = useSyncExternalStore(subscribePrintingSession, getBusinessCommandSession, getBusinessCommandSession);
+  // 每次切换模板、权限或登录会话都会建立新作用域；切回同一个模板也不能接收之前的迟到结果。
+  const scope = useMemo<PrintingScope>(() => ({ templateId: selectedTemplate?.id, status: selectedTemplate?.status, canManage, session, active: true }),
+    [selectedTemplate?.id, selectedTemplate?.status, canManage, session]);
   const currentScopeRef = useRef(scope);
   currentScopeRef.current = scope;
-  const isCurrentScope = useCallback((requestScope: typeof scope) => requestScope.active && currentScopeRef.current === requestScope, []);
+  const isCurrentScope = useCallback((requestScope: PrintingScope) => requestScope.active &&
+    currentScopeRef.current === requestScope && requestScope.session === getBusinessCommandSession(), []);
   useEffect(() => {
     scope.active = true;
-    // 离开页面后也不能触发旧打印包下载；StrictMode 再次建立 effect 时恢复当前作用域。
-    return () => { scope.active = false; };
+    // 离开当前作用域时中止轮询和下载，已受理的后台任务仍可完成。
+    return () => {
+      scope.active = false;
+      scope.download?.abort();
+    };
   }, [scope]);
 
   const printableCandidates = useMemo(
@@ -104,7 +134,7 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
     setDownloadPendingBatch(undefined); reprintCommandRef.current = undefined;
     setLayoutRequest(undefined); setLayoutError(undefined); confirmedLayoutRef.current = undefined;
     if (selectedTemplate?.status === "locked" && canManage) void loadPrintContext(selectedTemplate.id);
-  }, [canManage, loadPrintContext, selectedTemplate?.id, selectedTemplate?.status]);
+  }, [canManage, loadPrintContext, selectedTemplate?.id, selectedTemplate?.status, session]);
 
   const openPrintModal = () => {
     setSelectedPrintClassIds(printClasses.map((item) => item.id));
@@ -117,7 +147,7 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
     busyRef.current = true;
     setPrintBusy(true);
     try {
-      const download = await downloadStudentPrintPackage(printBatchId);
+      const download = await downloadForScope(requestScope, printBatchId);
       if (!isCurrentScope(requestScope)) return;
       saveDownload(download.blob, download.filename ?? `edugrade-answer-sheets-${printBatchId}.pdf`);
       message.success("打印包已下载，请按原始尺寸打印并保持页面顺序");
@@ -131,6 +161,11 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
         setLayoutRequest({ intent: "download", batchId: printBatchId });
       } else if (layoutError) {
         message.error(layoutError);
+      } else if (error instanceof ApiClientError && error.code === "print_package_not_ready") {
+        message.warning("打印包正在准备，请稍后继续下载。");
+      } else if (error instanceof ApiClientError && error.code === "print_package_job_stale") {
+        message.error("打印台账已变化，请刷新后查看该批次的下载状态。");
+        if (selectedTemplate) await loadPrintContext(selectedTemplate.id);
       } else if (error instanceof ApiClientError && error.status === 409) {
         message.error("该批次已扫描或作废，不能再次下载；请在学生打印记录中选择“作废旧卡并补打”");
         if (selectedTemplate) await loadPrintContext(selectedTemplate.id);
@@ -157,8 +192,8 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
     }
     const signature = `${selectedTemplate.id}:${[...studentIds].sort((left, right) => left.localeCompare(right)).join(",")}:${JSON.stringify(qrLayout ?? null)}`;
     // 同一名单在签发结果未确认前复用请求键，避免网络失败后重试重复签发。
-    if (issueRequestRef.current?.signature !== signature) {
-      issueRequestRef.current = { signature, key: `web-print-${crypto.randomUUID()}` };
+    if (issueRequestRef.current?.signature !== signature || issueRequestRef.current.session !== session) {
+      issueRequestRef.current = { signature, key: `web-print-${crypto.randomUUID()}`, session };
     }
     busyRef.current = true; setPrintBusy(true);
     let issuedBatch: string | undefined;
@@ -173,7 +208,7 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
       setPrintModalOpen(false);
       await loadPrintContext(selectedTemplate.id);
       if (!isCurrentScope(requestScope)) return false;
-      const download = await downloadStudentPrintPackage(response.barcodes.print_batch_id);
+      const download = await downloadForScope(requestScope, issuedBatch);
       if (!isCurrentScope(requestScope)) return false;
       saveDownload(download.blob, download.filename ?? `edugrade-answer-sheets-${response.barcodes.print_batch_id}.pdf`);
       setDownloadPendingBatch(undefined);
@@ -229,7 +264,7 @@ export function useStudentPrinting(selectedTemplate: AnswerSheetTemplate | undef
       reprintCommandRef.current = undefined;
       await loadPrintContext(templateId);
       if (!isCurrentScope(requestScope)) return false;
-      const download = await downloadStudentPrintPackage(batchId);
+      const download = await downloadForScope(requestScope, batchId);
       if (!isCurrentScope(requestScope)) return false;
       saveDownload(download.blob, download.filename ?? "学生补打答题卡.pdf");
       setDownloadPendingBatch(undefined);

@@ -7,8 +7,8 @@ import { AnswerGroupSampleEvidence } from "./AnswerGroupSampleEvidence";
 
 const mocks = vi.hoisted(() => ({ context: vi.fn(), image: vi.fn(), createUrl: vi.fn(), revokeUrl: vi.fn() }));
 vi.mock("../../api/answerGroups", () => ({ getAnswerGroupMemberContext: mocks.context, getAnswerGroupMemberImage: mocks.image }));
-vi.mock("../../components/TaskScoringReference", () => ({ TaskScoringReference: () => <span>冻结题目材料</span> }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <p>{children}</p> }));
+vi.mock("../shared/TaskScoringReference", () => ({ TaskScoringReference: () => <span>冻结题目材料</span> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: ReactNode }) => <p>{children}</p> }));
 vi.mock("antd", () => ({
   Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => <button type="button" onClick={onClick}>{children}</button>,
   Alert: ({ message, action }: { message: ReactNode; action?: ReactNode }) => <div>{message}{action}</div>

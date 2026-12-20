@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { fireEvent } from "@testing-library/react";
 import { Checkbox } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SharedScoreControl, type SharedScoreValue } from "../../SharedScoreControl";
+import { SharedScoreControl, type SharedScoreValue } from "../../../shared/SharedScoreControl";
 import { useSingleKeyShortcuts } from "../shortcutPreference";
 import { useGradingKeyboard, type UseGradingKeyboardOptions } from "./useGradingKeyboard";
 

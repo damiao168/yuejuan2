@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/files"
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"github.com/google/uuid"
 )
 
@@ -72,7 +73,7 @@ func (matcher storedTemplateLibraryVisualMatcher) MatchTemplateLibrary(ctx conte
 	client := matcher.service.parser.(*HTTPDocumentParser)
 	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/match", bytes.NewReader(raw))
+	request, err := httpx.NewInternalRequest(callCtx, http.MethodPost, client.baseURL+"/answer-sheet/match", bytes.NewReader(raw))
 	if err != nil {
 		return TemplateLibraryVisualMatch{}, err
 	}

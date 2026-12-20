@@ -36,10 +36,22 @@ func TestStudentAnnotationVersionCheckAndQueryUseSameReadSnapshot(t *testing.T) 
 	}
 }
 
+func TestStudentQuestionAnnotationsRejectsInterruptedCursor(t *testing.T) {
+	failure := errors.New("student annotation cursor interrupted")
+	scenario := &studentReleaseScenario{current: "release-old", cursorErr: failure}
+	database := sql.OpenDB(studentReleaseConnector{scenario})
+	defer database.Close()
+	items, err := NewPostgresStore(database).ListStudentQuestionAnnotations(t.Context(), "tenant-a", "exam-a", "student-a", "question-a", "release-old")
+	if !errors.Is(err, failure) || len(items) != 0 || !scenario.rolledBack {
+		t.Fatalf("interrupted query returned incomplete annotations: items=%#v err=%v", items, err)
+	}
+}
+
 type studentReleaseScenario struct {
 	current, snapshot         string
 	queries                   int
 	inTransaction, rolledBack bool
+	cursorErr                 error
 }
 type studentReleaseConnector struct{ scenario *studentReleaseScenario }
 
@@ -87,7 +99,7 @@ func (c *studentReleaseConn) QueryContext(_ context.Context, query string, args 
 		return nil, errors.New("invalid student annotation scope")
 	}
 	now := time.Now().UTC()
-	return &studentReleaseRows{columns: []string{"id", "segment", "page", "type", "space", "x", "y", "width", "height", "content", "created", "updated"}, values: [][]driver.Value{{"annotation-1", "segment-1", "page-1", AnnotationNote, CanonicalImageNormalized, .1, .1, .2, .2, "old release evidence", now, now}}}, nil
+	return &studentReleaseRows{columns: []string{"id", "segment", "page", "type", "space", "x", "y", "width", "height", "content", "created", "updated"}, values: [][]driver.Value{{"annotation-1", "segment-1", "page-1", AnnotationNote, CanonicalImageNormalized, .1, .1, .2, .2, "old release evidence", now, now}}, cursorErr: c.scenario.cursorErr}, nil
 }
 
 type studentReleaseTx struct{ scenario *studentReleaseScenario }
@@ -100,15 +112,19 @@ func (tx studentReleaseTx) Rollback() error {
 }
 
 type studentReleaseRows struct {
-	columns []string
-	values  [][]driver.Value
-	index   int
+	columns   []string
+	values    [][]driver.Value
+	index     int
+	cursorErr error
 }
 
 func (r *studentReleaseRows) Columns() []string { return r.columns }
 func (r *studentReleaseRows) Close() error      { return nil }
 func (r *studentReleaseRows) Next(dest []driver.Value) error {
 	if r.index >= len(r.values) {
+		if r.cursorErr != nil {
+			return r.cursorErr
+		}
 		return io.EOF
 	}
 	copy(dest, r.values[r.index])

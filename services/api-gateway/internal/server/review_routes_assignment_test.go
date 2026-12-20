@@ -94,7 +94,8 @@ func TestReviewOriginalImageRequiresAdministratorRole(t *testing.T) {
 		{ID: "00000000-0000-0000-0000-000000000610", TenantID: reviewTenantID, TenantCode: "demo", Username: "privileged_grader", DisplayName: "Privileged Grader", Status: "active", Roles: []string{"grader"}, Permissions: []string{"review:manage", "evidence:manage", "tenant:manage"}},
 		{ID: "00000000-0000-0000-0000-000000000611", TenantID: reviewTenantID, TenantCode: "demo", Username: "platform_admin", DisplayName: "Platform Admin", Status: "active", Roles: []string{"platform_admin"}, Permissions: []string{"review:manage"}},
 		{ID: "00000000-0000-0000-0000-000000000612", TenantID: reviewTenantID, TenantCode: "demo", Username: "tenant_admin", DisplayName: "Tenant Admin", Status: "active", Roles: []string{"tenant_admin"}, Permissions: []string{"evidence:manage"}},
-		{ID: "00000000-0000-0000-0000-000000000613", TenantID: reviewTenantID, TenantCode: "demo", Username: "school_admin", DisplayName: "School Admin", Status: "active", Roles: []string{"school_admin"}, Permissions: []string{"tenant:manage"}},
+		{ID: "00000000-0000-0000-0000-000000000613", TenantID: reviewTenantID, TenantCode: "demo", Username: "school_admin", DisplayName: "School Admin", Status: "active", Roles: []string{"school_admin"}, Permissions: []string{"review:manage"}},
+		{ID: "00000000-0000-0000-0000-000000000614", TenantID: reviewTenantID, TenantCode: "demo", Username: "legacy_school_admin", DisplayName: "Legacy School Admin", Status: "active", Roles: []string{"school_admin"}, Permissions: []string{"tenant:manage"}},
 	}
 	for _, user := range users {
 		addReviewManagedUser(t, authStore, user)
@@ -105,7 +106,7 @@ func TestReviewOriginalImageRequiresAdministratorRole(t *testing.T) {
 	managerToken := reviewLogin(t, router, "review_manager")
 	taskID := createReviewTaskForRoute(t, router, managerToken, "segment-1", "manual_sample")
 
-	for _, username := range []string{"privileged_teacher", "privileged_grader"} {
+	for _, username := range []string{"privileged_teacher", "privileged_grader", "legacy_school_admin"} {
 		t.Run("deny "+username, func(t *testing.T) {
 			token := reviewLogin(t, router, username)
 			req := reviewAuthedRequest(http.MethodGet, "/api/v1/review-tasks/"+taskID+"/original-image", "", token)

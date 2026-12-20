@@ -4,11 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 const correctionColumns = `id::text,capture_page_id::text,base_registration_run_id::text,COALESCE(applied_registration_run_id::text,''),source_page_revision,template_id::text,template_content_hash,page_no,source_points,template_points,advanced_anchor_mode,status,revision,attempt_count,COALESCE(preview_registered_file_asset_id::text,''),preview_segments,source_to_template_matrix,template_to_source_matrix,COALESCE(coverage,0),COALESCE(reprojection_error,0),validation_report,previous_registration_snapshot,COALESCE(runtime_task_id::text,''),COALESCE(error_code,''),expires_at,applied_at,undone_at,created_at`
+
+var errCorrectionTaskMismatch = errors.New("worker task does not belong to this correction")
 
 // 校正上下文只接受该页最新且未失效的配准运行，避免把旧坐标套到新页面版本。
 func (s *PostgresStore) GetRegistrationCorrectionContext(ctx context.Context, tenantID, runID string) (RegistrationCorrectionContext, error) {
@@ -179,12 +184,46 @@ func (s *PostgresStore) applyRegistrationCorrectionPreviewInTx(ctx context.Conte
 	return out, nil
 }
 
-func (s *PostgresStore) ApplyRegistrationCorrectionFailure(ctx context.Context, tenantID, correctionID, errorCode string, detail map[string]any) (RegistrationCorrection, error) {
-	if errorCode == "" {
-		return RegistrationCorrection{}, ErrInvalidInput
+// SubmitRegistrationCorrectionFailureCommand 与成功回调采用相同的修正记录→任务锁顺序。
+// 自动重试保留当前预览及任务，只有任务终止时才开放人工重新预览。
+func (s *PostgresStore) SubmitRegistrationCorrectionFailureCommand(ctx context.Context, tenantID, correctionID string, input CorrectionPreviewFailureInput) (RegistrationCorrection, string, error) {
+	report, err := json.Marshal(map[string]any{"passed": false, "error": input.ErrorCode, "detail": input.ErrorDetail})
+	if err != nil {
+		return RegistrationCorrection{}, "", err
 	}
-	report, _ := json.Marshal(map[string]any{"passed": false, "error": errorCode, "detail": detail})
-	return scanRegistrationCorrection(s.db.QueryRowContext(ctx, `UPDATE page_registration_correction SET status='failed',error_code=$3,validation_report=$4,revision=revision+1,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND status='queued' AND deleted_at IS NULL RETURNING `+correctionColumns, tenantID, correctionID, errorCode, report))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RegistrationCorrection{}, "", err
+	}
+	defer tx.Rollback()
+	current, err := scanRegistrationCorrection(tx.QueryRowContext(ctx, `SELECT `+correctionColumns+` FROM page_registration_correction WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, correctionID))
+	if err != nil {
+		return RegistrationCorrection{}, "", err
+	}
+	if current.RuntimeTaskID != input.TaskID {
+		return RegistrationCorrection{}, "", errCorrectionTaskMismatch
+	}
+	if current.Status != "queued" {
+		return RegistrationCorrection{}, "", ErrInvalidTransition
+	}
+	task, err := workerruntime.FailTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.FailInput{
+		LeaseToken: input.LeaseToken, Retryable: input.Retryable, ErrorCode: input.ErrorCode, ErrorDetail: input.ErrorDetail, DurationMS: input.DurationMS,
+	})
+	if err != nil {
+		return RegistrationCorrection{}, "", err
+	}
+	if task.SourceType != "page_registration_correction" || task.SourceID != correctionID {
+		return RegistrationCorrection{}, "", errCorrectionTaskMismatch
+	}
+	status := "failed"
+	if task.Status == workerruntime.StatusQueued {
+		status = "queued"
+	}
+	out, err := scanRegistrationCorrection(tx.QueryRowContext(ctx, `UPDATE page_registration_correction SET status=$3,error_code=$4,validation_report=$5,revision=revision+1,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid RETURNING `+correctionColumns, tenantID, correctionID, status, input.ErrorCode, report))
+	if err != nil {
+		return RegistrationCorrection{}, "", err
+	}
+	return out, task.Status, tx.Commit()
 }
 
 func (x RegistrationCorrection) ValidationReportHash() string {

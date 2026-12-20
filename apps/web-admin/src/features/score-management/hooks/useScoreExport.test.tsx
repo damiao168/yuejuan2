@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AsyncExportTerminalError, type AsyncExportAttempt } from "../../../api/asyncExport";
 import { setBusinessCommandScope } from "../../../api/businessCommand";
 import type { ScoreExport } from "../../../api/scores";
 import { useScoreAction } from "./useScoreAction";
@@ -100,5 +101,51 @@ describe("成绩导出回包的页面与会话归属", () => {
     expect(hook.onExport).toHaveBeenCalledExactlyOnceWith(exported, "new.csv");
     expect(messages.success).toHaveBeenCalledExactlyOnceWith("新导出");
     expect(hook.result.current.actioning).toBeNull();
+  });
+
+  it("正式导出临时中断后复用任务，下载成功后下次点击可以生成新文件", async () => {
+    const hook = mount();
+    const request = vi.fn<(examId: string, attempt: AsyncExportAttempt, signal: AbortSignal) => Promise<ScoreExport>>()
+      .mockImplementationOnce(() => Promise.reject(new Error("提交回包丢失")))
+      .mockImplementationOnce(async (_examId, attempt) => {
+        attempt.exportId = "existing-export";
+        throw new Error("下载中断");
+      })
+      .mockResolvedValue(exported);
+    const run = () => hook.result.current.runExport("export-official", { request }, "导出成功", "fallback.xlsx");
+
+    await act(run);
+    const firstAttempt = request.mock.calls[0][1];
+    expect(firstAttempt.exportId).toBeUndefined();
+    await act(run);
+    expect(request.mock.calls[1][1]).toBe(firstAttempt);
+    expect(firstAttempt.exportId).toBe("existing-export");
+    await act(run);
+    expect(request.mock.calls[2][1]).toBe(firstAttempt);
+    expect(hook.onExport).toHaveBeenCalledExactlyOnceWith(exported, "fallback.xlsx");
+
+    await act(run);
+    expect(request.mock.calls[3][1].idempotencyKey).not.toBe(firstAttempt.idempotencyKey);
+    expect(request.mock.calls[3][1].exportId).toBeUndefined();
+  });
+
+  it.each(["考试变化", "同账号退出重登", "任务过期"])("%s后重试使用新的正式导出任务", async boundary => {
+    const hook = mount();
+    const request = vi.fn<(examId: string, attempt: AsyncExportAttempt, signal: AbortSignal) => Promise<ScoreExport>>()
+      .mockImplementationOnce(async (_examId, attempt) => {
+        attempt.exportId = "old-export";
+        if (boundary === "任务过期") throw new AsyncExportTerminalError("教师成绩表", "expired");
+        throw new Error("下载中断");
+      })
+      .mockResolvedValue(exported);
+    const run = () => hook.result.current.runExport("export-official", { request }, "导出成功", "fallback.xlsx");
+
+    await act(run);
+    if (boundary === "考试变化") hook.rerender({ examId: "exam-b", scope: "school:admin", enabled: true });
+    if (boundary === "同账号退出重登") act(() => { setBusinessCommandScope("", ""); setBusinessCommandScope("school", "admin"); });
+    await act(run);
+    expect(request.mock.calls[1][1].idempotencyKey).not.toBe(request.mock.calls[0][1].idempotencyKey);
+    expect(request.mock.calls[1][1].exportId).toBeUndefined();
+    expect(hook.onExport).toHaveBeenCalledExactlyOnceWith(exported, "fallback.xlsx");
   });
 });

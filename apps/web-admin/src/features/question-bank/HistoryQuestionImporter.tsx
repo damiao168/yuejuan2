@@ -12,7 +12,7 @@ import { getUserErrorMessage } from "../../api/userError";
 import { questionBankApi } from "../../api/questionBank";
 import { buildHistoryImportRequest, importErrorMessage, type ImportDraft } from "./historyImportCommands";
 import { HistoryImportActions, HistoryImportPreviews, HistoryImportResults } from "./HistoryImportPresentation";
-import "./history-question-importer.css";
+import styles from "./history-question-importer.module.css";
 
 const copyrightOptions = [
 	{ label: "未知（保存为草稿）", value: "unknown" },
@@ -185,16 +185,16 @@ export function HistoryQuestionImporter({
 			onCancel={() => setOpen(false)}
 			footer={<HistoryImportActions loading={loading} confirming={confirming} previewing={previewing} hasPending={hasPending} canRepreview={canRepreview} frozenUnavailable={Boolean(frozenUnavailable)} bankId={bankId} selectedCount={selectedIds.length} drafts={drafts} close={() => setOpen(false)} preview={preview} confirm={confirm} />}
 		>
-			{loading ? <div className="history-import-loading"><Spin /> 正在读取冻结来源与已授权题库…</div> : null}
+			{loading ? <div className={styles.loading}><Spin /> 正在读取冻结来源与已授权题库…</div> : null}
 			{hasPending ? <Alert type="warning" showIcon message="未完成的导入已保留" description={canRepreview ? "成功题目已移出列表。可重试未完成题目，或重新预览后调整。" : "结果尚未确认，请先重试本次导入。系统会核对原请求，避免重复生成草稿。"} /> : null}
 			{frozenUnavailable ? <Alert type="warning" showIcon message="没有可保存的已确认试卷内容" description="当前试卷尚未确认完整内容，或历史记录没有保存完整资料。请联系考试负责人核对；已结束的考试不能重新冻结准备配置。" /> : null}
 			{readiness?.snapshot_id && readiness.import_snapshot_available ? <Alert type="info" showIcon message="从已确认的试卷保存题目" description="只保存确认时的题目、答案和评分标准，不包含学生作答。保存后为题库草稿，仍需审核和发布才能选入其他考试。" /> : null}
-			<div className="history-import-controls">
+			<div className={styles.controls}>
 				<label><span>目标题库</span><Select value={bankId || undefined} placeholder="选择已授权题库" options={banks.map((bank) => ({ label: bank.name, value: bank.id }))} onChange={(value) => { setBankId(value); setDrafts([]); setResults([]); }} /></label>
 				<label><span>适用年级</span><Select allowClear value={gradeScope || undefined} placeholder="选择年级，可留空后补齐" options={[{value:"grade_7",label:"七年级"},{value:"grade_8",label:"八年级"},{value:"grade_9",label:"九年级"},{value:"grade_10",label:"高一"},{value:"grade_11",label:"高二"},{value:"grade_12",label:"高三"}]} onChange={value=>{setGradeScope(value ?? "");setDrafts([]);}} /></label>
 				<label><span>版权</span><Select value={copyright} options={copyrightOptions} onChange={(value) => { setCopyright(value); setDrafts([]); }} /></label>
 			</div>
-			<div className="history-import-selector">
+			<div className={styles.selector}>
 				<strong>选择题目（最多 50 道）</strong>
 				<Checkbox.Group value={selectedIds} onChange={(values) => { setSelectedIds(values.slice(0, 50) as string[]); setDrafts([]); setResults([]); }}>
 					{questions.map((question) => <Checkbox key={question.id} value={question.id}>第 {question.question_no} 题 · {question.score} 分 · {question.stem || "未命名题目"}</Checkbox>)}

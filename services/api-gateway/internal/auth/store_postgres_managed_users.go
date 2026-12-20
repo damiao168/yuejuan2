@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) ListManagedUsers(ctx context.Context, tenantID string, filter ManagedUserFilter) ([]ManagedUser, error) {
@@ -23,9 +25,10 @@ LEFT JOIN user_role ur ON ur.tenant_id = u.tenant_id AND ur.user_id = u.id AND u
 LEFT JOIN role r ON r.tenant_id = u.tenant_id AND r.id = ur.role_id AND r.deleted_at IS NULL
 WHERE u.tenant_id = $1::uuid AND u.deleted_at IS NULL
   AND ($2 = '' OR u.id::text = $2)
-  AND ($3 = '' OR u.username ILIKE '%' || $3 || '%' OR u.display_name ILIKE '%' || $3 || '%'
-       OR COALESCE(u.phone_normalized, '') ILIKE '%' || $3 || '%'
-       OR COALESCE(u.employee_no, '') ILIKE '%' || $3 || '%')
+  AND ($3 = '' OR u.username ILIKE '%' || $3 || '%' ESCAPE E'\\'
+       OR u.display_name ILIKE '%' || $3 || '%' ESCAPE E'\\'
+       OR COALESCE(u.phone_normalized, '') ILIKE '%' || $3 || '%' ESCAPE E'\\'
+       OR COALESCE(u.employee_no, '') ILIKE '%' || $3 || '%' ESCAPE E'\\')
   AND ($4 = '' OR EXISTS (
     SELECT 1 FROM user_role fur JOIN role fr ON fr.tenant_id=fur.tenant_id AND fr.id=fur.role_id AND fr.deleted_at IS NULL
     WHERE fur.tenant_id=u.tenant_id AND fur.user_id=u.id AND fur.deleted_at IS NULL AND fr.code=$4
@@ -36,7 +39,7 @@ WHERE u.tenant_id = $1::uuid AND u.deleted_at IS NULL
 GROUP BY u.id
 ORDER BY u.created_at DESC, u.id::text DESC
 LIMIT NULLIF($7, 0)
-`, tenantID, filter.UserID, filter.Query, filter.Role, filter.CursorCreatedAt, filter.CursorID, filter.Limit, filter.RestrictSchools, strings.Join(filter.SchoolIDs, ","), filter.Status)
+`, tenantID, filter.UserID, db.EscapeLikePattern(filter.Query), filter.Role, filter.CursorCreatedAt, filter.CursorID, filter.Limit, filter.RestrictSchools, strings.Join(filter.SchoolIDs, ","), filter.Status)
 	if err != nil {
 		return nil, err
 	}
@@ -55,14 +58,26 @@ LIMIT NULLIF($7, 0)
 }
 
 func (s *PostgresStore) ListAssignableRoles(ctx context.Context, actor User) ([]AssignableRole, error) {
+	var codes, scopes []string
+	for code, policy := range roleAssignmentPolicies {
+		if CanAssignManagedRole(actor, code) {
+			codes = append(codes, code)
+			scopes = append(scopes, policy.CanonicalScope)
+		}
+	}
+	if len(codes) == 0 {
+		return []AssignableRole{}, nil
+	}
+	// 授权与规范作用域先在数据库过滤。历史角色和同名错误记录不能挤掉可分配角色。
 	rows, err := s.db.QueryContext(ctx, `
-SELECT code, name, scope_type, COALESCE(description, '')
-FROM role
-WHERE tenant_id = $1::uuid
-  AND deleted_at IS NULL
-  AND code NOT IN ('platform_admin', 'tenant_admin')
-ORDER BY name, code
-`, actor.TenantID)
+SELECT r.code, r.name, r.scope_type, COALESCE(r.description, '')
+FROM role r
+JOIN unnest($2::text[], $3::text[]) AS allowed(code, scope_type)
+  ON r.code=allowed.code AND r.scope_type=allowed.scope_type
+WHERE r.tenant_id=$1::uuid AND r.deleted_at IS NULL
+ORDER BY r.name, r.code
+LIMIT 500
+`, actor.TenantID, codes, scopes)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +88,7 @@ ORDER BY name, code
 		if err := rows.Scan(&role.Code, &role.Name, &role.ScopeType, &role.Description); err != nil {
 			return nil, err
 		}
-		if policy := RolePolicy(role.Code); CanAssignManagedRole(actor, role.Code) && role.ScopeType == policy.CanonicalScope {
-			out = append(out, role)
-		}
+		out = append(out, role)
 	}
 	return out, rows.Err()
 }
@@ -337,17 +350,16 @@ ORDER BY r.code
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var roles []string
 	for rows.Next() {
 		var role string
 		if err := rows.Scan(&role); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		roles = append(roles, role)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
 	if err := rows.Close(); err != nil {

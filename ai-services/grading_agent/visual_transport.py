@@ -22,8 +22,9 @@ def native_visual_request(base_url, messages, parameters):
         for part in content if isinstance(content, list) else [{"type": "text", "text": content}]:
             if part.get("type") == "image_url":
                 url = part.get("image_url", {}).get("url", "")
-                if not url.startswith("data:image/png;base64,"):
-                    raise AgentError("invalid_request", "visual input must be a verified inline PNG", status=400)
+                # 评分请求仍在自身契约中限 PNG；试卷导入还允许已核对的 JPEG 和 WebP。
+                if not url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+                    raise AgentError("invalid_request", "visual input must be a verified inline image", status=400)
                 parts.append({"image": url})
             elif part.get("type") == "text":
                 parts.append({"text": part["text"]})

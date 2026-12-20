@@ -1,7 +1,7 @@
 import { useGradingDraftConflict } from "./useGradingDraftConflict";
 import type { UseGradingReviewActionsOptions } from "./gradingReviewActions.types";
 export type { UseGradingReviewActionsOptions } from "./gradingReviewActions.types";
-import { Modal } from "antd";
+import { App } from "antd";
 import { useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { removeReviewDraftFallback } from "../../../../auth/reviewDraftFallback";
@@ -15,7 +15,7 @@ import type { ScoreDraft } from "../gradingWorkbench.types";
 import { mathSuggestionState } from "../mathWorkbenchEvidence";
 import { aiPointAdoption } from "../aiAdoption";
 import { submittedDraftAIAdoption } from "../aiAdoptionDraft";
-import { imageSuggestionState, isImageWorkbenchGrade } from "../workbenchReviewState";
+import { imageSuggestionState, isImageWorkbenchGrade, submittedReviewTask } from "../workbenchReviewState";
 
 export function useGradingReviewActions({
   queryScope,
@@ -68,6 +68,7 @@ export function useGradingReviewActions({
   prefetchedTaskRef,
   notify
 }: UseGradingReviewActionsOptions) {
+  const { modal } = App.useApp();
   const queryClient = useQueryClient();
   // 数学证据刷新期间，同一任务也可能收到当前失败或新建议；旧闭包不能把历史建议回填到草稿。
   const liveAdoption = useRef({ ctx, selectedGrade, canEditDraft, canAdoptAiScore, dirty: math.dirty });
@@ -114,15 +115,16 @@ export function useGradingReviewActions({
           private_note: draft.privateNote,
           student_feedback: draft.studentFeedback,
           reason: draft.reason || "教师复核完成"
-        });
+        }, ctx.task.tenant_id);
         // 查询缓存和任务队列属于当前阅卷作用域；迟到响应不能清掉或改写新考试的状态。
         if (!isCurrentSession()) return;
+        const submittedTask = result.task ? submittedReviewTask(ctx.task, result) : { ...ctx.task, status: "submitted" };
         confirmed = true;
         removeReviewDraftFallback(currentUserId, submittedTaskId);
         queryClient.removeQueries({ queryKey: reviewTaskContextKeys.task(queryScope, submittedTaskId) });
         prefetchedTaskRef.current.delete(submittedTaskId);
-        const submittedTask = result.task ?? { ...ctx.task, status: "submitted" };
-        setTasks((current) => current.map((task) => task.id === submittedTaskId ? { ...task, ...submittedTask } : task));
+        setTasks((current) => current.map((task) => task.id === submittedTaskId
+          ? { ...task, status: submittedTask.status, revision: submittedTask.revision } : task));
 
         // 只有提交回执确认成功后，调用方才能执行教师发起的“下一份”；失败须留在原题。
         const stillActive = activeTask.current === submittedTaskId;
@@ -246,7 +248,7 @@ export function useGradingReviewActions({
 
   const confirmReturnTask = (asException: boolean) => {
     if (!isCurrentSession() || !canReturn || !canEditDraft || !ctx) return;
-    Modal.confirm({
+    modal.confirm({
       title: asException ? "标记异常并退回重评？" : "退回重新评阅？",
       content: asException
         ? "该答卷会进入重评流程，不会被丢弃。"

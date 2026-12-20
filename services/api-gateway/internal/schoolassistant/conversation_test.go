@@ -284,13 +284,13 @@ func TestConversationHTTPStreamsUnifiedGeneralAnswerWithoutTools(t *testing.T) {
 	}
 	user, _, _ := principal(r.Context())
 	for i := 0; i < 5; i++ {
-		release, ok := handler.conversation.reserve(user)
-		if !ok {
+		release, ok, err := handler.conversation.deps.Limiter.Acquire(r.Context(), user.TenantID, user.ID)
+		if err != nil || !ok {
 			t.Fatal("slot leaked after stream")
 		}
 		defer release()
 	}
-	if _, ok := handler.conversation.reserve(user); ok {
+	if _, ok, err := handler.conversation.deps.Limiter.Acquire(r.Context(), user.TenantID, user.ID); err != nil || ok {
 		t.Fatal("sixth conversation was accepted")
 	}
 }

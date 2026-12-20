@@ -25,6 +25,8 @@ function Reset-Mock {
     Calls = [Collections.Generic.List[object]]::new()
     Running = @('pg-id', 'minio-id', 'api-id', 'worker-id', 'future-id')
     InitialWriters = @('api-id', 'worker-id', 'future-id')
+    StudentGateway = $false
+    StudentGatewayId = '8' * 64
     Failure = ''; Remapped = $false; TargetBucket = ''
     Bytes = [Text.Encoding]::UTF8.GetBytes('fixture-object-bytes')
     SourceReference = $null
@@ -40,7 +42,7 @@ function New-BackupFixture {
   Set-Content -LiteralPath (Join-Path $root 'database.dump') -Value 'synthetic dump'
   @{ scope = 'active-and-orphan-recovered'; objects = @($global:recoveryMock.SourceReference) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $root 'references.json')
   $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object { @{ path = $_.FullName.Substring($root.Length + 1); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-  @{ format_version = 3; created_at = '2026-09-26T00:00:00Z'; postgres_file = 'database.dump'; minio_directory = 'objects'; references_file = 'references.json'; source_bucket = $global:recoveryMock.SourceReference.storage_bucket; maintenance_boundary = 'compose-writers-stopped'; files = $files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'manifest-fixture.json')
+  @{ format_version = 3; created_at = '2026-09-26T00:00:00Z'; compose_project = 'backup-source'; applied_migration_count = 1; postgres_file = 'database.dump'; minio_directory = 'objects'; references_file = 'references.json'; source_bucket = $global:recoveryMock.SourceReference.storage_bucket; maintenance_boundary = 'compose-writers-stopped'; files = $files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'manifest-fixture.json')
   return $root
 }
 function Invoke-TestRestore([string]$Root, [hashtable]$Overrides = @{}) {
@@ -53,7 +55,9 @@ function Assert-WritersRestored {
   Assert ($starts.Count -eq 1) 'Expected one restart of the original writers.'
   Assert (($starts[0][1..($starts[0].Count - 1)] -join ',') -eq ($global:recoveryMock.InitialWriters -join ',')) 'Restart must include exactly the original running writer IDs.'
 }
-
+function Assert-WritersUntouched {
+  Assert (@($global:recoveryMock.Calls | Where-Object { $_[0] -in @('stop', 'start') }).Count -eq 0) 'An isolated restore must not stop or restart application writers.'
+}
 # 所有 Docker 调用均被拦截；本测试不会启动或连接 Docker 守护进程。
 $originalExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -Scope Global -ErrorAction Ignore
 function global:docker {
@@ -61,6 +65,7 @@ function global:docker {
   $global:recoveryMock.Calls.Add($arguments)
   $global:LASTEXITCODE = 0
   $command = $arguments -join ' '
+  $studentGatewayId = $global:recoveryMock.StudentGatewayId
   if ($arguments[0] -eq 'stop') {
     $global:recoveryMock.Running = @('pg-id', 'minio-id')
     if ($global:recoveryMock.Failure -eq 'stop') { $global:LASTEXITCODE = 1 }
@@ -75,17 +80,23 @@ function global:docker {
     $api.EDUGRADE_POSTGRES_DSN = 'postgresql://app:synthetic@postgres:5432/source?sslmode=disable'
     if ($global:recoveryMock.Failure -eq 'identity-config') { $api.EDUGRADE_MINIO_APP_ACCESS_KEY = 'different-fixture-app' }
     if ($global:recoveryMock.Failure -eq 'identity-root') { $identities.EDUGRADE_MINIO_ROOT_USER = $identities.EDUGRADE_MINIO_APP_ACCESS_KEY }
-    return (ConvertTo-Json -InputObject @{ services = @{
+    $services = @{
       'postgres' = @{ environment = @{ POSTGRES_DB = 'source'; POSTGRES_USER = 'fixture' } }
       'api-gateway' = @{ environment = $api }
       'minio-init' = @{ environment = $identities }
-    } } -Depth 6 -Compress)
+    }
+    if ($global:recoveryMock.StudentGateway -and $command -match '--profile \* ') {
+      $services['student-api-gateway'] = @{ environment = $api }
+    }
+    return (ConvertTo-Json -InputObject @{ services = $services } -Depth 6 -Compress)
   }
   if ($arguments[0] -eq 'inspect') {
     if ($command -match 'com.docker.compose.service') {
+      if ($arguments[-1] -eq $studentGatewayId) { return 'student-api-gateway' }
       return @{ 'pg-id' = 'postgres'; 'minio-id' = 'minio'; 'api-id' = 'api-gateway'; 'worker-id' = 'page-processing-worker'; 'future-id' = 'future-writer' }[$arguments[-1]]
     }
     if ($command -match 'json .Config.Labels') { return '{"com.docker.compose.project":"fixture"}' }
+    if ($command -match 'com.docker.compose.project') { return 'fixture' }
     if ($command -match 'json .Config.Env') {
       if ($arguments[-1] -eq 'pg-id') {
         $db = if ($global:recoveryMock.Failure -eq 'database-deployed') { 'old_active_db' } else { 'source' }
@@ -95,31 +106,57 @@ function global:docker {
         $root = if ($global:recoveryMock.Failure -eq 'identity-live-root') { 'fixture-app' } else { 'fixture-root' }
         return (ConvertTo-Json -InputObject @("MINIO_ROOT_USER=$root") -Compress)
       }
-      $key = if ($global:recoveryMock.Failure -eq 'identity-deployed') { 'old-fixture-key' } else { 'fixture-app' }
+      $student = $arguments[-1] -eq $studentGatewayId
+      $key = if ($global:recoveryMock.Failure -eq 'identity-deployed' -or ($student -and $global:recoveryMock.Failure -eq 'student-identity')) { 'old-fixture-key' } else { 'fixture-app' }
       $ssl = if ($global:recoveryMock.Failure -eq 'tls-deployed') { 'true' } else { 'false' }
       $endpoint = if ($global:recoveryMock.Failure -eq 'endpoint-deployed') { 'old-minio:9000' } else { 'minio:9000' }
-      $database = if ($global:recoveryMock.Failure -eq 'gateway-database-deployed') { 'old_active_db' } else { 'source' }
+      $database = if ($global:recoveryMock.Failure -eq 'gateway-database-deployed' -or ($student -and $global:recoveryMock.Failure -eq 'student-database')) { 'old_active_db' } else { 'source' }
       $environment = if ($global:recoveryMock.Failure -eq 'production-like') { 'staging' } else { 'test' }
       return (ConvertTo-Json -InputObject @("EDUGRADE_ENV=$environment", 'EDUGRADE_FILE_BUCKET=source-bucket', "EDUGRADE_POSTGRES_DSN=postgresql://app:synthetic@postgres:5432/$database", "EDUGRADE_MINIO_ENDPOINT=$endpoint", "EDUGRADE_MINIO_USE_SSL=$ssl", "EDUGRADE_MINIO_APP_ACCESS_KEY=$key", 'EDUGRADE_MINIO_APP_SECRET_KEY=synthetic-recovery-only') -Compress)
     }
     return '/fixture|fixture-image|sha256:fixture'
   }
-  if ($command -match ' ps --status running -q$') { return $global:recoveryMock.Running }
+  if ($arguments[0] -eq 'ps' -and $arguments -contains 'label=com.docker.compose.service=student-api-gateway') {
+    Assert ($arguments -contains 'label=com.docker.compose.project=fixture') 'Student gateways must be scoped to the restore project.'
+    if ($global:recoveryMock.StudentGateway -and ($arguments -contains '--all' -or $studentGatewayId -in $global:recoveryMock.Running)) {
+      return "$studentGatewayId|False"
+    }
+    return
+  }
+  if ($command -match ' ps --status running -q$') { return ($global:recoveryMock.Running | Where-Object { $_ -ne $studentGatewayId }) }
   if ($command -match ' ps --all -q api-gateway$') { return 'api-id' }
   if ($command -match ' ps -q postgres$') { return 'pg-id' }
-  if ($command -match ' ps -q minio$') { return 'minio-id' }
+  if ($command -match ' ps -q minio$') { if ($global:recoveryMock.Failure -ne 'minio-stopped') { return 'minio-id' }; return }
   if ($command -match ' ps -q$') { return $global:recoveryMock.Running }
-  if ($command -match 'printenv POSTGRES_USER$') { return 'fixture' }
-  if ($command -match 'printenv POSTGRES_DB$') { return 'source' }
-  if ($command -match 'pg_dump') { if ($global:recoveryMock.Failure -eq 'dump') { $global:LASTEXITCODE = 1 }; return }
   if ($arguments[0] -eq 'cp') { if ($arguments[1] -like 'pg-id:*') { Set-Content -LiteralPath $arguments[2] -Value 'synthetic dump' }; return }
   if ($command -match 'pg_restore --list') {
     if ($global:recoveryMock.Failure -eq 'dump-list') { $global:LASTEXITCODE = 1 }
+    if ($global:recoveryMock.Failure -eq 'student-resumed') { $global:recoveryMock.Running += $studentGatewayId }
+    return
+  }
+  if ($command -match '\bcreatedb\b') {
+    if ($global:recoveryMock.Failure -eq 'database-exists') { $global:LASTEXITCODE = 1 }
+    return
+  }
+  if ($command -match '^exec pg-id dropdb\b') {
+    if ($global:recoveryMock.Failure -eq 'cleanup') { $global:LASTEXITCODE = 1 }
     return
   }
   if ($command -match 'pg_restore|dropdb| rm -f ') { return }
   if ($command -match 'psql') {
     $query = if ($command.EndsWith('-f -')) { $input -join "`n" } else { $arguments[-1] }
+    if ($query -match '\$restore_grant_cache\$') {
+      $database = $arguments[[Array]::IndexOf($arguments, '-d') + 1]
+      Assert ($database -in @('source', 'isolated_fixture')) 'Cache reset must use the verified restore target.'
+      Assert ($arguments -contains 'ON_ERROR_STOP=1') 'A reset SQL failure must reach the restore caller.'
+      if ($database -eq 'source') {
+        Assert (@($global:recoveryMock.Running | Where-Object { $_ -in $global:recoveryMock.InitialWriters }).Count -eq 0) 'Reset of the primary cache must run while writers are stopped.'
+      }
+      if ($global:recoveryMock.Failure -eq 'grant-reset') { $global:LASTEXITCODE = 1; return }
+      if ($global:recoveryMock.Failure -eq 'grant-reset-unconfirmed') { return }
+      return 'DO'
+    }
+    if ($query -match 'max\(left\(filename, 6\)\)') { return '1|000001' }
     if ($query -match "UPDATE public.file_asset SET storage_bucket='([^']+)'") {
       if ($global:recoveryMock.Failure -eq 'file-guard') { $global:LASTEXITCODE = 1; return }
       $global:recoveryMock.Remapped = $true
@@ -132,19 +169,20 @@ function global:docker {
       if ($global:recoveryMock.Failure -eq 'reference') { $reference.storage_key = 'tenant/other.dat' }
       return ConvertTo-Json -InputObject @($reference) -Compress
     }
-    if ($global:recoveryMock.Failure -eq 'schema' -and $query -match 'FROM schema_migration') { return '0' }
+    if ($global:recoveryMock.Failure -eq 'schema' -and $query -match 'FROM public\.schema_migration') { return '2' }
     return '1'
   }
+  if ($command -match 'mc mb') {
+    if ($global:recoveryMock.Failure -eq 'bucket-exists') { $global:LASTEXITCODE = 1 }
+    return
+  }
+  if ($command -match 'mc rb --force') { return }
   if ($command -match 'mc mirror') {
     if ($global:recoveryMock.Failure -eq 'mirror') { $global:LASTEXITCODE = 1; return }
     if ($global:recoveryMock.Failure -eq 'application-read' -and $command -match 'EDUGRADE_MINIO_APP_ACCESS_KEY') { $global:LASTEXITCODE = 1; return }
     $volume = $arguments[[Array]::IndexOf($arguments, '-v') + 1]
     $destination = $null
     if ($volume -match '^(.*):/verification$') { $destination = $Matches[1] }
-    elseif ($volume -match '^(.*):/backup$') {
-      $mount = $Matches[1]
-      if ($arguments[-1] -match '"/backup/(minio-[^"]+)"') { $destination = Join-Path $mount $Matches[1] }
-    }
     if ($destination) {
       New-Item -ItemType Directory -Force -Path (Join-Path $destination 'tenant') | Out-Null
       $bytes = $global:recoveryMock.Bytes
@@ -210,48 +248,7 @@ try {
     Expect-Failure { Invoke-TestRestore $fixture } 'hash mismatch'
     Assert ($global:recoveryMock.Calls.Count -eq 0) 'Corrupt input must not reach Docker.'
   }
-  Test-Case 'backup stops all writers including future services before dump and mirror' {
-    $output = Join-Path $testRoot 'successful-backup'
-    & (Join-Path $scriptDirectory 'backup.ps1') -ComposeFile $composeFile -EnvFile $envFile -OutputDir $output
-    $calls = @($global:recoveryMock.Calls | ForEach-Object { $_ -join ' ' })
-    $stop = [Array]::FindIndex($calls, [Predicate[object]]{ param($x) $x -match '^stop ' })
-    $dump = [Array]::FindIndex($calls, [Predicate[object]]{ param($x) $x -match 'pg_dump' })
-    $mirror = [Array]::FindIndex($calls, [Predicate[object]]{ param($x) $x -match 'mc mirror' })
-    Assert ($stop -ge 0 -and $stop -lt $dump -and $dump -lt $mirror) 'Stop must precede both snapshot operations.'
-    Assert-WritersRestored
-    $directory = (Get-ChildItem -LiteralPath $output -Directory)[0].FullName
-    $result = & (Join-Path $scriptDirectory 'verify-backup.ps1') -BackupDirectory $directory | ConvertFrom-Json
-    Assert $result.valid 'Generated backup must be verifiable.'
-    $manifest = Get-Content -LiteralPath $result.manifest -Raw | ConvertFrom-Json
-    Assert ($manifest.images.Count -eq 5) 'Image evidence must include infrastructure and stopped application writers.'
-    foreach ($id in $global:recoveryMock.InitialWriters) {
-      Assert (@($calls | Where-Object { $_ -like '*{{.Config.Image}}*' -and $_.EndsWith(' ' + $id) }).Count -eq 1) "Missing image evidence for stopped writer $id."
-    }
-  }
-  Test-Case 'backups in the same clock tick remain isolated' {
-    function Get-Date([string]$Format) {
-      $fixed = [DateTime]::Parse('2026-09-26T12:00:00Z').ToUniversalTime()
-      if ($Format) { return $fixed.ToString($Format) }
-      return $fixed
-    }
-    $output = Join-Path $testRoot 'same-time-backups'
-    & (Join-Path $scriptDirectory 'backup.ps1') -ComposeFile $composeFile -EnvFile $envFile -OutputDir $output
-    & (Join-Path $scriptDirectory 'backup.ps1') -ComposeFile $composeFile -EnvFile $envFile -OutputDir $output
-    $directories = @(Get-ChildItem -LiteralPath $output -Directory)
-    Assert ($directories.Count -eq 2) 'Two backups must never share an output directory.'
-    foreach ($directory in $directories) {
-      $verified = & (Join-Path $scriptDirectory 'verify-backup.ps1') -BackupDirectory $directory.FullName | ConvertFrom-Json
-      Assert $verified.valid 'Every concurrent-timestamp backup must verify independently.'
-    }
-  }
-  foreach ($failure in @('stop', 'dump', 'mirror', 'object')) {
-    Test-Case "backup restarts original writers after $failure failure" {
-      $global:recoveryMock.Failure = $failure
-      Expect-Failure { & (Join-Path $scriptDirectory 'backup.ps1') -ComposeFile $composeFile -EnvFile $envFile -OutputDir (Join-Path $testRoot "failed-$failure") } 'failed|mismatch|Unable'
-      Assert-WritersRestored
-    }
-  }
-  Test-Case 'restore remaps DB bucket and validates downloaded bytes while frozen' {
+  Test-Case 'isolated restore validates downloaded bytes and remaps without stopping application writers' {
     $fixture = New-BackupFixture
     Invoke-TestRestore $fixture
     Assert $global:recoveryMock.Remapped 'Expected the database bucket remap.'
@@ -260,8 +257,9 @@ try {
     $verify = [Array]::FindIndex($calls, [Predicate[object]]{ param($x) $x -match ':/verification' })
     $remap = [Array]::FindIndex($calls, [Predicate[object]]{ param($x) $x -match 'psql.* -f -$' })
     Assert ($verify -ge 0 -and $verify -lt $remap) 'Bucket references must remain unchanged until the actual bytes verify.'
-    Assert (($calls[-1]) -match '^start ') 'Writers must only resume after reference verification.'
-    Assert-WritersRestored
+    Assert (@($calls | Where-Object { $_ -match '\bdropdb\b|pg_restore .*--clean|mc mb --ignore-existing' }).Count -eq 0) 'Isolated restore must use create-only operations.'
+    Assert (@($calls | Where-Object { $_ -match ' -d isolated_fixture ' -and $_ -match '\$restore_grant_cache\$' }).Count -eq 1) 'Isolated restore must reset the authorization cache only in its own database.'
+    Assert-WritersUntouched
   }
   foreach ($failure in @('reference', 'object')) {
     Test-Case "restore fails on actual target $failure mismatch" {
@@ -269,21 +267,30 @@ try {
       $global:recoveryMock.Failure = $failure
       Expect-Failure { Invoke-TestRestore $fixture } 'differ|mismatch'
       Assert (-not $global:recoveryMock.Remapped) 'A mismatched backup must leave database storage references unchanged.'
-      Assert-WritersRestored
+      Assert-WritersUntouched
     }
   }
   Test-Case 'invalid restored schema history prevents touching the target bucket' {
     $global:recoveryMock.Failure = 'schema'
     Expect-Failure { Invoke-TestRestore (New-BackupFixture) } 'schema history validation failed'
     Assert (@($global:recoveryMock.Calls | Where-Object { ($_ -join ' ') -match 'mc mirror' }).Count -eq 0) 'A broken schema must fail before copying objects.'
-    Assert-WritersRestored
+    Assert-WritersUntouched
   }
   Test-Case 'restore stop failure resumes original writers before data mutation' {
     $fixture = New-BackupFixture
     $global:recoveryMock.Failure = 'stop'
-    Expect-Failure { Invoke-TestRestore $fixture } 'Unable'
+    Expect-Failure { Invoke-TestRestore $fixture @{ TargetDatabase = 'source'; TargetBucket = 'source-bucket'; AllowPrimaryDatabase = $true; AllowPrimaryBucket = $true } } 'Unable'
     Assert-WritersRestored
     Assert (@($global:recoveryMock.Calls | Where-Object { ($_ -join ' ') -match 'pg_restore|dropdb' }).Count -eq 0) 'No data operation may run after a failed maintenance boundary.'
+  }
+  Test-Case 'isolated database names cannot be truncated into an existing name' {
+    Expect-Failure { Invoke-TestRestore (New-BackupFixture) @{ TargetDatabase = 'a' * 64 } } '1 to 63 ASCII'
+    Assert ($global:recoveryMock.Calls.Count -eq 0) 'An overlong PostgreSQL identifier must be rejected before Docker.'
+  }
+  Test-Case 'portable drill covers target isolation, ownership, remapping and cleanup' {
+    $python = Get-Command python, python3 -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    & $python.Source -B (Join-Path $scriptDirectory 'test_portable_restore.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Portable restore drill regressions failed.' }
   }
   $primaryTargets = @{ TargetDatabase = 'source'; TargetBucket = 'source-bucket'; AllowPrimaryDatabase = $true; AllowPrimaryBucket = $true }
   Test-Case 'primary database and bucket must be restored together' {
@@ -303,6 +310,42 @@ try {
     Assert ($probe.Count -eq 1 -and ($probe[0] -join ' ') -match 'EDUGRADE_MINIO_APP_ACCESS_KEY' -and ($probe[0] -join ' ') -notmatch 'EDUGRADE_MINIO_ROOT_USER') 'Primary object verification must use the application identity.'
     Assert (-not $global:recoveryMock.Remapped) 'Restoring to the original bucket must not change database storage references.'
     Assert-WritersRestored
+  }
+  Test-Case 'primary restore stops a running student gateway even when Compose ps omits it' {
+    $global:recoveryMock.StudentGateway = $true
+    $global:recoveryMock.Running += $global:recoveryMock.StudentGatewayId
+    $global:recoveryMock.InitialWriters += $global:recoveryMock.StudentGatewayId
+    Invoke-TestRestore (New-BackupFixture) $primaryTargets
+    $stop = @($global:recoveryMock.Calls | Where-Object { $_[0] -eq 'stop' })
+    Assert ($stop[0] -contains $global:recoveryMock.StudentGatewayId) 'Primary restore must stop the running student replica.'
+    Assert-WritersRestored
+  }
+  foreach ($case in @(@('student-database', 'deployed gateway PostgreSQL target'), @('student-identity', 'matching MinIO application credentials'))) {
+    Test-Case "primary restore rejects $($case[0]) drift on a stopped student gateway" {
+      $global:recoveryMock.StudentGateway = $true
+      $global:recoveryMock.Failure = $case[0]
+      Expect-Failure { Invoke-TestRestore (New-BackupFixture) $primaryTargets } $case[1]
+      Assert-WritersUntouched
+    }
+  }
+  Test-Case 'primary restore rechecks that the student gateway is stopped after the dump list' {
+    $global:recoveryMock.StudentGateway = $true
+    $global:recoveryMock.Failure = 'student-resumed'
+    Expect-Failure { Invoke-TestRestore (New-BackupFixture) $primaryTargets } 'Application writers are running'
+    Assert (@($global:recoveryMock.Calls | Where-Object { $_ -contains '--clean' }).Count -eq 0) 'No database write may start after a student gateway resumes.'
+    Assert-WritersRestored
+  }
+  Test-Case 'primary cache reset failure keeps the original writers stopped' {
+    $global:recoveryMock.Failure = 'grant-reset'
+    Expect-Failure { Invoke-TestRestore (New-BackupFixture) $primaryTargets } 'authorization cache journal reset failed'
+    Assert (@($global:recoveryMock.Calls | Where-Object { $_[0] -eq 'start' }).Count -eq 0) 'A failed authorization cache reset must not resume writers.'
+    Assert (@($global:recoveryMock.Calls | Where-Object { ($_ -join ' ') -match 'mc mirror' }).Count -eq 0) 'A reset failure must stop before object writes.'
+  }
+  Test-Case 'isolated cache reset without confirmation fails without affecting writers' {
+    $global:recoveryMock.Failure = 'grant-reset-unconfirmed'
+    Expect-Failure { Invoke-TestRestore (New-BackupFixture) } 'authorization cache journal reset failed'
+    Assert-WritersUntouched
+    Assert (@($global:recoveryMock.Calls | Where-Object { ($_ -join ' ') -match 'mc mirror' }).Count -eq 0) 'An unconfirmed reset must stop before object writes.'
   }
   Test-Case 'primary cross-bucket remap blocked by a file guard keeps writers stopped' {
     $global:recoveryMock.SourceReference.storage_bucket = 'old-bucket'

@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -20,7 +20,10 @@ type Handler struct {
 func NewHandler(deps Dependencies) *Handler {
 	// 公开搜索由同一 HTTP 入口编排正文读取；低层测试或其他调用方仍可显式注入读取器。
 	if deps.Conversation.Search != nil && deps.Conversation.Reader == nil {
-		deps.Conversation.Reader = NewPublicWebPageReaderWithOptions(PublicWebPageReaderOptions{DisableCoalescing: deps.Conversation.DisableCacheCoalescing})
+		deps.Conversation.Reader = NewPublicWebPageReaderWithOptions(PublicWebPageReaderOptions{
+			DisableCoalescing: deps.Conversation.DisableCacheCoalescing,
+			ReportPanic:       deps.Conversation.ReportPanic,
+		})
 	}
 	service := NewService(deps)
 	return &Handler{service: service, conversation: NewConversationService(service, deps.Conversation)}
@@ -65,45 +68,40 @@ func (h *Handler) QueryStream(w http.ResponseWriter, r *http.Request) {
 	if ctx.Err() != nil {
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	// 统一使用 ResponseController；项目的审计和指标中间件通过 Unwrap 暴露底层流式能力。
-	if err := http.NewResponseController(w).Flush(); err != nil {
+	stream, err := httpx.StartSSE(r.Context(), w, "no-store", h.conversation.deps.ReportPanic)
+	if err != nil {
 		return
 	}
+	defer stream.Close()
+	stopCancel := context.AfterFunc(stream.Context(), cancel)
+	defer stopCancel()
 	seq := 0
 	started := time.Now()
 	emit := func(event Event) error {
 		seq = event.Seq
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if event.Type == "done" {
 			event.DurationMS = time.Since(started).Milliseconds()
 		}
-		return writeSSE(ctx, w, event)
+		return stream.WriteJSON(event.Type, event, event.Type == "done")
 	}
 	_, err = h.service.queryPrepared(ctx, prepared, emit)
-	if err != nil && r.Context().Err() == nil {
+	if err != nil && stream.Context().Err() == nil {
 		code, message := "query_failed", "查询未完成，请重新查询。"
 		if errors.Is(err, context.DeadlineExceeded) {
 			code, message = "query_timeout", "查询超时，请稍后重试。"
 		}
-		_ = writeSSE(r.Context(), w, Event{Type: "error", RequestID: prepared.request.RequestID, Seq: seq + 1, Code: code, Message: message, Retryable: true})
+		writeAssistantStreamError(stream, Event{Type: "error", RequestID: prepared.request.RequestID, Seq: seq + 1, Code: code, Message: message, Retryable: true}, prepared.request.RequestID)
 	}
 }
 
-func writeSSE(ctx context.Context, w http.ResponseWriter, event Event) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// 末帧写失败时响应已开始，不能再写 HTTP 错误。仅记录请求号，避免传输错误包含内容。
+func writeAssistantStreamError(stream *httpx.SSEWriter, event any, requestID string) {
+	if err := stream.WriteJSON("error", event, true); err != nil {
+		slog.WarnContext(stream.Context(), "school assistant terminal event write failed", "request_id", requestID)
 	}
-	encoded, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, encoded); err != nil {
-		return err
-	}
-	return http.NewResponseController(w).Flush()
 }
 
 func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {

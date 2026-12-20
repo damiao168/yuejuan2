@@ -6,16 +6,32 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from edugrade_worker_runtime import LeaseHeartbeat, validate_lease_timing
+from edugrade_worker_runtime import (
+    LeaseHeartbeat,
+    TaskLeaseContext,
+    validate_lease_timing,
+)
+from edugrade_worker_runtime.images import open_safe_image
 
-from .api import APIError, AuthenticationError
-from .engine import OCREngine
+from .api import WORKER_SERVICE, APIError, AuthenticationError
+from .engine import VISION_ENGINE, VISION_PROTOCOL_VERSION, InvalidOCRImage, OCREngine
 
 log = logging.getLogger(__name__)
+
+
+def _task_lease(task: dict[str, Any], worker_id: str) -> TaskLeaseContext:
+    task_id = str(task.get("id") or "").strip()
+    lease_token = str(task.get("lease_token") or "").strip()
+    worker_id = worker_id.strip()
+    if not task_id or not lease_token or not worker_id:
+        raise APIError("OCR task is missing its task capability")
+    # 心跳与业务请求共用本次认领的身份，后续认领不会覆盖它。
+    return TaskLeaseContext(task_id, lease_token, WORKER_SERVICE, worker_id, trace_id=task.get("trace_id"))
 
 
 @dataclass(frozen=True)
@@ -38,6 +54,7 @@ class WorkerConfig:
     text_recognition_batch_size: int = 1
 
     def __post_init__(self) -> None:
+        # 轮询只处理一个任务，续约和完成使用同一次领取的租约。
         if self.batch_size != 1:
             raise ValueError("the sequential OCR worker must claim exactly one task")
         if not self.engine or not self.engine_version:
@@ -65,9 +82,15 @@ class _OCRProcessingError(Exception):
 
 
 class OCRRunner:
-    def __init__(self, *, api: Any, engine: OCREngine, config: WorkerConfig) -> None:
+    def __init__(
+        self, *, api: Any, config: WorkerConfig, engine: OCREngine | None = None,
+        engine_for_task: Callable[[TaskLeaseContext], OCREngine] | None = None,
+    ) -> None:
+        if (engine is None) == (engine_for_task is None):
+            raise ValueError("configure exactly one OCR engine or task factory")
         self.api = api
         self.engine = engine
+        self.engine_for_task = engine_for_task
         self.config = config
 
     def process_once(self) -> int:
@@ -80,58 +103,52 @@ class OCRRunner:
 
     def _process_task(self, runtime_task: dict[str, Any]) -> None:
         start = time.monotonic()
-        runtime_task_id = str(runtime_task["id"])
-        lease_token = str(runtime_task["lease_token"])
         task_id = str(runtime_task["source_id"])
         # 保留领取任务的元数据契约检查；此字段不能用于选择 HTTP 请求租户。
         if "tenant_id" not in runtime_task:
             raise KeyError("tenant_id")
-        activate_task = getattr(self.api, "activate_task", None)
-        if callable(activate_task):
-            activate_task(runtime_task, self.config.worker_id)
+        lease = _task_lease(runtime_task, self.config.worker_id)
+        engine = self.engine_for_task(lease) if self.engine_for_task is not None else self.engine
+        assert engine is not None
         if str(runtime_task.get("source_type") or "") == "paper_import_job":
-            self._process_paper_import(runtime_task, start)
+            self._process_paper_import(runtime_task, lease, start, engine)
             return
         incompatibility = self._runtime_incompatibility(runtime_task)
         if incompatibility is not None:
-            self.api.fail_task(task_id, incompatibility, runtime_task_id, lease_token, False)
+            self.api.fail_task(task_id, lease, incompatibility, False)
             return
         with _LeaseHeartbeat(
             api=self.api,
-            runtime_task_id=runtime_task_id,
-            lease_token=lease_token,
-            worker_id=self.config.worker_id,
+            lease=lease,
             interval=self.config.heartbeat_interval,
             lease_seconds=self.config.lease_seconds,
             request_timeout=self.config.heartbeat_timeout,
         ) as heartbeat:
-            self.api.start_task(task_id)
-            task_input = self.api.get_task_input(task_id)
+            self.api.start_task(task_id, lease)
+            task_input = self.api.get_task_input(task_id, lease)
             result = _OCRTaskResult()
             try:
                 for page in task_input.get("pages", []):
                     heartbeat.raise_if_failed()
-                    self._process_ocr_page(page, result)
+                    self._process_ocr_page(page, lease, result, engine)
             except _OCRProcessingError as exc:
                 # 只转换下载、区域和引擎的已知失败；失租或停止失败必须先于终态写入抛出。
                 heartbeat.stop()
-                self.api.fail_task(task_id, exc.code, runtime_task_id, lease_token, exc.retryable)
+                self.api.fail_task(task_id, lease, exc.code, exc.retryable)
                 return
             heartbeat.raise_if_failed()
             if not result.results:
                 heartbeat.stop()
-                self.api.fail_task(task_id, "empty_ocr_result", runtime_task_id, lease_token, False)
+                self.api.fail_task(task_id, lease, "empty_ocr_result", False)
                 return
             duration_ms = int((time.monotonic() - start) * 1000)
             payload = {
-                "worker_id": self.config.worker_id,
-                "model_version": self.engine.model_version,
-                "config_hash": self._config_hash(),
+                "worker_id": lease.worker_id,
+                "model_version": engine.model_version,
+                "config_hash": self._config_hash(engine),
                 "input_hash": result.image_hash.hexdigest(),
                 "duration_ms": duration_ms,
                 "preprocess_profile": self.config.preprocess_profile,
-                "runtime_task_id": runtime_task_id,
-                "runtime_lease_token": lease_token,
                 "results": result.results,
             }
             heartbeat.stop()
@@ -140,10 +157,11 @@ class OCRRunner:
                 extra={
                     "worker_id": self.config.worker_id,
                     "task_id": task_id,
+                    "trace_id": lease.trace_id,
                     "page_count": len(task_input.get("pages", [])),
                     "region_count": result.region_count,
-                    "model_version": self.engine.model_version,
-                    "config_hash": self._config_hash(),
+                    "model_version": engine.model_version,
+                    "config_hash": payload["config_hash"],
                     "duration_ms": duration_ms,
                     "download_duration_ms": result.download_ms,
                     "decode_duration_ms": result.decode_ms,
@@ -151,13 +169,15 @@ class OCRRunner:
                     "result_block_count": len(result.results),
                 },
             )
-            self.api.complete_task(task_id, payload)
+            self.api.complete_task(task_id, lease, payload)
 
-    def _process_ocr_page(self, page: dict[str, Any], result: _OCRTaskResult) -> None:
+    def _process_ocr_page(
+        self, page: dict[str, Any], lease: TaskLeaseContext, result: _OCRTaskResult, engine: OCREngine,
+    ) -> None:
         page_id = str(page["id"])
         download_start = time.monotonic()
         try:
-            image_bytes = self.api.download(str(page["download_url"]))
+            image_bytes = self.api.download(str(page["download_url"]), lease)
         except AuthenticationError:
             raise
         except APIError as exc:
@@ -178,10 +198,12 @@ class OCRRunner:
             except ValueError as exc:
                 raise _OCRProcessingError("invalid_ocr_region", False) from exc
             result.decode_ms += int((time.monotonic() - decode_start) * 1000)
-        for region in page_regions:
-            self._process_ocr_region(page_id, image_bytes, decoded_page, region, result)
-        if decoded_page is not None:
-            decoded_page.close()
+        try:
+            for region in page_regions:
+                self._process_ocr_region(page_id, image_bytes, decoded_page, region, result, engine)
+        finally:
+            if decoded_page is not None:
+                decoded_page.close()
 
     def _process_ocr_region(
         self,
@@ -190,6 +212,7 @@ class OCRRunner:
         decoded_page: Any,
         region: Any,
         result: _OCRTaskResult,
+        engine: OCREngine,
     ) -> None:
         input_bytes = image_bytes
         offset = (0.0, 0.0)
@@ -204,44 +227,49 @@ class OCRRunner:
             result.decode_ms += int((time.monotonic() - decode_start) * 1000)
         ocr_start = time.monotonic()
         try:
-            recognize_region = getattr(self.engine, "recognize_region", None)
-            blocks = recognize_region(input_bytes) if region is not None and callable(recognize_region) else self.engine.recognize(input_bytes)
+            recognize_region = getattr(engine, "recognize_region", None)
+            blocks = recognize_region(input_bytes) if region is not None and callable(recognize_region) else engine.recognize(input_bytes)
+        except AuthenticationError:
+            raise
+        except InvalidOCRImage as exc:
+            raise _OCRProcessingError("invalid_ocr_image", False) from exc
+        except APIError as exc:
+            raise _OCRProcessingError("ocr_engine_failed", _api_retryable(exc)) from exc
         except Exception as exc:
             raise _OCRProcessingError("ocr_engine_failed", True) from exc
         result.ocr_ms += int((time.monotonic() - ocr_start) * 1000)
         # 遍历和结果属性错误不属于引擎调用失败，保留原来的异常传播边界。
         _append_ocr_blocks(result, page_id, blocks, region, offset)
 
-    def _process_paper_import(self, runtime_task: dict[str, Any], start: float) -> None:
-        runtime_task_id = str(runtime_task["id"])
-        lease_token = str(runtime_task["lease_token"])
+    def _process_paper_import(
+        self, runtime_task: dict[str, Any], lease: TaskLeaseContext, start: float, engine: OCREngine,
+    ) -> None:
         import_id = str(runtime_task["source_id"])
         payload = runtime_task.get("payload") or {}
         incompatibility = self._runtime_incompatibility(runtime_task)
         if incompatibility is not None:
-            self.api.fail_paper_import(import_id, runtime_task_id, lease_token, incompatibility, False)
+            self.api.fail_paper_import(import_id, lease, incompatibility, False)
             return
         pages = payload.get("pages")
         if not isinstance(pages, list) or not pages:
-            self.api.fail_paper_import(import_id, runtime_task_id, lease_token, "invalid_paper_ocr_payload", False)
+            self.api.fail_paper_import(import_id, lease, "invalid_paper_ocr_payload", False)
             return
         with _LeaseHeartbeat(
-            api=self.api, runtime_task_id=runtime_task_id, lease_token=lease_token,
-            worker_id=self.config.worker_id, interval=self.config.heartbeat_interval,
+            api=self.api, lease=lease, interval=self.config.heartbeat_interval,
             lease_seconds=self.config.lease_seconds, request_timeout=self.config.heartbeat_timeout,
         ) as heartbeat:
             try:
-                blocks = self._recognize_paper_pages(pages, heartbeat)
+                blocks = self._recognize_paper_pages(pages, lease, heartbeat, engine)
             except AuthenticationError:
                 raise
             except _OCRProcessingError as exc:
                 heartbeat.stop()
-                self.api.fail_paper_import(import_id, runtime_task_id, lease_token, exc.code, exc.retryable)
+                self.api.fail_paper_import(import_id, lease, exc.code, exc.retryable)
                 return
             except Exception:  # noqa: BLE001 - OCR 后端可能抛出不同类型的错误。
                 heartbeat.stop()
                 # 未分类错误保守终止，并仅发送固定错误码，避免把模型/源文档内容写入失败记录。
-                self.api.fail_paper_import(import_id, runtime_task_id, lease_token, "paper_ocr_failed", False)
+                self.api.fail_paper_import(import_id, lease, "paper_ocr_failed", False)
                 return
             # 完成请求保持在识别的 try 之外，提交失败不能再次报告为 OCR 失败。
             heartbeat.stop()
@@ -251,10 +279,11 @@ class OCRRunner:
                 extra={
                     "worker_id": self.config.worker_id,
                     "task_id": import_id,
+                    "trace_id": lease.trace_id,
                     "page_count": len(pages),
                     "region_count": 0,
-                    "model_version": self.engine.model_version,
-                    "config_hash": self._config_hash(),
+                    "model_version": engine.model_version,
+                    "config_hash": self._config_hash(engine),
                     "duration_ms": duration_ms,
                     "download_duration_ms": None,
                     "decode_duration_ms": None,
@@ -262,26 +291,31 @@ class OCRRunner:
                     "result_block_count": len(blocks),
                 },
             )
-            self.api.complete_paper_import_ocr(import_id, {
-                "task_id": runtime_task_id, "lease_token": lease_token,
+            self.api.complete_paper_import_ocr(import_id, lease, {
                 "duration_ms": duration_ms, "blocks": blocks,
             })
 
-    def _recognize_paper_pages(self, pages: list[dict[str, Any]], heartbeat: _LeaseHeartbeat) -> list[dict[str, Any]]:
+    def _recognize_paper_pages(
+        self, pages: list[dict[str, Any]], lease: TaskLeaseContext, heartbeat: _LeaseHeartbeat, engine: OCREngine,
+    ) -> list[dict[str, Any]]:
         blocks: list[dict[str, Any]] = []
         page_total = len(pages)
-        heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": 0, "total": page_total, "unit": "page", "page_total": page_total, "model": self.engine.model_version, "message": "正在识别第 1 页"}, flush=True)
+        heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": 0, "total": page_total, "unit": "page", "page_total": page_total, "model": engine.model_version, "message": "正在识别第 1 页"}, flush=True)
         for page_index, page in enumerate(pages, 1):
             heartbeat.raise_if_failed()
-            heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": page_index - 1, "total": page_total, "unit": "page", "page_no": page_index, "page_total": page_total, "model": self.engine.model_version, "message": f"正在识别第 {page_index}/{page_total} 页"}, flush=True)
+            heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": page_index - 1, "total": page_total, "unit": "page", "page_no": page_index, "page_total": page_total, "model": engine.model_version, "message": f"正在识别第 {page_index}/{page_total} 页"}, flush=True)
             source_id = str(page.get("source_id") or "")
             document_index = int(page.get("document_index", -1))
             page_no = int(page.get("page_no") or 0)
             if not source_id or document_index < 0 or page_no <= 0:
                 raise _OCRProcessingError("invalid_paper_ocr_page", False)
-            image = self._download_paper_page(page)
+            image = self._download_paper_page(page, lease)
             try:
-                recognized = list(self.engine.recognize(image))
+                recognized = list(engine.recognize(image))
+            except AuthenticationError:
+                raise
+            except APIError as exc:
+                raise _OCRProcessingError("paper_ocr_engine_failed", _api_retryable(exc)) from exc
             except (TypeError, ValueError) as exc:
                 raise _OCRProcessingError("invalid_paper_ocr_image", False) from exc
             except Exception as exc:
@@ -291,32 +325,34 @@ class OCRRunner:
                 if _valid_block(block.text, block.bbox, block.confidence):
                     # 编号跨页累计，不能因 source 或 page 切换而重新从 1 开始。
                     blocks.append({"source_id": source_id, "document_index": document_index, "page_no": page_no, "block_id": f"{source_id}:{page_no}:{len(blocks)+1}", "text": block.text, "bbox": block.bbox, "confidence": block.confidence})
-            heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": page_index, "total": page_total, "unit": "page", "page_no": page_index, "page_total": page_total, "model": self.engine.model_version, "message": f"已识别 {page_index}/{page_total} 页，累计 {len(blocks)} 个文本块"}, flush=True)
+            heartbeat.set_progress({"stage": "text_ocr", "phase": "recognizing", "completed": page_index, "total": page_total, "unit": "page", "page_no": page_index, "page_total": page_total, "model": engine.model_version, "message": f"已识别 {page_index}/{page_total} 页，累计 {len(blocks)} 个文本块"}, flush=True)
         if not blocks:
             raise ValueError("empty_ocr_result")
         return blocks
 
-    def _download_paper_page(self, page: dict[str, Any]) -> bytes:
+    def _download_paper_page(self, page: dict[str, Any], lease: TaskLeaseContext) -> bytes:
         url = page.get("download_url")
         if not isinstance(url, str) or not url:
             raise _OCRProcessingError("invalid_paper_ocr_page", False)
         try:
-            return self.api.download(url)
+            return self.api.download(url, lease)
         except AuthenticationError:
             raise
         except APIError as exc:
             # 仅传输、限流和暂时服务故障交回任务重试策略；无效输入、禁止重定向及其他 4xx 不重试。
-            status = exc.status_code
-            retryable = exc.retryable if exc.retryable is not None else status is None or status in {408, 425, 429, 500, 502, 503, 504}
-            raise _OCRProcessingError("paper_ocr_download_failed", retryable) from exc
+            raise _OCRProcessingError("paper_ocr_download_failed", _api_retryable(exc)) from exc
 
-    def _config_hash(self) -> str:
+    def _config_hash(self, engine: OCREngine) -> str:
         if self.config.config_hash:
             return self.config.config_hash
+        model_revision = getattr(engine, "model_revision", "")
+        if model_revision:
+            raw = f"engine={engine.device}|model={engine.model_version}|revision={model_revision}|preprocess_profile={self.config.preprocess_profile}"
+            return hashlib.sha256(raw.encode()).hexdigest()
         raw = (
-            f"engine={self.config.engine}|engine_version={self.config.engine_version}|model_version={self.engine.model_version}|"
-            f"device={self.engine.device}|preprocess_profile={self.config.preprocess_profile}|"
-            f"cpu_threads={self.config.cpu_threads}|effective_mkldnn={getattr(self.engine, 'effective_mkldnn', self.config.enable_mkldnn == 'true')}|"
+            f"engine={self.config.engine}|engine_version={self.config.engine_version}|model_version={engine.model_version}|"
+            f"device={engine.device}|preprocess_profile={self.config.preprocess_profile}|"
+            f"cpu_threads={self.config.cpu_threads}|effective_mkldnn={getattr(engine, 'effective_mkldnn', self.config.enable_mkldnn == 'true')}|"
             f"enable_hpi={self.config.enable_hpi}|use_textline_orientation={self.config.use_textline_orientation}|"
             f"text_det_limit_type={self.config.text_det_limit_type}|text_det_limit_side_len={self.config.text_det_limit_side_len}|"
             f"text_recognition_batch_size={self.config.text_recognition_batch_size}|roi_text_det_limit_type=min|roi_text_det_limit_side_len=64"
@@ -333,11 +369,22 @@ class OCRRunner:
             return "invalid_ocr_runtime_payload"
         if not isinstance(engine_version, str) or not engine_version.strip():
             return "invalid_ocr_runtime_payload"
+        if self.engine_for_task is not None and (
+            (engine, engine_version) in {(VISION_ENGINE, VISION_PROTOCOL_VERSION), ("paddleocr", "pp-ocrv5")}
+        ):
+            # 已入队的 Paddle 标记只是旧协议值。租约绑定的执行器仍只调用模型 API。
+            return None
         if engine != self.config.engine:
             return "unsupported_ocr_engine"
         if engine_version != self.config.engine_version:
             return "unsupported_ocr_engine_version"
         return None
+
+
+def _api_retryable(exc: APIError) -> bool:
+    if exc.retryable is not None:
+        return exc.retryable
+    return exc.status_code is None or exc.status_code in {408, 409, 425, 429, 500, 502, 503, 504}
 
 
 def _append_ocr_blocks(result: _OCRTaskResult, page_id: str, blocks: Any, region: Any, offset: tuple[float, float]) -> None:
@@ -364,17 +411,13 @@ class _LeaseHeartbeat(LeaseHeartbeat):
         self,
         *,
         api: Any,
-        runtime_task_id: str,
-        lease_token: str,
-        worker_id: str,
+        lease: TaskLeaseContext,
         interval: float,
         lease_seconds: int,
         request_timeout: float,
     ) -> None:
         self.api = api
-        self.runtime_task_id = runtime_task_id
-        self.lease_token = lease_token
-        self.worker_id = worker_id
+        self.lease = lease
         self._progress: dict[str, Any] = {}
         self._progress_event_seq = 0
         self._progress_lock = threading.Lock()
@@ -383,16 +426,14 @@ class _LeaseHeartbeat(LeaseHeartbeat):
             interval=interval,
             lease_seconds=lease_seconds,
             request_timeout=request_timeout,
-            thread_name=f"ocr-heartbeat-{worker_id}",
+            thread_name=f"ocr-heartbeat-{lease.worker_id}",
         )
 
     def _send(self) -> None:
         with self._progress_lock:
             progress = dict(self._progress)
         self.api.heartbeat_task(
-            self.runtime_task_id,
-            self.lease_token,
-            self.worker_id,
+            self.lease,
             self.lease_seconds,
             self.request_timeout,
             progress=progress,
@@ -420,11 +461,9 @@ def _valid_block(text: str, bbox: list[float], confidence: float) -> bool:
 
 
 def _decode_region_page(image_bytes: bytes) -> Any:
-    """Decode once per page, sharing the RGB pixels across all answer regions."""
+    """按原尺寸解码一次，整页分区共用同一份 RGB 像素坐标。"""
     try:
-        from PIL import Image
-        with Image.open(io.BytesIO(image_bytes)) as source:
-            source.load()
+        with open_safe_image(image_bytes) as source:
             return source.convert("RGB")
     except ImportError as exc:
         raise ValueError("Pillow is required for ROI OCR") from exc

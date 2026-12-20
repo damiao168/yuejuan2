@@ -56,21 +56,22 @@ func TestSchoolManagementDoesNotExpandForeignAssignedSubmission(t *testing.T) {
 }
 
 func TestMemorySchoolScopeUsesStoredSchoolWithoutUpgradingOtherRoleNavigation(t *testing.T) {
+	const ownSchool = "11111111-1111-4111-8111-1111111111ab"
 	store := NewMemoryStore()
 	user := User{ID: "manager", TenantID: "tenant", Roles: []string{"school_admin", "grader"}, DataScope: map[string]any{
 		"school_admin": map[string]any{"scope": "school"},
 		"grader":       map[string]any{"scope": "exam_task", "school_id": "school-b", "exam_id": "exam-b"},
 	}}
-	store.AddUser(UserWithPassword{User: user, SchoolID: "school-a"})
+	store.AddUser(UserWithPassword{User: user, SchoolID: ownSchool})
 	scope, err := store.ResolveAccessScope(t.Context(), user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !scope.managesSchool("school-a") || scope.managesSchool("school-b") || scope.AllowsSchool("school-b") || scope.AllowsExam("exam-b") {
+	if !scope.managesSchool(ownSchool) || scope.managesSchool("school-b") || scope.AllowsSchool("school-b") || scope.AllowsExam("exam-b") {
 		t.Fatalf("navigation and school authority merged: %#v", scope)
 	}
 	args, err := (ExamCollectionAccess{Scope: &scope}).SQLArgs("tenant")
-	if err != nil || !reflect.DeepEqual(args[1], []string{"school-a"}) {
+	if err != nil || !reflect.DeepEqual(args[1], []string{ownSchool}) {
 		t.Fatalf("collection schools=%v err=%v", args, err)
 	}
 	boundary := ResourceBoundary{ResourceType: "submission", TenantID: "tenant", SchoolID: "school-b", ExamID: "exam-b", SubmissionID: "unassigned"}

@@ -2,12 +2,12 @@ package scorerelease
 
 import (
 	"context"
-	"math"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"edugrade-enterprise/services/api-gateway/internal/scoreunit"
 	"github.com/google/uuid"
 )
 
@@ -240,8 +240,10 @@ func normalizeRegrade(input *CreateRegradeInput) bool {
 		change.SubmissionID = strings.TrimSpace(change.SubmissionID)
 		change.QuestionID = strings.TrimSpace(change.QuestionID)
 		change.ReviewedGradeID = strings.TrimSpace(change.ReviewedGradeID)
-		if change.SubmissionID == "" || change.QuestionID != input.QuestionID || math.IsNaN(change.Score) || math.IsInf(change.Score, 0) ||
-			math.IsNaN(change.MaxScore) || math.IsInf(change.MaxScore, 0) || change.Score < 0 || change.MaxScore < 0 || change.Score > change.MaxScore {
+		// 复评发布只接收已入库的复核事实，分数应已符合成绩列的百分位精度。
+		score, scoreOK := scoreunit.FromStored(change.Score)
+		maximum, maxOK := scoreunit.FromStored(change.MaxScore)
+		if change.SubmissionID == "" || change.QuestionID != input.QuestionID || !scoreOK || !maxOK || score > maximum {
 			return false
 		}
 		key := change.SubmissionID + "\x00" + change.QuestionID

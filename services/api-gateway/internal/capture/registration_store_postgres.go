@@ -3,10 +3,12 @@ package capture
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"encoding/json"
 	"errors"
 	"strconv"
+
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
+	"edugrade-enterprise/services/api-gateway/internal/paper"
 )
 
 const (
@@ -205,22 +207,20 @@ func loadRegistrationPagesTx(ctx context.Context, tx *sql.Tx, tenantID, submissi
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	pages := []registrationPageRow{}
 	for rows.Next() {
 		var p registrationPageRow
 		var identityRaw []byte
 		if err = rows.Scan(&p.id, &p.submissionPageID, &p.assetID, &p.pageNo, &p.revision, &p.hash, &p.templateID, &p.templateHash, &p.explicitPageNo, &identityRaw); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		if err = json.Unmarshal(identityRaw, &p.identity); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		pages = append(pages, p)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
 	if err = rows.Close(); err != nil {
@@ -343,11 +343,11 @@ ORDER BY ast.version_no DESC LIMIT 7`, scope.tenantID, scope.examID, template.id
 	if fallbackErr != nil {
 		return nil, fallbackErr
 	}
+	defer fallbackRows.Close()
 	for fallbackRows.Next() {
 		var candidate registrationFallbackTemplate
 		var candidateLayout []byte
 		if fallbackErr = fallbackRows.Scan(&candidate.ID, &candidate.ContentHash, &candidate.Name, &candidate.VersionNo, &candidateLayout, &candidate.AssetID, &candidate.ContentType); fallbackErr != nil {
-			fallbackRows.Close()
 			return nil, fallbackErr
 		}
 		if json.Unmarshal(candidateLayout, &candidate.Layout) == nil && len(candidate.Layout.Pages) > 0 {
@@ -355,7 +355,6 @@ ORDER BY ast.version_no DESC LIMIT 7`, scope.tenantID, scope.examID, template.id
 		}
 	}
 	if fallbackErr = fallbackRows.Err(); fallbackErr != nil {
-		fallbackRows.Close()
 		return nil, fallbackErr
 	}
 	if fallbackErr = fallbackRows.Close(); fallbackErr != nil {
@@ -445,8 +444,20 @@ func (s *PostgresStore) GetRegistrationRun(ctx context.Context, tenantID, runID 
 	return scanRegistrationRun(s.db.QueryRowContext(ctx, `SELECT `+registrationColumns+` FROM page_registration_run WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, tenantID, runID))
 }
 
-func (s *PostgresStore) ListRegistrationRuns(ctx context.Context, tenantID, submissionPageID string) ([]RegistrationRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+registrationColumns+` FROM page_registration_run WHERE tenant_id=$1 AND submission_page_id=$2::uuid AND deleted_at IS NULL ORDER BY created_at DESC`, tenantID, submissionPageID)
+// ListRegistrationRuns 保留已失效的运行供查阅，软删除的运行退出列表。
+// 回调会改变处理状态和更新时间，续页比较创建时间和 ID，避免运行在翻页时换位。
+func (s *PostgresStore) ListRegistrationRuns(ctx context.Context, tenantID, submissionPageID string, after pagination.Cursor, limit int) ([]RegistrationRun, error) {
+	if limit < 1 || limit > capturePageMaxLimit+1 {
+		return nil, ErrInvalidInput
+	}
+	query := `SELECT ` + registrationColumns + ` FROM page_registration_run
+WHERE tenant_id=$1 AND submission_page_id=$2::uuid AND deleted_at IS NULL`
+	args := []any{tenantID, submissionPageID, limit}
+	if after.ID != "" {
+		query += ` AND (created_at, id) < ($4::timestamptz, $5::uuid)`
+		args = append(args, after.CreatedAt, after.ID)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY created_at DESC, id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -546,13 +557,24 @@ func (s *PostgresStore) ApplyRegistrationFailure(ctx context.Context, tenantID, 
 		return RegistrationRun{}, err
 	}
 	defer tx.Rollback()
+	out, err := s.applyRegistrationFailureInTx(ctx, tx, tenantID, runID, errorCode, errorDetail, retryable)
+	if err != nil {
+		return RegistrationRun{}, err
+	}
+	return out, tx.Commit()
+}
+
+func (s *PostgresStore) applyRegistrationFailureInTx(ctx context.Context, tx *sql.Tx, tenantID, runID, errorCode string, errorDetail map[string]any, retryable bool) (RegistrationRun, error) {
 	status := "terminal_error"
 	pageStatus := "needs_review"
 	if retryable {
 		status = "retryable_error"
 		pageStatus = "registration"
 	}
-	detail, _ := json.Marshal(errorDetail)
+	detail, err := json.Marshal(errorDetail)
+	if err != nil {
+		return RegistrationRun{}, err
+	}
 	out, err := scanRegistrationRun(tx.QueryRowContext(ctx, `UPDATE page_registration_run SET processing_status=$3,error_code=$4,error_detail=$5,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL RETURNING `+registrationColumns, tenantID, runID, status, errorCode, detail))
 	if err != nil {
 		return RegistrationRun{}, err
@@ -567,7 +589,7 @@ func (s *PostgresStore) ApplyRegistrationFailure(ctx context.Context, tenantID, 
 	if err = s.aggregateBatchTx(ctx, tx, tenantID, batchID); err != nil {
 		return RegistrationRun{}, err
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 const registrationColumns = `id::text,capture_page_id::text,submission_page_id::text,source_file_asset_id::text,template_id::text,template_content_hash,routing_mode,guard_report,page_no,processing_status,COALESCE(match_status,''),COALESCE(confidence,0),COALESCE(method,''),profile_version,source_to_template_matrix,template_to_source_matrix,feature_count,match_count,inlier_count,COALESCE(inlier_ratio,0),COALESCE(reprojection_error,0),COALESCE(registered_file_asset_id::text,''),COALESCE(runtime_task_id::text,''),COALESCE(error_code,''),created_at`

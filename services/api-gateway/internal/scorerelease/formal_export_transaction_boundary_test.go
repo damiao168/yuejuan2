@@ -137,20 +137,21 @@ func TestFormalExportSQLRejectsIncompleteFactsWithoutPartialFile(t *testing.T) {
 		scope     auth.AccessScope
 		commitErr error
 		want      error
+		committed bool
 	}{
-		{"missing exam", func(q []studentBatch50Step) []studentBatch50Step { q[0].rows = nil; return q[:1] }, auth.AccessScope{}, nil, ErrNotFound},
-		{"no school management", func(q []studentBatch50Step) []studentBatch50Step { return q[:1] }, auth.AccessScope{TenantID: "tenant", ActorID: "manager", ExamIDs: []string{examID}}, nil, ErrForbidden},
-		{"unpublished subject", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][4] = ""; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"draft subject", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][3] = "draft"; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"subject in another school", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][2] = "other-school"; return q[:2] }, auth.AccessScope{}, nil, ErrForbidden},
-		{"invalid published visibility", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][6] = []byte(`{"broken"`); return q[:2] }, auth.AccessScope{}, nil, nil},
-		{"no published subjects", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows = nil; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"published student outside roster", func(q []studentBatch50Step) []studentBatch50Step { q[2].rows[0][0] = true; return q[:3] }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"roster query failed", func(q []studentBatch50Step) []studentBatch50Step { q[3].err = failure; return q }, auth.AccessScope{}, nil, failure},
-		{"unknown subject in roster", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows[1][0] = "another-exam"; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"missing subject roster", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows = q[3].rows[:1]; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"historical identity differs", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows[1][6] = "current-class"; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete},
-		{"snapshot commit failure", func(q []studentBatch50Step) []studentBatch50Step { return q }, auth.AccessScope{}, failure, failure},
+		{"missing exam", func(q []studentBatch50Step) []studentBatch50Step { q[0].rows = nil; return q[:1] }, auth.AccessScope{}, nil, ErrNotFound, false},
+		{"no school management", func(q []studentBatch50Step) []studentBatch50Step { return q[:1] }, auth.AccessScope{TenantID: "tenant", ActorID: "manager", ExamIDs: []string{examID}}, nil, ErrForbidden, false},
+		{"unpublished subject", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][4] = ""; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"draft subject", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][3] = "draft"; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"subject in another school", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][2] = "other-school"; return q[:2] }, auth.AccessScope{}, nil, ErrForbidden, false},
+		{"invalid published visibility", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows[1][6] = []byte(`{"broken"`); return q[:2] }, auth.AccessScope{}, nil, nil, false},
+		{"no published subjects", func(q []studentBatch50Step) []studentBatch50Step { q[1].rows = nil; return q[:2] }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"published student outside roster", func(q []studentBatch50Step) []studentBatch50Step { q[2].rows[0][0] = true; return q[:3] }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"roster query failed", func(q []studentBatch50Step) []studentBatch50Step { q[3].err = failure; return q }, auth.AccessScope{}, nil, failure, false},
+		{"unknown subject in roster", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows[1][0] = "another-exam"; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"missing subject roster", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows = q[3].rows[:1]; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete, false},
+		{"historical identity differs", func(q []studentBatch50Step) []studentBatch50Step { q[3].rows[1][6] = "current-class"; return q }, auth.AccessScope{}, nil, errFormalExportIncomplete, true},
+		{"snapshot commit failure", func(q []studentBatch50Step) []studentBatch50Step { return q }, auth.AccessScope{}, failure, failure, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			scope := scenario.scope
@@ -162,7 +163,8 @@ func TestFormalExportSQLRejectsIncompleteFactsWithoutPartialFile(t *testing.T) {
 			if err == nil || scenario.want != nil && !errors.Is(err, scenario.want) || len(result.Content) != 0 || len(result.Pins) != 0 || result.Data != nil {
 				t.Fatalf("incomplete export exposed a partial file: result=%+v err=%v want=%v", result, err, scenario.want)
 			}
-			if probe.committed != (scenario.commitErr != nil) || probe.aborted != (scenario.commitErr == nil) {
+			// 跨科名册冲突由事务后的共享校验拦截，仍不能返回任何部分文件。
+			if probe.committed != scenario.committed || probe.aborted == scenario.committed {
 				t.Fatalf("failed export transaction mismatch: commit=%t rollback=%t err=%v", probe.committed, probe.aborted, err)
 			}
 		})

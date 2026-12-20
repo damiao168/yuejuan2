@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -120,7 +121,15 @@ func scoreSheetXML(sheet scoreSheet) string {
 // 文件写入内存完成后再交给审计和 HTTP 响应，避免失败时交付半个 ZIP。
 func buildScoreWorkbook(sheets []scoreSheet, properties map[string]string) ([]byte, error) {
 	var buffer bytes.Buffer
-	archive := zip.NewWriter(&buffer)
+	if err := writeScoreWorkbook(&buffer, sheets, properties); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
+// 后台导出直接写临时文件，HTTP 兼容入口仍在文件编码成功后才返回。
+func writeScoreWorkbook(output io.Writer, sheets []scoreSheet, properties map[string]string) error {
+	archive := zip.NewWriter(output)
 	write := func(name, content string) error {
 		file, err := archive.Create(name)
 		if err != nil {
@@ -140,7 +149,7 @@ func buildScoreWorkbook(sheets []scoreSheet, properties map[string]string) ([]by
 		fmt.Fprintf(&relations, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>`, id, id)
 		fmt.Fprintf(&names, `<definedName name="_xlnm.Print_Titles" localSheetId="%d">'%s'!$1:$3</definedName>`, index, spreadsheetText(strings.ReplaceAll(sheet.Name, "'", "''")))
 		if err := write(fmt.Sprintf("xl/worksheets/sheet%d.xml", id), scoreSheetXML(sheet)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	types.WriteString(`</Types>`)
@@ -175,11 +184,8 @@ func buildScoreWorkbook(sheets []scoreSheet, properties map[string]string) ([]by
 	for _, name := range namesSorted {
 		content := files[name]
 		if err := write(name, content); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if err := archive.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
+	return archive.Close()
 }

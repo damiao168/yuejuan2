@@ -7,18 +7,18 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
+	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 )
 
 const rubricDraftJobColumns = `payload,status,lease_token,lease_until,available_at,updated_at`
 
-func scanRubricDraftJob(scanner interface{ Scan(...any) error }) (rubricDraftJobRecord, error) {
+func scanRubricDraftJob(scanner interface{ Scan(...any) error }, extra ...any) (rubricDraftJobRecord, error) {
 	var record rubricDraftJobRecord
 	var payload []byte
 	var status, token string
 	var lease sql.NullTime
 	var available, updated time.Time
-	err := scanner.Scan(&payload, &status, &token, &lease, &available, &updated)
+	err := scanner.Scan(append([]any{&payload, &status, &token, &lease, &available, &updated}, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, ErrNotFound
 	}
@@ -46,14 +46,20 @@ func (s *PostgresStore) createRubricDraftJob(ctx context.Context, record rubricD
 	if archived || (stage != "draft" && stage != "configured") {
 		return RubricDraftJob{}, ErrExamFrozen
 	}
-	// 所有副本在同一事务中完成去重、排队额度检查和创建，重复点击不会重复付费。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(674218518)`); err != nil {
+	// 教师的 20 条排队额度横跨考试。锁定该教师的账户行，同一教师的去重、计数和入队一起提交。
+	var actor string
+	err = tx.QueryRowContext(ctx, `SELECT id::text FROM app_user WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE`, record.TenantID, record.ActorID).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RubricDraftJob{}, ErrNotFound
+	}
+	if err != nil {
 		return RubricDraftJob{}, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+rubricDraftJobColumns+` FROM question_rubric_draft_job WHERE tenant_id=$1 AND actor_id=$2 AND (question_id=$3 OR request_id=$4) ORDER BY created_at DESC`, record.TenantID, record.ActorID, record.Job.QuestionID, record.Job.RequestID)
 	if err != nil {
 		return RubricDraftJob{}, err
 	}
+	defer rows.Close()
 	var records []rubricDraftJobRecord
 	for rows.Next() {
 		item, scanErr := scanRubricDraftJob(rows)
@@ -89,6 +95,16 @@ func (s *PostgresStore) createRubricDraftJob(ctx context.Context, record rubricD
 	if err != nil {
 		return RubricDraftJob{}, err
 	}
+	// 运行时只保存考试引用，建议、权限快照和模型信息仍由量规领域表保管。
+	_, err = workerruntime.CreateTaskInTx(ctx, tx, record.TenantID, record.ActorID, workerruntime.CreateTaskInput{
+		TaskType: workerruntime.RubricDraftTaskType, QueueName: workerruntime.RubricDraftQueue,
+		SourceType: workerruntime.RubricDraftSourceType, SourceID: record.Job.ID,
+		Payload: map[string]any{"exam_id": record.Job.ExamID}, PayloadSchemaVersion: "rubric-draft.v1",
+		IdempotencyKey: "rubric-draft:" + record.Job.ID, MaxAttempts: 3, RetryBackoffSeconds: 5,
+	})
+	if err != nil {
+		return RubricDraftJob{}, err
+	}
 	return record.Job, tx.Commit()
 }
 
@@ -112,23 +128,24 @@ func (s *PostgresStore) listRubricDraftJobs(ctx context.Context, tenantID, actor
 }
 
 func (s *PostgresStore) getRubricDraftJob(ctx context.Context, tenantID, actorID, examID, id string) (rubricDraftJobRecord, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return rubricDraftJobRecord{}, err
-	}
-	defer tx.Rollback()
-	_, archived, err := lockRubricDraftExamTx(ctx, tx, tenantID, examID)
-	if err != nil {
-		return rubricDraftJobRecord{}, err
-	}
-	record, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `SELECT `+rubricDraftJobColumns+` FROM question_rubric_draft_job WHERE tenant_id=$1 AND actor_id=$2 AND exam_id=$3 AND id=$4`, tenantID, actorID, examID, id))
+	// 单条查询同时读取任务和归档状态。轮询使用同一个已提交快照，不占用归档或任务写入所用的锁。
+	var archived bool
+	row := s.db.QueryRowContext(ctx, `
+SELECT j.payload,j.status,j.lease_token,j.lease_until,j.available_at,j.updated_at,
+  e.archived_at IS NOT NULL OR e.status='archived'
+    OR COALESCE(parent.archived_at IS NOT NULL OR parent.status='archived',false)
+FROM question_rubric_draft_job j
+JOIN exam e ON e.tenant_id=j.tenant_id AND e.id=j.exam_id
+LEFT JOIN exam_session parent ON parent.tenant_id=e.tenant_id AND parent.id=e.exam_session_id
+WHERE j.tenant_id=$1 AND j.actor_id=$2 AND j.exam_id=$3 AND j.id=$4 AND e.deleted_at IS NULL`, tenantID, actorID, examID, id)
+	record, err := scanRubricDraftJob(row, &archived)
 	if err != nil {
 		return record, err
 	}
 	if archived {
 		record.Job.Status, record.Job.Result, record.Job.Error = "stale", nil, "考试已归档，不能采用该建议"
 	}
-	return record, tx.Commit()
+	return record, nil
 }
 
 func (s *PostgresStore) cancelRubricDraftJob(ctx context.Context, tenantID, actorID, examID, id string) (RubricDraftJob, error) {
@@ -144,82 +161,30 @@ func (s *PostgresStore) cancelRubricDraftJob(ctx context.Context, tenantID, acto
 	if archived {
 		return RubricDraftJob{}, ErrExamFrozen
 	}
-	// 取消运行任务只禁止采用结果，调用结束前仍计入并发，以免连续取消绕过上限。
-	record, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `UPDATE question_rubric_draft_job SET status=CASE WHEN status='queued' THEN 'cancelled' WHEN status='running' THEN 'cancelling' ELSE status END,updated_at=now() WHERE tenant_id=$1 AND actor_id=$2 AND exam_id=$3 AND id=$4 RETURNING `+rubricDraftJobColumns, tenantID, actorID, examID, id))
+	record, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `SELECT `+rubricDraftJobColumns+`
+FROM question_rubric_draft_job WHERE tenant_id=$1 AND actor_id=$2 AND exam_id=$3 AND id=$4 FOR UPDATE`, tenantID, actorID, examID, id))
 	if err != nil {
 		return RubricDraftJob{}, err
 	}
+	switch record.Job.Status {
+	case "queued":
+		runtimeID, err := rubricDraftTaskID(ctx, tx, tenantID, id)
+		if err != nil {
+			return RubricDraftJob{}, err
+		}
+		if _, err = workerruntime.SettleRubricDraftTaskInTx(ctx, tx, tenantID, runtimeID, "", workerruntime.StatusCancelled, "", time.Time{}); err != nil {
+			return RubricDraftJob{}, err
+		}
+		record.Job.Status = "cancelled"
+	case "running":
+		// 取消运行任务只禁止采用结果。调用返回前保留占位，连续取消也不能增加付费并发。
+		record.Job.Status = "cancelling"
+	}
+	if err := tx.QueryRowContext(ctx, `UPDATE question_rubric_draft_job SET status=$3,updated_at=clock_timestamp()
+WHERE tenant_id=$1 AND id=$2 RETURNING updated_at`, tenantID, id, record.Job.Status).Scan(&record.Job.UpdatedAt); err != nil {
+		return RubricDraftJob{}, err
+	}
 	return record.Job, tx.Commit()
-}
-
-func (s *PostgresStore) claimRubricDraftJob(ctx context.Context, lease time.Duration, id string) (*rubricDraftJobRecord, error) {
-	if err := s.cleanupExpiredRubricDraftJobs(ctx); err != nil {
-		return nil, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	// 此入口仅由进程维护上下文调用；共享领取锁覆盖跨租户的全局计数与占位。
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(674218519)`); err != nil {
-		return nil, err
-	}
-	var running, local int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE j.local_model) FROM question_rubric_draft_job j
-JOIN exam e ON e.tenant_id=j.tenant_id AND e.id=j.exam_id
-LEFT JOIN exam_session parent ON parent.tenant_id=e.tenant_id AND parent.id=e.exam_session_id
-WHERE j.status IN ('running','cancelling') AND e.archived_at IS NULL AND e.status<>'archived'
-  AND COALESCE(parent.archived_at IS NULL AND parent.status<>'archived',true)`).Scan(&running, &local); err != nil {
-		return nil, err
-	}
-	if running >= RubricDraftConcurrency {
-		return nil, tx.Commit()
-	}
-	// 先选择候选身份，再锁考试和任务；全局领取锁让其他副本不能同时占用该候选。
-	var tenantID, examID, jobID string
-	err = tx.QueryRowContext(ctx, `SELECT j.tenant_id::text,j.exam_id::text,j.id::text FROM question_rubric_draft_job j
-JOIN exam e ON e.tenant_id=j.tenant_id AND e.id=j.exam_id
-LEFT JOIN exam_session parent ON parent.tenant_id=e.tenant_id AND parent.id=e.exam_session_id
-WHERE j.status='queued' AND j.available_at<=now() AND (NOT j.local_model OR $1=0) AND ($2='' OR j.id::text=$2)
-  AND e.archived_at IS NULL AND e.status<>'archived' AND COALESCE(parent.archived_at IS NULL AND parent.status<>'archived',true)
-ORDER BY j.created_at,j.id LIMIT 1`, local, id).Scan(&tenantID, &examID, &jobID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, tx.Commit()
-	}
-	if err != nil {
-		return nil, err
-	}
-	_, archived, err := lockRubricDraftExamTx(ctx, tx, tenantID, examID)
-	if err != nil {
-		return nil, err
-	}
-	if archived {
-		return nil, tx.Commit()
-	}
-	record, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `SELECT `+rubricDraftJobColumns+` FROM question_rubric_draft_job
-WHERE tenant_id=$1 AND id=$2 AND status='queued' FOR UPDATE`, tenantID, jobID))
-	if errors.Is(err, ErrNotFound) {
-		return nil, tx.Commit()
-	}
-	if err != nil {
-		return nil, err
-	}
-	record.Job.Status, record.Job.UpdatedAt = "running", time.Now().UTC()
-	record.Job.Attempt++
-	record.LeaseToken, record.LeaseUntil = uuid.NewString(), time.Now().UTC().Add(lease)
-	payload, err := json.Marshal(record)
-	if err != nil {
-		return nil, err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE question_rubric_draft_job SET status='running',payload=$2,lease_token=$3,lease_until=$4,updated_at=now() WHERE id=$1`, record.Job.ID, payload, record.LeaseToken, record.LeaseUntil)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &record, nil
 }
 
 func (s *PostgresStore) finishRubricDraftJob(ctx context.Context, record rubricDraftJobRecord, status string, result *MathRubricDraftResponse, message string, retryAt time.Time) error {
@@ -235,25 +200,58 @@ func (s *PostgresStore) finishRubricDraftJob(ctx context.Context, record rubricD
 	if archived {
 		return ErrExamFrozen
 	}
-	current, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `SELECT `+rubricDraftJobColumns+` FROM question_rubric_draft_job WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND lease_until>now() AND status IN ('running','cancelling') FOR UPDATE`, record.TenantID, record.Job.ID, record.LeaseToken))
+	current, err := scanRubricDraftJob(tx.QueryRowContext(ctx, `SELECT `+rubricDraftJobColumns+` FROM question_rubric_draft_job WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND status IN ('running','cancelling') FOR UPDATE`, record.TenantID, record.Job.ID, record.LeaseToken))
 	if errors.Is(err, ErrNotFound) {
 		return ErrConflict
 	}
 	if err != nil {
 		return err
 	}
+	// now() 固定在事务开始时。若等待写锁期间租约到期，必须拒绝该执行者的回调。
+	var finishedAt time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&finishedAt); err != nil {
+		return err
+	}
+	if !finishedAt.Before(current.LeaseUntil) {
+		return ErrConflict
+	}
 	if current.Job.Status == "cancelling" {
 		status, result, message = "cancelled", nil, ""
+		// 取消优先于模型限流后的重试，结算时一并清除待重试时间。
+		retryAt = time.Time{}
+	}
+	runtimeID, err := rubricDraftTaskID(ctx, tx, record.TenantID, record.Job.ID)
+	if err != nil {
+		return err
+	}
+	runtimeStatus, errorCode := status, ""
+	switch status {
+	case "stale":
+		runtimeStatus, errorCode = workerruntime.StatusCancelled, "rubric_draft_stale"
+	case "queued":
+		errorCode = "rubric_draft_rate_limited"
+	case "failed":
+		errorCode = "rubric_draft_failed"
+	}
+	// 同一事务结算运行时尝试、业务建议和并发占位。一笔写失败时仍保留原租约与占位。
+	_, err = workerruntime.SettleRubricDraftTaskInTx(ctx, tx, record.TenantID, runtimeID, record.LeaseToken, runtimeStatus, errorCode, retryAt)
+	if errors.Is(err, workerruntime.ErrLeaseExpired) || errors.Is(err, workerruntime.ErrLeaseMismatch) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
 	}
 	current.Job.Status, current.Job.Result, current.Job.Error = status, result, message
+	current.LeaseToken, current.LeaseUntil = "", time.Time{}
 	payload, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
 	if retryAt.IsZero() {
-		retryAt = time.Now().UTC()
+		retryAt = finishedAt
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE question_rubric_draft_job SET status=$2,payload=$3,lease_token='',lease_until=NULL,available_at=$4,updated_at=now() WHERE id=$1`, record.Job.ID, status, payload, retryAt)
+	_, err = tx.ExecContext(ctx, `UPDATE question_rubric_draft_job SET status=$2,payload=$3,lease_token='',lease_until=NULL,
+execution_slot=NULL,available_at=$4,updated_at=$5 WHERE id=$1`, record.Job.ID, status, payload, retryAt, finishedAt)
 	if err != nil {
 		return err
 	}

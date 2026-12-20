@@ -5,7 +5,7 @@ import { createExamSession, recoverExamSessionCommand, type ExamSessionPayload }
 import { listExamTemplates, type ExamTemplate } from "../../../api/examTemplates";
 import { listClasses, listGrades, listSchools, type Grade, type School, type SchoolClass } from "../../../api/org";
 import type { SessionUser } from "../../../auth/session";
-import { ErrorState, LoadingState } from "../../../components/PageState";
+import { ErrorState, LoadingState } from "../../../components/common/PageState";
 import { initialCreateExamDraft } from "./createExamDraft";
 import { CreateExamComposer } from "./CreateExamComposer";
 import { createExamFieldId, type CreateExamValidationIssue, validateCreateExam } from "./createExamValidation";

@@ -1,6 +1,6 @@
 import { Alert, Button, List, Select, Spin } from "antd";
 import { MousePointer2 } from "lucide-react";
-import { StatusTag } from "../../../components/StatusTag";
+import { StatusTag } from "../../../components/common/StatusTag";
 import { calibrationSessionTitle, calibrationStatusLabel, calibrationStatusTone } from "./OMRCalibrationLabels";
 import type { TemplateOMRView } from "./templateViewTypes";
 

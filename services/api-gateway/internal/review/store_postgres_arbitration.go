@@ -3,10 +3,11 @@ package review
 import (
 	"context"
 	"database/sql"
-	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
 	"errors"
-	"math"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/commandreceipt"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 func (s *PostgresStore) CreateArbitrationTask(ctx context.Context, tenantID string, actorID string, input CreateArbitrationTaskInput) (ArbitrationTask, error) {
@@ -42,14 +43,17 @@ func (s *PostgresStore) CreateArbitrationTask(ctx context.Context, tenantID stri
 	if !firstOK || !secondOK {
 		return ArbitrationTask{}, ErrInvalidTransition
 	}
-	diff := math.Abs(first.Score - second.Score)
+	diff := doubleMarkScoreDifference(first.Score, second.Score)
 	if diff <= session.Threshold {
 		return ArbitrationTask{}, ErrInvalidTransition
 	}
-	policy, _ := s.effectivePolicyTx(ctx, tx, tenantID, session.ExamID, session.QuestionID)
+	allowSameArbitrator, err := s.arbitrationAllowsSameReviewerTx(ctx, tx, tenantID, session)
+	if err != nil {
+		return ArbitrationTask{}, err
+	}
 	task, err := s.createArbitrationTaskTx(ctx, tx, tenantID, actorID, session, ArbitrationTask{
 		FirstScore: first.Score, SecondScore: second.Score, DifferenceReason: input.DifferenceReason,
-		AssignedTo: input.AssignedTo, AllowSameArbitrator: policy.AllowSameArbitrator,
+		AssignedTo: input.AssignedTo, AllowSameArbitrator: allowSameArbitrator,
 	})
 	if err != nil {
 		return ArbitrationTask{}, err
@@ -57,7 +61,7 @@ func (s *PostgresStore) CreateArbitrationTask(ctx context.Context, tenantID stri
 	if _, err := tx.ExecContext(ctx, `
 UPDATE double_mark_session
 SET status = 'needs_arbitration', score_difference = $3, arbitration_task_id = $4::uuid, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, session.ID, diff, task.ID); err != nil {
 		return ArbitrationTask{}, err
 	}
@@ -68,6 +72,25 @@ WHERE tenant_id = $1 AND id::text = $2
 }
 
 func (s *PostgresStore) ListArbitrationTasks(ctx context.Context, tenantID string, filter ArbitrationFilter) ([]ArbitrationTask, error) {
+	assignee, validAssignee := db.OptionalCanonicalUUIDFilter(filter.AssignedTo)
+	exam, validExam := db.OptionalCanonicalUUIDFilter(filter.ExamID)
+	if !validAssignee || !validExam {
+		return []ArbitrationTask{}, nil
+	}
+	// 旧查询把空 actor 与未分派任务相匹配；非空无效 actor 不能走这条分支。
+	matchUnassigned := filter.ScopeActorID == ""
+	scopeActor, validScopeActor := db.OptionalCanonicalUUIDFilter(filter.ScopeActorID)
+	if !validScopeActor {
+		scopeActor = nil
+	}
+	cursor, validCursor := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	cursorPredicate := `AND ($6::uuid IS NULL OR (created_at, id) < ($5, $6::uuid))`
+	orderBy := `ORDER BY created_at DESC, id DESC`
+	if !validCursor {
+		// 旧游标可以携带任意非空文本；仅该兼容路径保留同时间记录的文本排序和比较。
+		cursorPredicate = `AND (created_at < $5 OR (created_at = $5 AND id::text < $6))`
+		orderBy = `ORDER BY created_at DESC, id::text DESC`
+	}
 	scopeMode := filter.ScopeMode
 	if scopeMode == "" {
 		scopeMode = "tenant"
@@ -75,21 +98,21 @@ func (s *PostgresStore) ListArbitrationTasks(ctx context.Context, tenantID strin
 	rows, err := s.db.QueryContext(ctx, arbitrationSelect()+`
 WHERE arbitration_task.tenant_id = $1 AND arbitration_task.deleted_at IS NULL
   AND ($2 = '' OR ($2 = 'active' AND status IN ('pending', 'assigned')) OR status = $2)
-  AND ($3 = '' OR COALESCE(assigned_to::text, '') = $3)
-  AND ($4 = '' OR exam_id::text = $4)
-  AND ($6 = '' OR created_at < $5 OR (created_at = $5 AND id::text < $6))
+  AND ($3::uuid IS NULL OR assigned_to = $3::uuid)
+  AND ($4::uuid IS NULL OR exam_id = $4::uuid)
+  `+cursorPredicate+`
   AND (
     $8 IN ('platform', 'tenant')
-    OR ($8 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = arbitration_task.tenant_id AND e.id = arbitration_task.exam_id AND e.school_id::text = ANY(string_to_array(NULLIF($9, ''), ','))))
-    OR ($8 = 'class' AND exam_id::text = ANY(string_to_array(NULLIF($10, ''), ',')))
-    OR ($8 = 'assigned' AND (COALESCE(assigned_to::text, '') = $11 OR id::text = ANY(string_to_array(NULLIF($12, ''), ','))))
+    OR ($8 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = arbitration_task.tenant_id AND e.id = arbitration_task.exam_id AND e.school_id = ANY(string_to_array(NULLIF($9, ''), ',')::uuid[])))
+    OR ($8 = 'class' AND exam_id = ANY(string_to_array(NULLIF($10, ''), ',')::uuid[]))
+    OR ($8 = 'assigned' AND (assigned_to = $11::uuid OR ($13 AND assigned_to IS NULL) OR id = ANY(string_to_array(NULLIF($12, ''), ',')::uuid[])))
   )
-ORDER BY created_at DESC, id::text DESC
+`+orderBy+`
 LIMIT NULLIF($7, 0)
-`, tenantID, filter.Status, filter.AssignedTo, filter.ExamID,
-		filter.CursorCreatedAt, filter.CursorID, filter.Limit,
-		scopeMode, strings.Join(filter.ScopeSchoolIDs, ","), strings.Join(filter.ScopeExamIDs, ","),
-		filter.ScopeActorID, strings.Join(filter.ScopeTaskIDs, ","))
+`, tenantID, filter.Status, assignee, exam,
+		filter.CursorCreatedAt, cursor, filter.Limit,
+		scopeMode, strings.Join(db.CanonicalUUIDFilters(filter.ScopeSchoolIDs), ","), strings.Join(db.CanonicalUUIDFilters(filter.ScopeExamIDs), ","),
+		scopeActor, strings.Join(db.CanonicalUUIDFilters(filter.ScopeTaskIDs), ","), matchUnassigned)
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +129,11 @@ LIMIT NULLIF($7, 0)
 }
 
 func (s *PostgresStore) GetArbitrationTask(ctx context.Context, tenantID string, id string) (ArbitrationTask, error) {
+	if !db.IsCanonicalUUID(id) {
+		return ArbitrationTask{}, ErrNotFound
+	}
 	task, err := scanArbitration(s.db.QueryRowContext(ctx, arbitrationSelect()+`
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 `, tenantID, id))
 	if err != nil {
 		return ArbitrationTask{}, err
@@ -135,6 +161,9 @@ func (s *PostgresStore) AssignArbitrationTask(ctx context.Context, tenantID stri
 	if input.AssignedTo == "" || input.ExpectedRevision <= 0 {
 		return ArbitrationTask{}, ErrInvalidInput
 	}
+	if !db.IsCanonicalUUID(id) {
+		return ArbitrationTask{}, ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ArbitrationTask{}, err
@@ -144,7 +173,7 @@ func (s *PostgresStore) AssignArbitrationTask(ctx context.Context, tenantID stri
 		return ArbitrationTask{}, err
 	}
 	task, err := scanArbitration(tx.QueryRowContext(ctx, arbitrationSelect()+`
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -165,7 +194,7 @@ FOR UPDATE
 	task, err = scanArbitration(tx.QueryRowContext(ctx, `
 UPDATE arbitration_task
 SET assigned_to = $3::uuid, status = 'assigned', revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $4
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $4
 RETURNING id::text, tenant_id::text, double_mark_session_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code,
   first_reviewer_id::text, second_reviewer_id::text, first_score::float8, second_score::float8,
@@ -229,12 +258,15 @@ func (s *PostgresStore) SubmitArbitration(ctx context.Context, tenantID string, 
 }
 
 func (s *PostgresStore) prepareArbitrationSubmissionTx(ctx context.Context, tx *sql.Tx, tenantID, id, arbitratorID string, input SubmitArbitrationInput) (sql.NullString, ArbitrationTask, DoubleMarkSession, error) {
+	if !db.IsCanonicalUUID(id) {
+		return sql.NullString{}, ArbitrationTask{}, DoubleMarkSession{}, ErrNotFound
+	}
 	scoringRunID, err := lockScoringRunForArbitrationTx(ctx, tx, tenantID, id)
 	if err != nil {
 		return scoringRunID, ArbitrationTask{}, DoubleMarkSession{}, err
 	}
 	task, err := scanArbitration(tx.QueryRowContext(ctx, arbitrationSelect()+`
-WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 FOR UPDATE
 `, tenantID, id))
 	if err != nil {
@@ -276,7 +308,7 @@ func submitArbitrationTaskTx(ctx context.Context, tx *sql.Tx, tenantID, id, arbi
 UPDATE arbitration_task
 SET assigned_to = $3::uuid, status = 'submitted', final_score = $4, reason = $5, student_feedback = $6,
     revision = revision + 1, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2 AND revision = $7
+WHERE tenant_id = $1 AND id = $2::uuid AND revision = $7
 RETURNING id::text, tenant_id::text, double_mark_session_id::text, exam_id::text, question_id::text, question_no,
   answer_segment_id::text, submission_id::text, anonymous_code,
   first_reviewer_id::text, second_reviewer_id::text, first_score::float8, second_score::float8,
@@ -298,7 +330,7 @@ func (s *PostgresStore) completeArbitrationSessionTx(ctx context.Context, tx *sq
 	if _, err := tx.ExecContext(ctx, `
 UPDATE double_mark_session
 SET status = 'arbitrated', final_grade_id = $3::uuid, arbitration_task_id = $4::uuid, updated_at = now()
-WHERE tenant_id = $1 AND id::text = $2
+WHERE tenant_id = $1 AND id = $2::uuid
 `, tenantID, session.ID, finalGrade.ID, finalGrade.ArbitrationTaskID); err != nil {
 		return err
 	}

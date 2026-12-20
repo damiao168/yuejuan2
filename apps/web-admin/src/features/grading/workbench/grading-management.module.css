@@ -1,0 +1,88 @@
+.managementNav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; border-bottom: 1px solid #e5e9ef; padding-bottom: 12px; }
+.managementNav :global(.ant-btn) { height: 40px; padding-inline: 18px; font-size: 15px; }
+.managementNav :global(.is-active) { color: #1677ff; background: #edf4ff; font-weight: 600; }
+.managementSettings { margin-left: auto; }
+.management :global(.grading-overview) { padding: 28px 32px; border: 1px solid #e5e9ef; border-radius: 8px; background: #fff; }
+.focusHeading { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+.focusHeading h1 { margin: 0 0 10px; color: #132d4a; font-size: 26px; line-height: 1.4; font-weight: 650; }
+.focusHeading p { margin: 0; color: #66788c; }
+.nextActions { border-top: 1px solid #e9edf2; }
+.nextActions > div { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 18px 0; border-bottom: 1px solid #e9edf2; }
+.nextActionEnd { display: flex; align-items: center; gap: 24px; flex-shrink: 0; }
+.nextActionEnd > span { color: #53677f; font-size: 15px; min-width: 64px; text-align: right; }
+.nextActionEnd :global(.ant-btn) { min-width: 104px; }
+.resultsWorkspace, .settingsWorkspace { min-width: 0; padding: 28px; background: #fff; border: 1px solid #e5e9ef; border-radius: 8px; }
+.resultsHeading { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 24px; }
+.resultsHeading h1, .settingsWorkspace h1 { font-size: 24px; margin: 0 0 8px; color: #17314f; }
+.resultsHeading p { margin: 0; color: #6b7b8e; }
+.resultsWorkspace :global(.automation-result-filters) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.resultsWorkspace :global(.automation-result-filters) :global(.ant-select) { min-width: 140px; }
+.resultsWorkspace :global(.automation-result-filters) :global(.ant-input-affix-wrapper) { width: 240px; }
+.resultsTools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; color: #6b7b8e; font-size: 13px; }
+.resultsWorkspace :global(.automation-result-cell) > span { white-space: normal; }
+.settingItem { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 24px 0; border-bottom: 1px solid #e9edf2; }
+.settingItem h2 { margin: 0 0 8px; color: #17314f; font-size: 17px; }
+.settingItem p { margin: 0; color: #6b7b8e; }
+.answerDetail { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; padding-bottom: 24px; }
+.answerDetail > div:last-child { grid-column: 1 / -1; }
+.answerDetail > div > strong { display: block; margin-bottom: 8px; color: #6b7b8e; font-size: 13px; }
+.nextActions strong { font-size: 17px; color: #17314f; }
+.nextActions p { margin: 7px 0 0; color: #6b7b8e; font-size: 14px; }
+.nextActions > div > span { flex-shrink: 0; font-size: 20px; font-weight: 600; color: #17314f; }
+.focusActions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 26px; }
+.overviewSecondary { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-top: 28px; color: #68788b; }
+.options summary { padding: 6px 10px; cursor: pointer; }
+.options[open] :global(.ant-space) { padding: 12px 0; }
+.management :global(.grading-management-workspace) { display: block; height: auto; overflow: visible; }
+.assignmentWorkspace { background: #fff; border: 1px solid #e5e9ef; border-radius: 8px; padding: 28px; }
+.assignmentWorkspace > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+.assignmentWorkspace > header > :global(.ant-btn) { flex-shrink: 0; }
+/* 共享表格样式会强制缩至容器宽度；分配表保留列宽，由内部容器承接窄屏横向滚动。 */
+.assignmentWorkspace :global(.responsive-desktop-table) table { min-width: max(100%, 760px) !important; max-width: none; }
+.assignmentWorkspace h1 { font-size: 24px; margin: 0 0 7px; color: #17314f; }
+.assignmentWorkspace > header p { color: #6b7b8e; margin: 0; }
+.assignmentFilters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 24px 0 18px; }
+.assignmentFilters > :global(.ant-select) { min-width: 140px; }
+.assignmentFilters > :global(.ant-input-affix-wrapper) { width: 220px; }
+.assignmentFooter { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; padding-top: 22px; margin-top: 12px; border-top: 1px solid #e9edf2; }
+.assignmentQuestion { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.assignmentQuestion > span { color: #53677f; font-variant-numeric: tabular-nums; }
+.assignmentQuestion > small { flex-basis: 100%; color: #6b7b8e; }
+.assignmentAnswer { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.assignmentAnswer > span { color: #6b7b8e; font-size: 12px; }
+.assignmentStatus { display: flex; flex-direction: column; gap: 4px; }
+.assignmentStatus strong { color: #17314f; font-weight: 500; }
+.assignmentStatus span { color: #6b7b8e; font-size: 12px; }
+.viewAnswer { white-space: nowrap; padding-inline: 8px; }
+.reviewerWorkspace { padding: 28px; background: #fff; border: 1px solid #e5e9ef; border-radius: 8px; }
+.reviewerWorkspace h1 { font-size: 24px; }
+.reviewerRow { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(160px, 2fr) 130px 48px; align-items: center; gap: 28px; padding: 20px 0; border-top: 1px solid #e9edf2; color: #17314f; }
+.reviewerRow > div:first-child { display: flex; flex-direction: column; gap: 6px; }
+.reviewerRow > div:first-child span { color: #6b7b8e; font-size: 13px; }
+.reviewerRow > strong { text-align: right; }
+/* 单题详情只占独立抽屉；主体不再随参考解答高度向下延伸。 */
+.inspectionDrawer :global(.grading-main) { min-width: 0; height: auto; overflow: visible; }
+.inspectionDrawer :global(.grading-panels) { grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); grid-template-areas: "answer inspector"; }
+.inspectionDrawer :global(.grading-answer-viewport) { min-height: 420px; }
+/* 证据由多个可折叠块组成，不能沿用旧固定两行网格把建议分推到屏幕外。 */
+.inspectionDrawer :global(.grading-inspector), .teacherSimple :global(.grading-inspector) { display: flex; flex-direction: column; gap: 12px; overflow: visible; }
+.inspectionDrawer :global(.grading-reason-banner) { padding: 12px 16px; margin-bottom: 16px; }
+/* 教师任务列表放进抽屉后，正文必须占满原来的两列，避免答卷被压缩到旧列表宽度。 */
+.teacherSimple :global(.grading-workspace) { grid-template-columns: minmax(0, 1fr); }
+.taskTools { padding: 16px; border-bottom: 1px solid #e9edf2; }
+.taskSecondary { padding: 16px; border-top: 1px solid #e9edf2; display: grid; gap: 16px; }
+.taskSecondary h3 { margin: 0; font-size: 15px; color: #17314f; }
+.taskSecondary p { margin: 6px 0 0; font-size: 12px; color: #6b7b8e; }
+@media (max-width: 800px) {
+  .managementNav :global(.ant-btn) { padding-inline: 12px; }
+  .resultsWorkspace, .settingsWorkspace { padding: 20px 16px; }
+  .nextActionEnd { gap: 10px; }
+  .management :global(.grading-overview) { padding: 24px 20px; }
+  .assignmentWorkspace { padding: 20px 16px; }
+  .reviewerWorkspace { padding: 20px 16px; }
+  .reviewerRow { grid-template-columns: minmax(0, 1fr) 100px; gap: 14px; }
+  .reviewerRow :global(.ant-progress) { grid-column: 1 / -1; grid-row: 2; }
+  .reviewerRow > strong { display: none; }
+  .focusHeading h1 { font-size: 22px; }
+  .inspectionDrawer :global(.grading-panels) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "answer" "inspector"; }
+}

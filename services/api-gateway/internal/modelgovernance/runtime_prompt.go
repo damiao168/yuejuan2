@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/httpx"
 )
 
 const maxRuntimePromptResponseBytes int64 = 512 * 1024
@@ -48,7 +50,7 @@ func NewHTTPRuntimePromptSource(baseURL string, token string, timeout time.Durat
 	return &HTTPRuntimePromptSource{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   token,
-		client:  &http.Client{Timeout: timeout},
+		client:  httpx.NewInternalServiceClient(timeout),
 	}
 }
 

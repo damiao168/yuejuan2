@@ -60,16 +60,15 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 	if err != nil {
 		return ExportResult{}, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var subject reportSubject
 		if err = rows.Scan(&subject.ID, &subject.Code, &subject.SchoolID); err != nil {
-			rows.Close()
 			return ExportResult{}, err
 		}
 		data.Subjects = append(data.Subjects, subject)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return ExportResult{}, err
 	}
 	rows.Close()
@@ -86,13 +85,13 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 	if err != nil {
 		return ExportResult{}, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var entry reportEntry
 		var subjectID, state string
 		var total, maximum sql.NullFloat64
 		var valid bool
 		if err = rows.Scan(&subjectID, &entry.StudentID, &entry.StudentNo, &entry.Name, &entry.Cohort, &entry.GradeID, &entry.GradeName, &entry.ClassID, &entry.ClassName, &state, &total, &maximum, &valid); err != nil {
-			rows.Close()
 			return ExportResult{}, err
 		}
 		entry.Status = state
@@ -102,13 +101,11 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 		}
 		index, ok := indices[subjectID]
 		if !ok {
-			rows.Close()
 			return ExportResult{}, ErrInvalidInput
 		}
 		data.Subjects[index].Entries = append(data.Subjects[index].Entries, entry)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return ExportResult{}, err
 	}
 	rows.Close()
@@ -126,7 +123,7 @@ ORDER BY subject,id`, scope.TenantID, examID, sessionID)
 const examReportEntriesSQL = `WITH latest_final AS (
  SELECT DISTINCT ON (fg.answer_segment_id) fg.* FROM final_grade fg
  WHERE fg.tenant_id=$1::uuid AND fg.exam_id::text=ANY(string_to_array($2,',')) AND fg.deleted_at IS NULL
- ORDER BY fg.answer_segment_id,fg.created_at DESC,fg.id DESC
+ ORDER BY fg.answer_segment_id,fg.grade_sequence DESC,fg.created_at DESC,fg.id DESC
 ), totals AS (
  SELECT submission_id,SUM(score) score,SUM(max_score) max_score FROM latest_final GROUP BY submission_id
 ), candidates AS (

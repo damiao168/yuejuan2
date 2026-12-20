@@ -1,6 +1,6 @@
 import { studentLocation } from "./navigation";
 
-export function unifiedLoginURL(): string {
+export function unifiedLoginURL(sessionExpired = false): string {
   const current = new URL(studentLocation(), window.location.origin);
   const destination = current.pathname.startsWith("/student/") ? current.pathname : `/student${current.pathname === "/" ? "/" : current.pathname}`;
   const login = new URL("/", window.location.origin);
@@ -10,6 +10,8 @@ export function unifiedLoginURL(): string {
   const school = current.searchParams.get("school")?.trim() || current.searchParams.get("tenant")?.trim();
   if (school) login.searchParams.set("tenant", school);
   login.searchParams.set("return_to", `${destination}${current.search}`);
+  // 跳转会卸载学生页面；统一登录只需固定状态标记即可显示失效提示。
+  if (sessionExpired) login.searchParams.set("session_expired", "1");
   return login.href;
 }
 

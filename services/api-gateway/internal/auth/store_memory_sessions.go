@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type memorySession struct {
@@ -24,14 +26,27 @@ type memorySession struct {
 	RiskEvidenceQuality RiskEvidenceQuality
 }
 
-func (s *MemoryStore) CreateSession(_ context.Context, input CreateSessionInput) (DeviceSession, error) {
+func (s *MemoryStore) CreateSession(ctx context.Context, input CreateSessionInput) (DeviceSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if bound, ok := db.TenantFromContext(ctx); ok && bound != input.TenantID {
+		return DeviceSession{}, ErrInvalidCredentials
+	}
+	if input.AuthMethod == "wechat" && (input.SecurityEpoch <= 0 || !s.hasWechatBindingLocked(input.TenantID, input.UserID, input.wechatBinding)) {
+		return DeviceSession{}, ErrInvalidCredentials
+	}
 	s.sessionSeq++
 	now := time.Now().UTC()
 	securityEpoch := int64(0)
-	for _, user := range s.users {
+	for key, user := range s.users {
 		if user.TenantID == input.TenantID && user.ID == input.UserID && user.Status == "active" && (input.SecurityEpoch <= 0 || input.SecurityEpoch == user.SecurityEpoch) {
+			if input.AuthMethod == "wechat" {
+				if user.PasswordHash != input.wechatPasswordHash {
+					return DeviceSession{}, ErrInvalidCredentials
+				}
+				user.LastLoginAt = now
+				s.users[key] = user
+			}
 			securityEpoch = user.SecurityEpoch
 			break
 		}

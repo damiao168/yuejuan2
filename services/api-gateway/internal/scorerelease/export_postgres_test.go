@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -122,8 +123,16 @@ func TestPostgresFormalExportPinsPublishedVersionsAndFrozenRoster(t *testing.T) 
 	if row["数学·成绩"] != "95.00" || row["英语·成绩"] != "0.00" || row["总分"] != "95.00" || row["数学·发布版本ID"] != mathV1 || row["姓名"] != "考试时姓名" || row["考试班级"] != "考试时班级" || row["学号"] != "00123" {
 		t.Fatalf("pending score/live identity entered formal export: %#v", row)
 	}
-	// Excel沿用同一组发布快照和冻结班级；底部均分不得混入待确认98分，也不能丢掉英语零分。
-	sheets, err := teacherScoreSheets(first.Data)
+	// 工作簿独立读取同一发布快照和冻结班级，之后无须通过 CSV 生成中间文件。
+	workbook, err := store.LoadCurrentPublishedWorkbookData(ctx, scope, exams[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workbook.Content) != 0 || workbook.RowCount != first.RowCount ||
+		!slices.Equal(workbook.Pins, first.Pins) || !reflect.DeepEqual(workbook.Data, first.Data) {
+		t.Fatal("XLSX data or pinned publication versions differ from CSV")
+	}
+	sheets, err := teacherScoreSheets(workbook.Data)
 	if err != nil {
 		t.Fatal(err)
 	}

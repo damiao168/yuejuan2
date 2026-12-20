@@ -170,7 +170,7 @@ func TestPostgresTemplatePageMatchingPersistsReverseSideAndKeepsQualityAndExplic
 					t.Fatal(err)
 				}
 			}
-			out, registrations, err := applyTemplateMatchResultInTx(ctx, tx, tenant, run.ID, TemplateMatchResultInput{
+			out, registrations, err := applyTemplateMatchResultInTx(ctx, tx, tenant, run, TemplateMatchResultInput{
 				Decision: "matched", SelectedTemplateID: templateID, SelectedTemplateContentHash: "template-hash", Score: 0.96, Margin: 0.2,
 				Candidates: []map[string]any{{"template_id": templateID, "template_content_hash": "template-hash", "template_page_index": float64(2), "score": 0.96, "geometry_passed": true}},
 			})

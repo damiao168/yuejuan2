@@ -14,15 +14,22 @@
   --eg-color-on-action: #ffffff;
   --eg-color-action-soft: #eaf3ff;
   --eg-color-success: #2f8f46;
+  --eg-color-success-accent: #52c41a;
   --eg-color-success-soft: #edf8f0;
+  --eg-color-success-text: #237804;
   --eg-color-warning: #ad6800;
   --eg-color-warning-soft: #fff7e6;
   --eg-color-danger: #c9363e;
   --eg-color-danger-soft: #fff1f0;
+  --eg-color-info: #13c2c2;
   --eg-color-muted: #667085;
   --eg-color-text: #172033;
   --eg-color-border: #e4e7ec;
+  --eg-color-canvas: #f5f7fa;
   --eg-color-surface: #ffffff;
+  --eg-color-surface-soft: #f9fafc;
+  --eg-color-surface-muted: #f2f4f8;
+  --eg-color-hover: #f0f5ff;
   --eg-grading-correct: #237804;
   --eg-grading-partial: #ad6800;
   --eg-grading-incorrect: #c9363e;
@@ -32,12 +39,16 @@
   --eg-grading-human-override: #c81424;
   --eg-radius-sm: 6px;
   --eg-radius-md: 10px;
+  --eg-radius-lg: 12px;
+  --eg-shadow-panel: 0 12px 32px rgba(31, 35, 41, 0.08);
   --eg-space-1: 4px;
   --eg-space-2: 8px;
   --eg-space-3: 12px;
   --eg-space-4: 16px;
   --eg-space-5: 20px;
   --eg-space-6: 24px;
+  --eg-sidebar-width: 192px;
+  --eg-sidebar-collapsed-width: 64px;
 }
 
 :root[data-reading-size="large"] {

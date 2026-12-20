@@ -4,7 +4,7 @@ import { ArrowLeft, RefreshCw } from "lucide-react";
 import { getManagementExam, type ManagementExam, type ManagementExamKind } from "../../../api/exams";
 import { getUserErrorMessage } from "../../../api/client";
 import { listClasses, listGrades } from "../../../api/org";
-import { ErrorState, LoadingState } from "../../../components/PageState";
+import { ErrorState, LoadingState } from "../../../components/common/PageState";
 import { defaultExamWorkspaceRoute } from "../workspace/defaultExamWorkspaceRoute";
 import { ManagementExamDetails } from "./ManagementExamDetails";
 

@@ -11,6 +11,10 @@ import type { QuestionBankMember } from "./questionBankMembers";
 import type { ScoringDraftSnapshot } from "./questionBankDraftMerge";
 
 type QueryView<T> = Pick<UseQueryResult<T, Error>, "data" | "isError" | "isLoading" | "error" | "refetch">;
+export type ItemListPagination =
+  | { mode: "cursor"; page: number; nextPage?: () => void; previousPage?: () => void }
+  | { mode: "offset"; offset: number; setOffset: (offset: number) => void };
+
 export type QuestionBankWorkspaceProps = Readonly<{
   bank?: QuestionBank;
   kind: "question" | "rubric_template";
@@ -20,8 +24,7 @@ export type QuestionBankWorkspaceProps = Readonly<{
   openAcl: () => void;
   items: QueryView<QuestionBankItemPage>;
   selectItem: (item: QuestionBankItem, versionId?: string) => void;
-  offset: number;
-  setOffset: (offset: number) => void;
+  itemPagination: ItemListPagination;
   item: QuestionBankItem | null;
   selected?: QuestionBankVersion;
   versions: QueryView<QuestionBankVersionPage>;

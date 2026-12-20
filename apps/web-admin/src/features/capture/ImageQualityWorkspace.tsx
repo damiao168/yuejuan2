@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, App, Button, Empty, Progress, Segmented, Select, Skeleton, Space, Switch } from "antd";
 import { Image as ImageIcon, RefreshCw, ScanSearch, ShieldAlert } from "lucide-react";
 import {
@@ -7,26 +7,29 @@ import {
   type CapturePage,
   type ImageQualityIssue,
   type ImageQualityRun,
+  type QualityPageCounts,
+  type QualityPageFilter,
 } from "../../api/capture";
 import { getUserErrorMessage } from "../../api/client";
 import { downloadFileBlob } from "../../api/files";
-import { StatusTag } from "../../components/StatusTag";
+import { StatusTag } from "../../components/common/StatusTag";
 import {
   buildQualityDimensionRows,
-  filterQualityPages,
   isRecord,
   numeric,
   qualityDecision,
-  qualityPageCounts,
   qualityScore,
   qualityStatusOf,
   type QualityDimensionRow,
-  type QualityPageFilter,
 } from "./imageQualityModel";
 
 interface ImageQualityWorkspaceProps {
   pages: CapturePage[];
-  initialPageId?: string;
+  counts: QualityPageCounts;
+  filter: QualityPageFilter;
+  onFilterChange: (filter: QualityPageFilter) => void;
+  listState?: ReactNode;
+  pagination?: ReactNode;
   canManage: boolean;
   onOverride: (page: CapturePage) => void;
   onRefresh: () => Promise<void>;
@@ -83,16 +86,12 @@ const gateLabels: Record<string, string> = {
   critical_roi_occlusion: "关键答题区无遮挡",
 };
 
-export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, onOverride, onRefresh }: Readonly<ImageQualityWorkspaceProps>) {
+export function ImageQualityWorkspace({ pages, counts, filter, onFilterChange, listState, pagination, canManage, onOverride, onRefresh }: Readonly<ImageQualityWorkspaceProps>) {
   const { message } = App.useApp();
-  const eligiblePages = useMemo(() => pages.filter((page) => page.submission_page_id && page.status !== "deleted"), [pages]);
-  const [filter, setFilter] = useState<QualityPageFilter>("all");
-  const filteredPages = useMemo(() => filterQualityPages(eligiblePages, filter), [eligiblePages, filter]);
-  const counts = useMemo(() => qualityPageCounts(eligiblePages), [eligiblePages]);
-  const [selectedPageId, setSelectedPageId] = useState(initialPageId);
-  const initialPageAvailable = Boolean(initialPageId && pages.some(page => page.id === initialPageId));
-  useEffect(() => { if (initialPageAvailable) setSelectedPageId(initialPageId); }, [initialPageId, initialPageAvailable]);
-  const selectedPage = eligiblePages.find((page) => page.id === selectedPageId) ?? filteredPages[0];
+  const eligiblePages = useMemo(() => pages.filter(page => page.submission_page_id && page.status !== "deleted"), [pages]);
+  const [selectedPageId, setSelectedPageId] = useState("");
+  // 只从当前服务端窗口选页。筛选和翻页都不能继续拿上一页的图像作为放行证据。
+  const selectedPage = !listState ? eligiblePages.find(page => page.id === selectedPageId) ?? eligiblePages[0] : undefined;
   const [runs, setRuns] = useState<ImageQualityRun[]>([]);
   const [runsPageId, setRunsPageId] = useState("");
   const [selectedRunId, setSelectedRunId] = useState("");
@@ -119,16 +118,6 @@ export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, on
   const previewKey = `${selectedPage?.id ?? ""}:${previewMode}:${assetId ?? ""}`;
   const sourceKey = `${selectedPage?.id ?? ""}:source:${selectedPage?.decoded_file_asset_id ?? ""}`;
   const currentPreview = preview?.key === previewKey ? preview : undefined;
-
-  useEffect(() => {
-    if (filteredPages.length === 0) {
-      setSelectedPageId("");
-      return;
-    }
-    if (!filteredPages.some((page) => page.id === selectedPageId)) {
-      setSelectedPageId(filteredPages[0].id);
-    }
-  }, [filteredPages, selectedPageId]);
 
   const loadRuns = useCallback(async (pageId = "", submissionPageId?: string) => {
     const requestId = ++runRequest.current;
@@ -233,10 +222,6 @@ export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, on
     }
   }
 
-  if (eligiblePages.length === 0) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="拆页完成后可在这里查看图像质检结果" />;
-  }
-
   return (
     <section className="image-quality-workspace" aria-label="图像质量检测">
       <header className="image-quality-summary">
@@ -258,7 +243,7 @@ export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, on
         </div>
         <Segmented<QualityPageFilter>
           value={filter}
-          onChange={setFilter}
+          onChange={onFilterChange}
           options={[
             { label: "全部", value: "all" },
             { label: "需处理", value: "attention" },
@@ -268,12 +253,13 @@ export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, on
         />
       </header>
 
-      {filteredPages.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选条件下没有页面" />
+      {pagination}
+      {listState ?? (eligiblePages.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={counts.all ? "当前筛选条件下没有页面" : "拆页完成后可在这里查看图像质检结果"} />
       ) : (
         <div className="image-quality-layout">
           <QualityPageList
-            pages={filteredPages}
+            pages={eligiblePages}
             selectedPageId={selectedPage?.id}
             onSelect={(pageId) => {
               setSelectedPageId(pageId);
@@ -354,7 +340,7 @@ export function ImageQualityWorkspace({ pages, initialPageId = "", canManage, on
             />
           </div>
         </div>
-      )}
+      ))}
     </section>
   );
 }

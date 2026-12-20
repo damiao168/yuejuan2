@@ -1,13 +1,12 @@
 import { createOfflineSyncActions } from "./offlineSyncActions";
 // 请求代次、会话租约和互斥 ref 在同一个控制器中拥有，避免分散 hooks 后由旧 finally 释放新操作。
-// 请求代次、会话租约和互斥 ref 在同一个控制器中拥有，避免分散 hooks 后由旧 finally 释放新操作。
 import { Modal } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listExams } from '../../api/exams';
 import { downloadReviewTaskImage, getReviewTask, getReviewTaskContext, listReviewTasks } from '../../api/review';
 import { hasDurableDesktopStore } from '../../lib/durableStore';
 import { prepareOfflineAnswerMaterial, restoreOfflineAnswerMaterial } from '../../lib/offlineAnswerMaterial';
-import { listOfflineDraftEnvelopes, loadOfflineDraft, purgeExpiredOfflineDrafts, readOfflineDraftEnvelopes, saveOfflineDraft, type OfflineDraftEnvelope } from '../../lib/offlineStore';
+import { listOfflineDraftEnvelopes, loadOfflineDraft, purgeExpiredOfflineDrafts, saveOfflineDraft, type OfflineDraftEnvelope } from '../../lib/offlineStore';
 import { reviewTaskState } from '../../statusLabels';
 import type { OfflineDraftRecord, OfflineGradeCommand, OfflineGradeDraft, OfflineTaskPackage, ReviewTask } from '../../types';
 import { draftForDownloadedPackage, emptyDraft, packageDownloadMessage } from './draftState';
@@ -35,7 +34,15 @@ export function useOfflineWorkbench({ durableScopeKey, client, token, user, isOn
     setReadablePreview((current) => current?.preview === preview && current.readable === readable ? current : { preview, readable });
   }, []);
   const [draft, setDraft] = useState<OfflineGradeDraft>(() => emptyDraft(""));
-  const [envelopes, setEnvelopes] = useState<OfflineDraftEnvelope[]>(() => readOfflineDraftEnvelopes());
+  const envelopeScope = useMemo(() => ({ sessionId: durableScopeKey }), [durableScopeKey]);
+  const envelopeScopeRef = useRef(envelopeScope);
+  envelopeScopeRef.current = envelopeScope;
+  const [envelopeSnapshot, setEnvelopeSnapshot] = useState<{ scope: typeof envelopeScope; items: OfflineDraftEnvelope[] } | null>(null);
+  // 原生草稿列表要等会话绑定。换账号时立即隐藏旧列表，迟到的查询结果也不能覆盖新账号。
+  const envelopes = envelopeSnapshot?.scope === envelopeScope ? envelopeSnapshot.items : [];
+  const setEnvelopes = useCallback((items: OfflineDraftEnvelope[]) => {
+    if (envelopeScopeRef.current === envelopeScope) setEnvelopeSnapshot({ scope: envelopeScope, items });
+  }, [envelopeScope]);
   const [syncStatus, setSyncStatus] = useState<OfflineDraftEnvelope["syncStatus"]>("draft");
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -71,13 +78,18 @@ export function useOfflineWorkbench({ durableScopeKey, client, token, user, isOn
   const answerMaterialRef = useRef({ pkg, available: hasAnswerMaterial });
   answerMaterialRef.current = { pkg, available: hasAnswerMaterial };
 
-  const refreshEnvelopes = useCallback(async () => setEnvelopes(await listOfflineDraftEnvelopes(durableScopeKey)), [durableScopeKey]);
+  const refreshEnvelopes = useCallback(async () => {
+    if (!envelopeScope.sessionId && hasDurableDesktopStore()) return;
+    setEnvelopes(await listOfflineDraftEnvelopes(envelopeScope.sessionId));
+  }, [envelopeScope, setEnvelopes]);
 
   useEffect(() => {
-    if (durableScopeKey || !hasDurableDesktopStore()) {
-      void refreshEnvelopes().catch((error) => setSyncMessage(`本地列表读取失败：${formatError(error)}`));
-    }
-  }, [durableScopeKey, refreshEnvelopes]);
+    let active = true;
+    void refreshEnvelopes().catch((error) => {
+      if (active && envelopeScopeRef.current === envelopeScope) setSyncMessage(`本地列表读取失败：${formatError(error)}`);
+    });
+    return () => { active = false; };
+  }, [envelopeScope, refreshEnvelopes]);
 
   useEffect(() => () => {
     if (imagePreview?.url) URL.revokeObjectURL(imagePreview.url);

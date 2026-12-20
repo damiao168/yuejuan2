@@ -73,6 +73,7 @@ func (s *PostgresStore) ReprocessCompletedOMR(ctx context.Context, tenantID, run
 	if err != nil {
 		return OMRRun{}, err
 	}
+	defer rows.Close()
 	untouched := true
 	for rows.Next() {
 		var id string

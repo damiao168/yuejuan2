@@ -1,7 +1,7 @@
 import { Alert, Button, Empty, Spin } from "antd";
 import type { RubricPoint } from "../../../../api/papers";
 import type { AiGrade } from "../../../../api/review";
-import { StatusTag } from "../../../../components/StatusTag";
+import { StatusTag } from "../../../../components/common/StatusTag";
 import { mathDecisionSteps, mathSuggestionState, type MathWorkbenchEvidence } from "../mathWorkbenchEvidence";
 
 export interface MathRubricMatrixProps {

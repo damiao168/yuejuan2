@@ -1,5 +1,5 @@
 export { breakpointTokens } from "./breakpoints";
-export { colorTokens } from "./color";
+export { colorTokens, componentColorValues } from "./color";
 export { gradingColors } from "./grading";
 export { motionTokens } from "./motion";
 export { radiusTokens } from "./radius";

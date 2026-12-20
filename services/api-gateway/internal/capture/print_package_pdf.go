@@ -2,29 +2,84 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 
-	"github.com/phpdave11/gofpdf"
+	"codeberg.org/go-pdf/fpdf"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
 const (
-	// 同步 HTTP 渲染有明确规模上限；更大的签发任务必须拆成打印批次，或移至异步产物任务。
+	// 签发和渲染共用页数上限，超限批次需拆分后签发。
 	maxPrintPackagePages = 10000
 )
 
 // RenderStudentPrintPackage 仅从不可变打印台账派生可打印页面；PDF 和 QR 载荷中都不放入学生姓名或学号。
 func RenderStudentPrintPackage(pkg StudentPrintPackage) ([]byte, string, error) {
+	var buf bytes.Buffer
+	_, digest, err := writeStudentPrintPackage(context.Background(), &buf, pkg)
+	if err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), digest, nil
+}
+
+// 仅在完整写完 PDF 后返回字节数与摘要；失败时调用方须丢弃已写入的部分。
+func writeStudentPrintPackage(ctx context.Context, dst io.Writer, pkg StudentPrintPackage) (int64, string, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, "", err
+	}
 	if pkg.PrintBatchID == "" || pkg.ExamID == "" || pkg.TemplateID == "" || len(pkg.Sheets) == 0 {
-		return nil, "", ErrInvalidInput
+		return 0, "", ErrInvalidInput
 	}
+	sum := sha256.New()
+	out := &printPackageOutput{ctx: ctx, dst: io.MultiWriter(dst, sum)}
+	var err error
 	if pkg.background != nil {
-		return renderStudentPrintWithBackground(pkg)
+		err = renderStudentPrintWithBackground(ctx, out, pkg)
+	} else {
+		err = renderStudentPrintWithoutBackground(ctx, out, pkg)
 	}
-	pdf := gofpdf.New("P", "mm", "A4", "")
+	if out.err != nil {
+		return 0, "", out.err
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, "", err
+	}
+	return out.size, "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+type printPackageOutput struct {
+	ctx  context.Context
+	dst  io.Writer
+	size int64
+	err  error
+}
+
+func (out *printPackageOutput) Write(data []byte) (int, error) {
+	// baseline-pdf 的部分对象写入不会向上返回错误。保留首次失败，避免把损坏文件交给客户端。
+	if out.err != nil {
+		return 0, out.err
+	}
+	if err := out.ctx.Err(); err != nil {
+		out.err = err
+		return 0, err
+	}
+	n, err := out.dst.Write(data)
+	out.size += int64(n)
+	out.err = err
+	return n, err
+}
+
+func renderStudentPrintWithoutBackground(ctx context.Context, out io.Writer, pkg StudentPrintPackage) error {
+	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.SetCompression(true)
 	pdf.SetCatalogSort(true)
 	// 使用签发时间固定 PDF 元数据，重复下载同一份打印台账才会产生相同字节与摘要。
@@ -41,30 +96,25 @@ func RenderStudentPrintPackage(pkg StudentPrintPackage) ([]byte, string, error) 
 		totalPages += len(sheet.Pages)
 	}
 	if totalPages == 0 || totalPages > maxPrintPackagePages {
-		return nil, "", ErrInvalidInput
+		return ErrInvalidInput
 	}
 	for _, sheet := range pkg.Sheets {
 		if sheet.StudentID == "" || sheet.SheetSerial == "" || sheet.Ordinal <= 0 || len(sheet.Pages) == 0 {
-			return nil, "", ErrInvalidInput
+			return ErrInvalidInput
 		}
 		for _, page := range sheet.Pages {
-			if err := renderStudentPrintPage(pdf, pkg, sheet, page); err != nil {
-				return nil, "", err
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := renderStudentPrintPage(pdf, pkg, page); err != nil {
+				return err
 			}
 		}
 	}
-	if pdf.Error() != nil {
-		return nil, "", pdf.Error()
-	}
-	var buf bytes.Buffer
-	if err := pdf.Output(&buf); err != nil {
-		return nil, "", err
-	}
-	sum := sha256.Sum256(buf.Bytes())
-	return buf.Bytes(), "sha256:" + hex.EncodeToString(sum[:]), nil
+	return pdf.Output(out)
 }
 
-func renderStudentPrintPage(pdf *gofpdf.Fpdf, pkg StudentPrintPackage, sheet PrintPackageSheet, page PrintPackagePage) error {
+func renderStudentPrintPage(pdf *fpdf.Fpdf, pkg StudentPrintPackage, page PrintPackagePage) error {
 	page = printPageWithConfirmedQR(page, pkg.QRLayout)
 	if page.PageNo <= 0 || page.TemplateWidth <= 0 || page.TemplateHeight <= 0 || page.BarcodeValue == "" {
 		return ErrInvalidInput
@@ -81,7 +131,7 @@ func renderStudentPrintPage(pdf *gofpdf.Fpdf, pkg StudentPrintPackage, sheet Pri
 	if err != nil {
 		return err
 	}
-	pdf.AddPageFormat("P", gofpdf.SizeType{Wd: widthMM, Ht: heightMM})
+	pdf.AddPageFormat("P", fpdf.SizeType{Wd: widthMM, Ht: heightMM})
 	pdf.SetDrawColor(20, 20, 20)
 	pdf.SetFillColor(20, 20, 20)
 	// 定位标记、身份区和题区共用原模板整页坐标；不再生成模板未声明的固定四角或内框。
@@ -106,7 +156,7 @@ func renderStudentPrintPage(pdf *gofpdf.Fpdf, pkg StudentPrintPackage, sheet Pri
 	return nil
 }
 
-func drawPrintRegions(pdf *gofpdf.Fpdf, regions []PrintPackageRegion, widthMM, heightMM float64) error {
+func drawPrintRegions(pdf *fpdf.Fpdf, regions []PrintPackageRegion, widthMM, heightMM float64) error {
 	for _, region := range regions {
 		x, y, w, h, ok := mapPrintRegion(region, 0, 0, widthMM, heightMM)
 		if !ok {
@@ -125,7 +175,7 @@ func drawPrintRegions(pdf *gofpdf.Fpdf, regions []PrintPackageRegion, widthMM, h
 	return nil
 }
 
-func drawQRCode(pdf *gofpdf.Fpdf, bitmap [][]bool, x, y, size float64) {
+func drawQRCode(pdf *fpdf.Fpdf, bitmap [][]bool, x, y, size float64) {
 	if len(bitmap) == 0 {
 		return
 	}

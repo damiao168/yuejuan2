@@ -123,7 +123,7 @@ func TestDocumentSelectionConcurrentFirstSaveHasSingleWinner(t *testing.T) {
 
 func TestDocumentSelectionHTTPIsSchoolScopedAndRevisionChecked(t *testing.T) {
 	store, school, _, parser := documentSelectionFixture()
-	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: uuid.NewString(), TenantID: auth.PlatformTenantID, Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
 	payload, _ := json.Marshal(map[string]string{"tenant_id": school, "expected_revision": "absent", "mode": "model", "model_config_id": parser})
 	response := performHandlerRequest(t, user, http.MethodPut, "/api/v1/platform/document-model-selection", string(payload), handler.SavePlatformDocumentModelSelection)

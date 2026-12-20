@@ -3,6 +3,7 @@ package answergroup
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,6 +29,11 @@ type groupSourceFixture struct {
 }
 
 func newGroupSourceFixture(t *testing.T) groupSourceFixture {
+	t.Helper()
+	return newGroupSourceFixtureWithMembers(t, 6)
+}
+
+func newGroupSourceFixtureWithMembers(t *testing.T, memberCount int) groupSourceFixture {
 	t.Helper()
 	dsn := os.Getenv("YUEJUAN_BINDING_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -72,7 +78,7 @@ func newGroupSourceFixture(t *testing.T) groupSourceFixture {
 	}
 	f.exec(t, `INSERT INTO question(id,tenant_id,exam_id,question_no,question_type,score,sort_order,status) VALUES($1,$2,$3,'1','fill_blank',2,1,'draft')`, f.question, f.tenant, f.exam)
 	f.exec(t, `INSERT INTO exam_question_snapshot(id,tenant_id,exam_id,question_id,subject_profile_id,subject_profile_version,archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,rubric_snapshot_json,scoring_policy_snapshot_json,content_hash) VALUES($1,$2,$3,$4,$5,1,'exact_text','[]','R1','{}','{}','{}','{}',$6)`, f.snapshot, f.tenant, f.exam, f.question, uuid.NewString(), strings.Repeat("a", 64))
-	for range 6 {
+	for range memberCount {
 		submission, segment := uuid.NewString(), uuid.NewString()
 		f.exec(t, `INSERT INTO submission(id,tenant_id,exam_id,source_type,status,collected_by) VALUES($1,$2,$3,'manual_import','created',$4)`, submission, f.tenant, f.exam, f.actor)
 		f.exec(t, `INSERT INTO answer_segment(id,tenant_id,submission_id,submission_page_id,question_id,question_no,bbox,source,status) VALUES($1,$2,$3,$4,$5,'1','{}','manual','accepted')`, segment, f.tenant, submission, uuid.NewString(), f.question)
@@ -98,8 +104,8 @@ func newGroupSourceFixture(t *testing.T) groupSourceFixture {
 			break
 		}
 	}
-	if !f.group.CanConfirm || f.unsampled == "" {
-		t.Fatalf("fixture not confirmable with unsampled member: %#v", f.group)
+	if !f.group.CanConfirm || f.group.MemberCount != memberCount || memberCount > 3 && f.unsampled == "" {
+		t.Fatalf("confirmation fixture cannot confirm %d members: %#v", memberCount, f.group)
 	}
 	return f
 }
@@ -175,6 +181,89 @@ func TestPostgresConfirmationUsesCurrentMemberSources(t *testing.T) {
 			}
 		})
 	}
+}
+
+type groupConfirmationSourceTrace struct {
+	query string
+	args  []any
+}
+
+func (trace *groupConfirmationSourceTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "SELECT "+postgresSourceAnswerColumns) {
+		trace.query, trace.args = data.SQL, data.Args
+	}
+	return ctx
+}
+
+func (*groupConfirmationSourceTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+type groupConfirmationSourcePlan struct {
+	Relation     string                        `json:"Relation Name"`
+	Rows         float64                       `json:"Actual Rows"`
+	Loops        float64                       `json:"Actual Loops"`
+	RowsFiltered float64                       `json:"Rows Removed by Filter"`
+	Subplans     []groupConfirmationSourcePlan `json:"Plans"`
+}
+
+func (plan groupConfirmationSourcePlan) scannedRows(relation string) float64 {
+	count := 0.0
+	if plan.Relation == relation {
+		count = (plan.Rows + plan.RowsFiltered) * plan.Loops
+	}
+	for _, subplan := range plan.Subplans {
+		count += subplan.scannedRows(relation)
+	}
+	return count
+}
+
+func TestPostgresConfirmationReadsOnlyFrozenGroupMembers(t *testing.T) {
+	f := newGroupSourceFixture(t)
+	const unrelatedAnswers = 4096
+	// 分组完成后为同题追加可归组答案和新快照。确认既有组时，新增来源不进入原组的校验范围。
+	f.exec(t, `INSERT INTO submission(tenant_id,exam_id,source_type,status,collected_by,candidate_no)
+SELECT $1,$2,'manual_import','created',$3,'other-' || n FROM generate_series(1,$4) AS n`,
+		f.tenant, f.exam, f.actor, unrelatedAnswers)
+	f.exec(t, `INSERT INTO answer_segment(tenant_id,submission_id,submission_page_id,question_id,question_no,bbox,source,status)
+SELECT tenant_id,id,gen_random_uuid(),$3,'1','{}','manual','accepted' FROM submission
+WHERE tenant_id=$1 AND exam_id=$2 AND candidate_no LIKE 'other-%'`, f.tenant, f.exam, f.question)
+	f.exec(t, `INSERT INTO answer_segment_answer(tenant_id,answer_segment_id,answer_text,source,recorded_by)
+SELECT segment.tenant_id,segment.id,'ATP','manual_entry',$3 FROM answer_segment segment
+JOIN submission ON submission.tenant_id=segment.tenant_id AND submission.id=segment.submission_id
+WHERE segment.tenant_id=$1 AND segment.question_id=$2 AND submission.candidate_no LIKE 'other-%'`, f.tenant, f.question, f.actor)
+	f.exec(t, `INSERT INTO exam_question_snapshot(tenant_id,exam_id,question_id,snapshot_version,subject_profile_id,subject_profile_version,
+archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,rubric_snapshot_json,scoring_policy_snapshot_json,content_hash)
+SELECT tenant_id,exam_id,question_id,snapshot_version+1,subject_profile_id,subject_profile_version,
+archetype_code,allowed_evidence_types,risk_tier,profile_snapshot_json,archetype_snapshot_json,rubric_snapshot_json,scoring_policy_snapshot_json,content_hash
+FROM exam_question_snapshot WHERE id=$1`, f.snapshot)
+	f.exec(t, `ANALYZE submission,answer_segment,answer_segment_answer,answer_group_member,exam_question_snapshot`)
+
+	trace := &groupConfirmationSourceTrace{}
+	traced := f.cfg.Copy()
+	traced.Tracer = trace
+	observedDB := stdlib.OpenDB(*traced)
+	t.Cleanup(func() { _ = observedDB.Close() })
+	group, candidates, err := NewPostgresStore(observedDB, nil, DefaultPolicy()).Confirm(f.ctx, f.tenant, f.group.ID, f.actor, ConfirmInput{ExpectedRevision: f.group.Decision.Revision})
+	if err != nil || group.Status != StatusConfirmed || group.ExamQuestionSnapshotID != f.snapshot || len(candidates) != f.group.MemberCount {
+		t.Fatalf("expected only the frozen group to be confirmed: group=%+v candidates=%d error=%v", group, len(candidates), err)
+	}
+	if trace.query == "" {
+		t.Fatal("confirmation source query was not observed")
+	}
+	var rawPlan []byte
+	if err := f.db.QueryRowContext(f.ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+trace.query, trace.args...).Scan(&rawPlan); err != nil {
+		t.Fatal(err)
+	}
+	var plan []struct{ Plan groupConfirmationSourcePlan }
+	if err := json.Unmarshal(rawPlan, &plan); err != nil || len(plan) != 1 {
+		t.Fatalf("decode confirmation source plan: %v %s", err, rawPlan)
+	}
+	memberCount := float64(f.group.MemberCount)
+	if plan[0].Plan.Rows != memberCount || plan[0].Plan.scannedRows("answer_segment") != memberCount ||
+		plan[0].Plan.scannedRows("answer_segment_answer") != memberCount {
+		t.Fatalf("expected only %d members and their latest answers to be read: %s", f.group.MemberCount, rawPlan)
+	}
+	t.Logf("confirmed %d frozen members and examined %d answer rows with %d other answers to the same question", len(candidates), f.group.MemberCount, unrelatedAnswers)
 }
 
 type groupConfirmationBarrier struct {

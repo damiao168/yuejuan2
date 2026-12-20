@@ -2,8 +2,8 @@ import { useId, type KeyboardEvent, type PointerEvent, type RefObject } from "re
 import { Alert, Button, Segmented, Space, Tooltip } from "antd";
 import { Move, RotateCw } from "lucide-react";
 import type { RubricPoint } from "../../../../api/papers";
-import { EmptyState, LoadingState } from "../../../../components/PageState";
-import { ReviewAnnotationWorkspace, type ReviewAnnotationCanvasControls } from "../../../../components/features/review-annotation";
+import { EmptyState, LoadingState } from "../../../../components/common/PageState";
+import { ReviewAnnotationWorkspace, type ReviewAnnotationCanvasControls } from "../../../review-annotation";
 import type { PreviewState, ViewerMode, WorkbenchContext } from "../gradingWorkbench.types";
 import type { MathStepSelection } from "../mathWorkbenchEvidence";
 import { GradingMathMarkdown } from "./GradingMathMarkdown";

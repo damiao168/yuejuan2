@@ -80,7 +80,14 @@ export function ModelConfigForm({
         rules={[{ required: true, message: "请选择供应商" }]}
         extra={editing ? "供应商决定密钥归属；如需更换供应商，请新建模型配置。" : undefined}
       >
-        <Select options={supplierOptions} onChange={changeSupplier} disabled={Boolean(credentialSource || editing)} placeholder="选择 API Key 所属供应商" />
+        <Select
+          // 抽屉固定在视口上，候选列表需跟随字段，避免背景滚动时鼠标选中原位置。
+          getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
+          options={supplierOptions}
+          onChange={changeSupplier}
+          disabled={Boolean(credentialSource || editing)}
+          placeholder="选择 API Key 所属供应商"
+        />
       </Form.Item>
       {renderCredentialField()}
       {watchedSupplier === "custom" && !credentialSource ? (
@@ -116,6 +123,8 @@ export function ModelConfigForm({
         }}>{availableModels.length > 0 ? `已找到 ${availableModels.length} 个，点击选择` : "获取可用模型"}</Button></span>}
       >
         <AutoComplete
+          // 抽屉固定在视口上。让候选列表跟随字段，避免背景滚动时选项在鼠标按下前移位。
+          getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
           options={availableModels.map((model) => ({ value: model }))}
           open={!discoveryDisabledReason && modelOptionsOpen && availableModels.length > 0}
           onOpenChange={(open) => setModelOptionsOpen(open && availableModels.length > 0)}

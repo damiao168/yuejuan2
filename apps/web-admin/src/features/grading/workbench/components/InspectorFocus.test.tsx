@@ -11,7 +11,7 @@ vi.mock("../ReviewContextInspector", () => ({ ReviewContextInspector: () => <div
 vi.mock("../MathEvidenceInspector", () => ({ MathEvidenceInspector: () => <div data-inspector="formula" /> }));
 vi.mock("./MathRubricMatrix", () => ({ MathRubricMatrix: () => <div data-inspector="matrix" /> }));
 vi.mock("./GradingMathMarkdown", () => ({ GradingMathMarkdown: ({ children, className }: { children: string; className?: string }) => <div className={className} data-grading-math="true">{children}</div> }));
-vi.mock("../../SharedScoreControl", () => ({ SharedScoreControl: ({ showRubric }: { showRubric?: boolean }) => <div data-inspector="score-control" data-show-rubric={String(showRubric)} /> }));
+vi.mock("../../../shared/SharedScoreControl", () => ({ SharedScoreControl: ({ showRubric }: { showRubric?: boolean }) => <div data-inspector="score-control" data-show-rubric={String(showRubric)} /> }));
 
 function evidenceProps(questionType: string): EvidenceInspectorProps {
   const task = { id: "task", question_id: "question", question_no: "1", answer_segment_id: "segment", source: "omr_ambiguous", status: "in_progress" };

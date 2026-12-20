@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -47,14 +49,15 @@ const (
 	excludeTxOtherFile   = "10000000-0000-0000-0000-000000000002"
 	excludeTxGroup       = "10000000-0000-0000-0000-000000000003"
 	excludeTxReplacement = "10000000-0000-0000-0000-000000000004"
+	excludeTxPage        = "10000000-0000-0000-0000-000000000005"
 	excludeTxReason      = "扫描顺序错误"
 )
 
 func exclusionTxLookup(excludedAt driver.Value, reason, actor, replacement string) collectionSQLStep {
-	return captureTxQuery(6, [][]driver.Value{{captureTxBatch, excludeTxGroup, excludedAt, reason, actor, replacement}},
+	return captureTxQuery(7, [][]driver.Value{{captureTxBatch, captureTxExam, excludeTxGroup, excludedAt, reason, actor, replacement}},
 		[]driver.Value{captureTxTenant, excludeTxFile},
-		"SELECT capture_batch_id::text,COALESCE(upload_group_id::text,'')", "exclusion_reason",
-		"WHERE tenant_id=$1 AND id=$2::uuid")
+		"SELECT f.capture_batch_id::text,b.exam_id::text,COALESCE(f.upload_group_id::text,'')", "exclusion_reason",
+		"WHERE f.tenant_id=$1 AND f.id=$2::uuid")
 }
 
 func exclusionTxReplacement(valid bool) collectionSQLStep {
@@ -68,32 +71,61 @@ func exclusionTxGroupLock() collectionSQLStep {
 	return captureTxQuery(1, [][]driver.Value{{excludeTxFile}, {excludeTxOtherFile}},
 		[]driver.Value{captureTxTenant, captureTxBatch, excludeTxFile, excludeTxGroup},
 		"WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND deleted_at IS NULL",
-		"id=$3::uuid OR upload_group_id=", "ORDER BY id FOR UPDATE")
+		"id=$3::uuid OR upload_group_id=", "ORDER BY id FOR UPDATE NOWAIT")
 }
 
-func exclusionTxSegmentLock(fileID string) collectionSQLStep {
-	return captureTxQuery(1, [][]driver.Value{{"answer-segment"}}, []driver.Value{captureTxTenant, fileID},
-		"p.tenant_id=a.tenant_id AND p.submission_page_id=a.submission_page_id",
-		"p.tenant_id=$1 AND p.capture_file_id=$2::uuid", "FOR UPDATE OF a NOWAIT")
+func exclusionTxCollectionLock() collectionSQLStep {
+	return captureTxQuery(1, [][]driver.Value{{nil}}, []driver.Value{captureTxTenant, captureTxExam},
+		"SELECT completed_at FROM capture_collection", "FOR UPDATE NOWAIT")
 }
 
-func exclusionTxGrades(fileID string, graded bool) collectionSQLStep {
-	return captureTxQuery(1, [][]driver.Value{{graded}}, []driver.Value{captureTxTenant, fileID},
-		"p.tenant_id=$1 AND p.capture_file_id=$2::uuid", "FROM ai_grade", "FROM human_grade",
+func exclusionTxOwnershipLocks() []collectionSQLStep {
+	return []collectionSQLStep{
+		collectionExamLockQuery(true), exclusionTxCollectionLock(),
+		captureTxQuery(4, [][]driver.Value{{excludeTxPage, int64(0), false, true}},
+			[]driver.Value{captureTxTenant, captureTxExam, []string{excludeTxFile, excludeTxOtherFile}},
+			"FROM submission_page sp", "AND NOT (p.capture_file_id=ANY($3::uuid[]))", "AND b.status<>'cancelled'", "FOR UPDATE OF sp NOWAIT"),
+		captureTxQuery(1, nil, exclusionTxGroupArgs(), "SELECT id FROM capture_page", "ORDER BY id FOR UPDATE NOWAIT"),
+		captureTxQuery(1, nil, exclusionTxPageArgs(), "SELECT s.id FROM submission s", "FOR UPDATE OF s NOWAIT"),
+	}
+}
+
+func exclusionTxSegmentLock() collectionSQLStep {
+	return captureTxQuery(1, [][]driver.Value{{"answer-segment"}}, exclusionTxSegmentArgs(),
+		"a.tenant_id=$1 AND (a.submission_page_id=ANY($3::uuid[])", "a.registration_run_id IN",
+		"p.tenant_id=$1 AND p.capture_file_id=ANY($2::uuid[])", "ORDER BY a.id FOR UPDATE OF a NOWAIT")
+}
+
+func exclusionTxGrades(graded bool) collectionSQLStep {
+	return captureTxQuery(1, [][]driver.Value{{graded}}, exclusionTxSegmentArgs(),
+		"p.tenant_id=$1 AND p.capture_file_id=ANY($2::uuid[])", "FROM ai_grade", "FROM human_grade",
 		"FROM question_grade", "FROM final_grade", "FROM subjective_grading_run", "FROM scoring_run_item")
 }
 
-func exclusionTxRetireFile(fileID string) []collectionSQLStep {
-	args := []driver.Value{captureTxTenant, fileID}
+func exclusionTxGroupArgs() []driver.Value {
+	return []driver.Value{captureTxTenant, []string{excludeTxFile, excludeTxOtherFile}}
+}
+
+func exclusionTxPageArgs() []driver.Value {
+	return []driver.Value{captureTxTenant, []string{excludeTxPage}}
+}
+
+func exclusionTxSegmentArgs() []driver.Value {
+	return append(exclusionTxGroupArgs(), []string{excludeTxPage})
+}
+
+func exclusionTxRetireGroup() []collectionSQLStep {
 	return []collectionSQLStep{
-		captureTxExec(args, "UPDATE agent_worker_task SET status='cancelled',lease_token=NULL,lease_expires_at=NULL",
-			"status IN ('queued','leased','running')", "source_type='capture_file'",
-			"source_type='page_registration_run'", "source_type='page_template_match_run'"),
-		captureTxExec(args, "UPDATE answer_segment SET processing_status='invalidated',deleted_at=now()", "capture_file_id=$2::uuid"),
-		captureTxExec(args, "UPDATE submission_page SET deleted_at=now()", "capture_file_id=$2::uuid"),
-		captureTxExec(args, "UPDATE capture_page SET status='deleted',revision=revision+1", "capture_file_id=$2::uuid"),
-		captureTxExec([]driver.Value{captureTxTenant, fileID, excludeTxReason, captureTxActor, excludeTxReplacement},
-			"UPDATE capture_file SET exclusion_reason=$3,excluded_by=$4::uuid,replaced_by_file_id=", "WHERE tenant_id=$1 AND id=$2::uuid"),
+		captureTxExec(exclusionTxSegmentArgs(), "UPDATE agent_worker_task t SET status='cancelled',lease_token=NULL,lease_expires_at=NULL",
+			"status IN ('queued','leased','running')", "source_type='capture_file' AND source_id=ANY($2::uuid[])",
+			"source_type='page_registration_run'", "source_type='page_template_match_run'", "source_type='page_registration_correction'",
+			"source_type='image_quality_run'", "submission_page_id=ANY($3::uuid[])", "ORDER BY id FOR UPDATE NOWAIT",
+			"UPDATE agent_worker_task_attempt SET status='cancelled',completed_at=now()"),
+		captureTxExec(exclusionTxSegmentArgs(), "UPDATE answer_segment a SET processing_status='invalidated',deleted_at=now()", "capture_file_id=ANY($2::uuid[])"),
+		captureTxExec(exclusionTxPageArgs(), "UPDATE submission_page SET deleted_at=now()", "id=ANY($2::uuid[])"),
+		captureTxExec(exclusionTxGroupArgs(), "UPDATE capture_page SET status='deleted',revision=revision+1", "capture_file_id=ANY($2::uuid[])", "status<>'deleted'"),
+		captureTxExec(append(exclusionTxGroupArgs(), excludeTxReason, captureTxActor, excludeTxReplacement),
+			"UPDATE capture_file SET exclusion_reason=$3,excluded_by=$4::uuid,replaced_by_file_id=", "WHERE tenant_id=$1 AND id=ANY($2::uuid[])"),
 	}
 }
 
@@ -109,19 +141,18 @@ func TestPostgresFileExclusionReplacesWholeGroupAndRollsBackWithoutAudit(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			steps := []collectionSQLStep{
 				{kind: "begin"}, exclusionTxLookup(nil, "", "", ""), captureTxWritable("needs_review"),
-				exclusionTxReplacement(true), exclusionTxGroupLock(),
+				exclusionTxLookup(nil, "", "", ""), exclusionTxReplacement(true), exclusionTxGroupLock(),
 			}
-			for _, fileID := range []string{excludeTxFile, excludeTxOtherFile} {
-				steps = append(steps, exclusionTxSegmentLock(fileID), exclusionTxGrades(fileID, false))
-				steps = append(steps, exclusionTxRetireFile(fileID)...)
-			}
+			steps = append(steps, exclusionTxOwnershipLocks()...)
+			steps = append(steps, exclusionTxSegmentLock(), exclusionTxGrades(false))
+			steps = append(steps, exclusionTxRetireGroup()...)
 			// 同组旧文件退出后才释放替代文件的重复标记。审计失败时，这些写入必须一起回滚。
 			audit := captureTxExec([]driver.Value{captureTxTenant, captureTxBatch, excludeTxFile, captureTxActor, excludeTxReason, excludeTxReplacement, excludeTxGroup},
 				"INSERT INTO capture_operation", "'delete','capture_file'", "'replacement_file_id',$6::text,'upload_group_id',$7::text")
 			audit.queryErr = tc.err
 			steps = append(steps,
-				captureTxExec([]driver.Value{captureTxTenant, captureTxBatch},
-					"UPDATE submission s SET actual_page_count=", "deleted_at=CASE WHEN NOT EXISTS", "p.capture_batch_id=$2::uuid"),
+				captureTxExec(exclusionTxPageArgs(), "UPDATE submission s SET actual_page_count=r.pages",
+					"deleted_at=CASE WHEN r.pages=0 THEN now() END", "WHERE tenant_id=$1 AND id=ANY($2::uuid[])"),
 				captureTxExec([]driver.Value{captureTxTenant, excludeTxReplacement, excludeTxFile, excludeTxGroup},
 					"UPDATE capture_file target SET status='uploaded',error_code=NULL", "target.status='duplicate'",
 					"target.sha256 IN", "AND NOT EXISTS", "other.deleted_at IS NULL", "other.sha256=target.sha256"),
@@ -152,12 +183,13 @@ func TestPostgresFileExclusionReplacesWholeGroupAndRollsBackWithoutAudit(t *test
 }
 
 func TestPostgresFileExclusionStopsBeforeWritingOnScopeOrLockedAnswer(t *testing.T) {
-	lockFailure := errors.New("segment is already locked for grading")
-	lockedSegment := exclusionTxSegmentLock(excludeTxFile)
-	lockedSegment.queryErr = lockFailure
+	lockFailure := &pgconn.PgError{Code: "55P03", Message: "segment is already locked for grading"}
+	lockedSegment := exclusionTxSegmentLock()
+	lockedSegment.readErr = lockFailure
 	unreadableGroup := exclusionTxGroupLock()
 	readFailure := errors.New("upload group row stream interrupted")
 	unreadableGroup.readErr = readFailure
+	ownership := append([]collectionSQLStep{exclusionTxReplacement(true), exclusionTxGroupLock()}, exclusionTxOwnershipLocks()...)
 	for _, tc := range []struct {
 		name  string
 		steps []collectionSQLStep
@@ -165,12 +197,13 @@ func TestPostgresFileExclusionStopsBeforeWritingOnScopeOrLockedAnswer(t *testing
 	}{
 		{name: "replacement outside exam or inside old group", steps: []collectionSQLStep{exclusionTxReplacement(false)}, want: ErrInvalidInput},
 		{name: "file group cannot be fully read", steps: []collectionSQLStep{exclusionTxReplacement(true), unreadableGroup}, want: readFailure},
-		{name: "segment lock conflicts with grading", steps: []collectionSQLStep{exclusionTxReplacement(true), exclusionTxGroupLock(), lockedSegment}, want: ErrConflict},
-		{name: "segment already graded", steps: []collectionSQLStep{exclusionTxReplacement(true), exclusionTxGroupLock(),
-			exclusionTxSegmentLock(excludeTxFile), exclusionTxGrades(excludeTxFile, true)}, want: ErrFileHasGrades},
+		{name: "segment lock conflicts with grading", steps: append(append([]collectionSQLStep{}, ownership...), lockedSegment), want: ErrConflict},
+		{name: "segment already graded", steps: append(append([]collectionSQLStep{}, ownership...),
+			exclusionTxSegmentLock(), exclusionTxGrades(true)), want: ErrFileHasGrades},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			steps := []collectionSQLStep{{kind: "begin"}, exclusionTxLookup(nil, "", "", ""), captureTxWritable("needs_review")}
+			steps := []collectionSQLStep{{kind: "begin"}, exclusionTxLookup(nil, "", "", ""), captureTxWritable("needs_review"),
+				exclusionTxLookup(nil, "", "", "")}
 			steps = append(steps, tc.steps...)
 			steps = append(steps, collectionSQLStep{kind: "rollback"})
 			store, _ := collectionProbeStore(t, steps)

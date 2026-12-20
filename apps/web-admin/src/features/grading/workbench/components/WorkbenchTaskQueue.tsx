@@ -1,12 +1,13 @@
 import { Button } from "antd";
 import { BookmarkCheck, LogOut } from "lucide-react";
-import { BackmarkQueue } from "../../../../components/BackmarkQueue";
-import { RegradeQueue } from "../../../../components/RegradeQueue";
+import { BackmarkQueue } from "./BackmarkQueue";
+import { RegradeQueue } from "./RegradeQueue";
 import type { ReviewTask } from "../../../../api/review";
 import type { DraftSaveStatus } from "../gradingWorkbench.types";
 import type { useGradingQueue } from "../hooks/useGradingQueue";
 import { TaskRail } from "./TaskRail";
 import { TaskRailContainer } from "./WorkbenchContainers";
+import managementStyles from "../grading-management.module.css";
 
 type WorkbenchTaskQueueState = Pick<ReturnType<typeof useGradingQueue>, "effectiveExamId" | "subjectFilter" | "questionFilter" | "unassignedOnly" | "subjectOptions" | "examOptions" | "questionOptions" | "matchedAggregate" | "unassignedCount" | "selectingAll" | "selectAllMatchingAssignments" | "setExamFilter" | "setSubjectFilter" | "setQuestionFilter" | "setUnassignedOnly" | "queueScope" | "setQueueScope" | "taskFilter" | "setTaskFilter" | "keyword" | "setKeyword" | "tasks" | "filteredTasks" | "assignableTasks" | "assignmentTaskIds" | "setAssignmentTaskIds" | "assignmentUserId" | "setAssignmentUserId" | "graderOptions" | "graderNames" | "gradersError" | "selectedTaskId" | "setSelectedTaskId" | "loadingTasks" | "taskError" | "hasMoreTasks" | "pageError" | "loadingMoreTasks" | "loadTasks" | "loadMoreTasks" | "pendingNextRef" | "suppressAutoSelectRef">;
 
@@ -45,7 +46,7 @@ export function WorkbenchTaskQueue({
   } = queue;
   return (
         <TaskRailContainer managed={managing} open={open} onClose={onClose}>
-        {!managing && canWork ? <div className="grading-task-tools"><Button block icon={<BookmarkCheck size={16} />} onClick={() => changeQueueScope(() => { onClose(); onOpenBookmarks(); })}>已标记试卷</Button></div> : null}
+        {!managing && canWork ? <div className={managementStyles.taskTools}><Button block icon={<BookmarkCheck size={16} />} onClick={() => changeQueueScope(() => { onClose(); onOpenBookmarks(); })}>已标记试卷</Button></div> : null}
         <TaskRail
           scope={queue}
           fixedExam={fixedExam}
@@ -86,7 +87,7 @@ export function WorkbenchTaskQueue({
           onLoadTasks={loadTasks}
           onLoadMoreTasks={loadMoreTasks}
         />
-        {!managing && canWork ? <section className="grading-task-secondary" aria-label="其他评分任务">
+        {!managing && canWork ? <section className={managementStyles.taskSecondary} aria-label="其他评分任务">
           {ownsSelectedTask ? <div><Button icon={<LogOut size={16} />} disabled={Boolean(actioning) || bookmarksBusy || (regionEditing ? regionBusy || regionDirty : !["saved", "idle"].includes(draftSaveStatus))} loading={actioning === "release"} onClick={() => changeQueueScope(() => { void releaseCurrentTask(); })}>放回任务队列</Button><p>先保存草稿，再将当前答卷放回任务列表。</p></div> : null}
           <h3>其他评分任务</h3>
           {/* 质量复评和新版细则重评各有独立候选结果，不能作为个人标记改变普通评分。 */}

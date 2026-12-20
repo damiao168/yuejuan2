@@ -1,5 +1,15 @@
 {
   "prompt_version": "subjective-governed-cn-subject-routing-v7-prefix",
+  "image_v3_files": {
+    "image-v3/visual-transport-probe-v3-20261021/system.md": "5609846970efa806494f6b276839141f44a46cd46d3bb0b76acd90ae8c53b5cc",
+    "image-v3/student-observation-v3-20261022-r4/system.md": "7b3887691f273d407e85d882d8c52504e661d53d1ad9e57710ab65160d388f87",
+    "image-v3/student-observation-v3-20261022-r4/choice_observation.md": "56e4a21830786dd1edb471811bfab003fd060141f39ba47f349ca15e7e13de7c",
+    "image-v3/student-observation-v3-20261022-r4/fill_observation.md": "2023de2e393d2e20b78e2950dbb1c0c269504875779489d019e2c5132bbfa77b",
+    "image-v3/student-observation-v3-20261022-r4/group_mapping.md": "ffcf91ef8eb102c056b183a0ae5d16a8c96b4544015e1c9df6d404a6ecae3085",
+    "image-v3/student-observation-v3-20261022-r4/steps_observation.md": "e50abc6aff1bb077228532dc9acf3209e0a558ef8e94cb1e2ac2c9ac2b90a29b",
+    "image-v3/frozen-rubric-comparison-v3-20261021/system.md": "cbe7b49c75b143f8c67601b7f2720112dd86b86316b4bfe16c17bc0cc0dafd92",
+    "image-v3/frozen-rubric-comparison-v3-20261106-prefix-v1/suffix.md": "acdfc3b24b344a808a16ac1f3770289e4e18753ac2d5ba2f315e0f7d372ca632"
+  },
   "files": {
     "base_grading.md": "73158c6911024c3c2d08f8ee7d06355656105f7d7f85d8fbb53b2beb8a02b06c",
     "local_structured_grading.md": "98e48b8bcf27cc7849f3a4b3a958c7179c876a3389e5400036e101adbe7fb1cb",

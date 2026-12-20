@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LAB_ROOT } from "./localRuntime.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const LAB_ROOT = resolve(here, "../..");
 export const DEFAULT_MODEL_CANDIDATES = join(here, "../../config/model-candidates.json");
 
 export function loadModelCandidates(path = DEFAULT_MODEL_CANDIDATES) {

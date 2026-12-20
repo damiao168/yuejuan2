@@ -10,6 +10,25 @@ use uuid::Uuid;
 const MAX_PROFILE_NAME_BYTES: usize = 120;
 const MAX_FINGERPRINT_BYTES: usize = 128;
 
+// 扫描配置与离线素材分库存放，各自从版本 1 开始演进。
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE IF NOT EXISTS scanner_profile (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  device_fingerprint TEXT NOT NULL,
+  dpi INTEGER NOT NULL,
+  duplex INTEGER NOT NULL,
+  color_mode TEXT NOT NULL,
+  paper_size TEXT NOT NULL,
+  auto_rotate INTEGER NOT NULL,
+  compression TEXT NOT NULL,
+  template_preset TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scanner_profile_device ON scanner_profile(device_fingerprint);
+"#];
+
 pub(super) fn list_scanner_profiles_scoped(app: AppHandle) -> Result<Vec<ScannerProfile>, String> {
     let conn = open_profile_store(&app)?;
     let mut statement = conn
@@ -149,25 +168,7 @@ pub(super) fn validate_profile_input(input: &SaveScannerProfileInput) -> Result<
 pub(super) fn open_profile_store(app: &AppHandle) -> Result<Connection, String> {
     let root = crate::durable_store::scoped_root(app)?;
     let conn = Connection::open(root.join("scanner-profiles.sqlite3")).map_err(sql_error)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         CREATE TABLE IF NOT EXISTS scanner_profile (
-           id TEXT PRIMARY KEY,
-           name TEXT NOT NULL,
-           device_fingerprint TEXT NOT NULL,
-           dpi INTEGER NOT NULL,
-           duplex INTEGER NOT NULL,
-           color_mode TEXT NOT NULL,
-           paper_size TEXT NOT NULL,
-           auto_rotate INTEGER NOT NULL,
-           compression TEXT NOT NULL,
-           template_preset TEXT NOT NULL,
-           created_at TEXT NOT NULL,
-           updated_at TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_scanner_profile_device ON scanner_profile(device_fingerprint);",
-    )
-    .map_err(sql_error)?;
+    crate::sqlite_migrations::migrate(&conn, MIGRATIONS)?;
     Ok(conn)
 }
 
@@ -206,4 +207,50 @@ fn now_rfc3339() -> String {
 
 fn sql_error(error: rusqlite::Error) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite_migrations::{backup_directory, migrate};
+    use std::fs;
+
+    #[test]
+    fn upgrades_unversioned_profile_and_keeps_standalone_backup() {
+        let root =
+            std::env::temp_dir().join(format!("edugrade-profile-migration-{}", Uuid::new_v4()));
+        let account = root.join("accounts").join("synthetic-account");
+        fs::create_dir_all(&account).unwrap();
+        let database = account.join("scanner-profiles.sqlite3");
+        let db = Connection::open(&database).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute_batch("INSERT INTO scanner_profile VALUES('profile-a','样张','device-a',300,1,'color','A4',0,'pdf','standard','created','updated');").unwrap();
+        migrate(&db, MIGRATIONS).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(read_profile(&db, "profile-a").unwrap().name, "样张");
+
+        let mut snapshots = fs::read_dir(backup_directory(&database).unwrap()).unwrap();
+        let snapshot = snapshots.next().unwrap().unwrap().path();
+        assert!(snapshots.next().is_none());
+        assert!(snapshot
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("scanner-profiles.sqlite3.bak-v0-"));
+        let copy =
+            Connection::open_with_flags(snapshot, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            copy.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(read_profile(&copy, "profile-a").unwrap().name, "样张");
+        drop((db, copy, snapshots));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

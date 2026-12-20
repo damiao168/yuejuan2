@@ -19,7 +19,7 @@ vi.mock("../../api/calibration", () => ({
   createCalibrationSession: mocks.start, submitCalibrationAttempt: mocks.submit, putCalibrationPolicy: mocks.savePolicy
 }));
 vi.mock("../../api/client", async importOriginal => ({ ...await importOriginal<typeof import("../../api/client")>(), apiClient: { url: (url: string) => url }, getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
-vi.mock("../grading/SharedScoreControl", () => ({
+vi.mock("../shared/SharedScoreControl", () => ({
   SharedScoreControl: ({ value, onChange, disabled }: { value: { score: number | null }; onChange: (value: { score: number; rubricSelections: Record<string, number> }) => void; disabled: boolean }) =>
     <input aria-label="校准样本分数" type="number" disabled={disabled} value={value.score ?? ""} onChange={(event) => onChange({ score: Number(event.target.value), rubricSelections: {} })} />
 }));

@@ -84,28 +84,30 @@ type SegmentCropInput struct {
 	NormalizedBBox map[string]any `json:"normalized_bbox"`
 	PixelBBox      map[string]any `json:"pixel_bbox"`
 	FileAssetID    string         `json:"file_asset_id"`
+	UploadIntentID string         `json:"upload_intent_id,omitempty"`
 	SHA256         string         `json:"sha256"`
 }
 
 type RegistrationResultInput struct {
-	TaskID                string             `json:"task_id"`
-	LeaseToken            string             `json:"lease_token"`
-	ResultVersion         string             `json:"result_version"`
-	DurationMS            int                `json:"duration_ms"`
-	RegisteredFileAssetID string             `json:"registered_file_asset_id"`
-	RegisteredSHA256      string             `json:"registered_sha256"`
-	Method                string             `json:"method"`
-	Confidence            float64            `json:"confidence"`
-	SourceToTemplate      []any              `json:"source_to_template_matrix"`
-	TemplateToSource      []any              `json:"template_to_source_matrix"`
-	FeatureCount          int                `json:"feature_count"`
-	MatchCount            int                `json:"match_count"`
-	InlierCount           int                `json:"inlier_count"`
-	InlierRatio           float64            `json:"inlier_ratio"`
-	ReprojectionError     float64            `json:"reprojection_error"`
-	Coverage              float64            `json:"coverage"`
-	GuardReport           map[string]any     `json:"guard_report"`
-	Segments              []SegmentCropInput `json:"segments"`
+	TaskID                   string             `json:"task_id"`
+	LeaseToken               string             `json:"lease_token"`
+	ResultVersion            string             `json:"result_version"`
+	DurationMS               int                `json:"duration_ms"`
+	RegisteredFileAssetID    string             `json:"registered_file_asset_id"`
+	RegisteredUploadIntentID string             `json:"registered_upload_intent_id,omitempty"`
+	RegisteredSHA256         string             `json:"registered_sha256"`
+	Method                   string             `json:"method"`
+	Confidence               float64            `json:"confidence"`
+	SourceToTemplate         []any              `json:"source_to_template_matrix"`
+	TemplateToSource         []any              `json:"template_to_source_matrix"`
+	FeatureCount             int                `json:"feature_count"`
+	MatchCount               int                `json:"match_count"`
+	InlierCount              int                `json:"inlier_count"`
+	InlierRatio              float64            `json:"inlier_ratio"`
+	ReprojectionError        float64            `json:"reprojection_error"`
+	Coverage                 float64            `json:"coverage"`
+	GuardReport              map[string]any     `json:"guard_report"`
+	Segments                 []SegmentCropInput `json:"segments"`
 }
 
 type RegistrationFailureInput struct {

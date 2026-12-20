@@ -1,7 +1,7 @@
 import type { PaperImportDraftQuestion, PaperImportJob } from "../../api/papers";
 import { importAnswerShapeError, resolveImportAnswerValue } from "./answerShape";
 import { isReviewQuestionConfirmed, reviewConfirmationFields, reviewDraftIndex } from "./reviewConfirmation";
-import { rubricPointIdentityError } from "../paper-rubric/rubricPointIdentity";
+import { rubricPointIdentityError } from "../shared/rubricPointIdentity";
 
 export function pointTotal(points: NonNullable<PaperImportDraftQuestion["rubric"]>["points"]) {
   return points.reduce((sum, point) => sum + (Number(point.score) || 0), 0);

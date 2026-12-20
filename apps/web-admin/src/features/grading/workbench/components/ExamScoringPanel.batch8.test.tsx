@@ -23,16 +23,16 @@ vi.mock("antd", async () => {
   };
   return Object.fromEntries(["Alert", "Button", "Drawer", "Input", "Modal", "Popconfirm", "Progress", "Segmented", "Select", "Space", "Tooltip"].map((name) => [name, widget(name)]));
 });
-vi.mock("../../../../components/ResponsiveTable", () => ({ ResponsiveTable: (props: Record<string, unknown>) => { rendered.tables.push(props); return null; } }));
-vi.mock("../../../../components/ScoringPaperMonitor", () => ({ ScoringPaperMonitor: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "ScoringPaperMonitor", props }); return null; } }));
-vi.mock("../../../../components/OcrWorkerAlert", () => ({ OcrWorkerAlert: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "OcrWorkerAlert", props }); return null; } }));
+vi.mock("../../../../components/common/ResponsiveTable", () => ({ ResponsiveTable: (props: Record<string, unknown>) => { rendered.tables.push(props); return null; } }));
+vi.mock("./ScoringPaperMonitor", () => ({ ScoringPaperMonitor: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "ScoringPaperMonitor", props }); return null; } }));
+vi.mock("./OcrWorkerAlert", () => ({ OcrWorkerAlert: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "OcrWorkerAlert", props }); return null; } }));
 vi.mock("./GradingAIPlanSettings", () => ({
   gradingAIModeLabels: { single: "单模型评分 · 非三智能体" },
   GradingAIPlanSettings: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "GradingAIPlanSettings", props }); return null; },
   GradingAIPlanSummary: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "GradingAIPlanSummary", props }); return null; }
 }));
 vi.mock("./TrialScoringDrawer", () => ({ TrialScoringDrawer: (props: Record<string, unknown>) => { rendered.widgets.push({ name: "TrialScoringDrawer", props }); return <div>AI试改工作区</div>; } }));
-vi.mock("../../../../components/StatusTag", async () => {
+vi.mock("../../../../components/common/StatusTag", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   return { StatusTag: (props: Record<string, unknown>) => React.createElement("span", { "data-tone": props.tone }, props.children as ReactNode) };
 });

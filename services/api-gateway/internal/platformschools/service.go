@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 var (
@@ -78,13 +80,15 @@ func (s *Service) Get(ctx context.Context, tenantID string) (PlatformSchoolSumma
 }
 
 func (s *Service) Members(ctx context.Context, tenantID, query, role, status string) (MembersResult, error) {
-	if _, err := s.Get(ctx, tenantID); err != nil {
+	target, err := s.Get(ctx, tenantID)
+	if err != nil {
 		return MembersResult{}, err
 	}
 	if !oneOf(status, "", "active", "invited", "disabled") || (role != "" && !oneOf(role, "school_admin", "tenant_admin", "teacher", "grader", "arbitrator", "auditor")) {
 		return MembersResult{}, ErrInvalidFilter
 	}
-	items, err := s.store.ListMembers(ctx, tenantID)
+	// 平台路由验权后仍需核对学校清单。只按清单中的租户读取成员和未使用邀请的有效期。
+	items, err := s.store.ListMembers(db.WithTenant(ctx, target.TenantID), target.TenantID)
 	if err != nil {
 		return MembersResult{}, err
 	}
@@ -144,14 +148,17 @@ func (s *Service) Usage(ctx context.Context, tenantID string, usageRange UsageRa
 }
 
 func (s *Service) ModelHealth(ctx context.Context, tenantID string) (ModelHealthResult, error) {
-	if _, err := s.Get(ctx, tenantID); err != nil {
+	target, err := s.Get(ctx, tenantID)
+	if err != nil {
 		return ModelHealthResult{}, err
 	}
-	return s.store.GetModelHealth(ctx, tenantID)
+	// 平台列表只能读汇总。先由平台管理员路由查到学校，再以该校租户查询默认模型和角色。
+	return s.store.GetModelHealth(db.WithTenant(ctx, target.TenantID), target.TenantID)
 }
 
 func (s *Service) Activity(ctx context.Context, tenantID string, limit int) (ActivityResult, error) {
-	if _, err := s.Get(ctx, tenantID); err != nil {
+	target, err := s.Get(ctx, tenantID)
+	if err != nil {
 		return ActivityResult{}, err
 	}
 	if limit <= 0 {
@@ -160,7 +167,8 @@ func (s *Service) Activity(ctx context.Context, tenantID string, limit int) (Act
 	if limit > 200 {
 		return ActivityResult{}, ErrInvalidFilter
 	}
-	return s.store.GetActivity(ctx, tenantID, limit)
+	// 平台路由已验证平台管理员权限。先在平台范围找到目标学校，仅活动查询切到该学校所属租户。
+	return s.store.GetActivity(db.WithTenant(ctx, target.TenantID), target.TenantID, limit)
 }
 
 func normalizeFilter(filter ListFilter) ListFilter {

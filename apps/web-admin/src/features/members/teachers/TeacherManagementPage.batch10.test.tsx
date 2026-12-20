@@ -25,14 +25,14 @@ vi.mock("../../../auth/stepUpContext", () => ({
   useStepUp: () => ({ runWithStepUp: mocks.stepUp }),
   isStepUpCancelledError: (error: unknown) => error instanceof Error && error.name === "StepUpCancelledError",
 }));
-vi.mock("../../../components/StatusTag", () => ({
+vi.mock("../../../components/common/StatusTag", () => ({
   StatusTag: ({ tone, children }: { tone: string; children: string }) => <span data-tone={tone}>{children}</span>,
 }));
-vi.mock("../../../components/PageState", () => ({
+vi.mock("../../../components/common/PageState", () => ({
   LoadingState: ({ label }: { label: string }) => <p>{label}</p>,
   ErrorState: ({ message, onRetry }: { message: string; onRetry: () => void }) => <div>{message}<button type="button" onClick={onRetry}>重试</button></div>,
 }));
-vi.mock("../../../components/ResponsiveTable", () => ({
+vi.mock("../../../components/common/ResponsiveTable", () => ({
   ResponsiveTable: ({ columns, dataSource }: {
     columns: Array<{ title: string; dataIndex?: keyof ManagedUser; key?: string; render?: (value: unknown, user: ManagedUser, index: number) => ReactNode }>;
     dataSource: ManagedUser[];
@@ -221,6 +221,40 @@ describe("教师管理展示重构边界", () => {
     expect(row("mixed").querySelector('[data-column="所属学校"]')?.textContent).toBe("未标明学校");
   });
 
+  it("教师与管理员分别显示用户名和姓名，长字段可查看完整值", async () => {
+    const username = "very_long_teacher_account_for_mathematics_and_physics";
+    const name = "欧阳老师的较长姓名示例";
+    mocks.users.mockResolvedValue({ users: [
+      member("teacher-a", ["teacher"], { username, display_name: ` ${name} ` }),
+      member("admin", ["school_admin"], { username: "school-admin", display_name: "王老师" })
+    ] });
+    await render();
+    expect([...host.querySelectorAll("th")].slice(0, 2).map((cell) => cell.textContent)).toEqual(["用户名", "姓名"]);
+    expect(row("teacher-a").querySelector('[data-column="用户名"] [title]')?.getAttribute("title")).toBe(username);
+    expect(row("teacher-a").querySelector('[data-column="用户名"]')?.textContent).toBe(username);
+    expect(row("teacher-a").querySelector('[data-column="姓名"] [title]')?.getAttribute("title")).toBe(name);
+    expect(row("teacher-a").querySelector('[data-column="姓名"]')?.textContent).toBe(name);
+    await administrators();
+    expect(row("admin").querySelector('[data-column="用户名"]')?.textContent).toBe("school-admin");
+    expect(row("admin").querySelector('[data-column="姓名"]')?.textContent).toBe("王老师");
+  });
+
+  it("缺失和乱码姓名显示未填写，保留当前登录标记与有效姓名", async () => {
+    mocks.users.mockResolvedValue({ users: [
+      member("self", ["teacher"], { username: "manager", display_name: "？ ? ？" }),
+      member("empty-name", ["teacher"], { display_name: " " }),
+      member("identical", ["teacher"], { username: "Emily", display_name: "Emily" }),
+      member("admin", ["school_admin"], { display_name: "损坏\uFFFD姓名" })
+    ] });
+    await render();
+    expect(row("self").querySelector('[data-column="用户名"] small')?.textContent).toBe("当前登录");
+    expect(row("self").querySelector('[data-column="姓名"]')?.textContent).toBe("未填写");
+    expect(row("empty-name").querySelector('[data-column="姓名"]')?.textContent).toBe("未填写");
+    expect(row("identical").querySelector('[data-column="姓名"]')?.textContent).toBe("Emily");
+    await administrators();
+    expect(row("admin").querySelector('[data-column="姓名"]')?.textContent).toBe("未填写");
+  });
+
   it("本人和部分角色越权账号没有动作，所有角色均可分配才可管理", async () => {
     mocks.roles.mockResolvedValue({ roles: ["teacher", "grader"].map((code) => ({ code, name: code, scope_type: "school" })) });
     mocks.users.mockResolvedValue({ users: [member("self"), member("outside", ["teacher", "arbitrator"]), member("allowed", ["teacher", "grader"])] });
@@ -233,11 +267,11 @@ describe("教师管理展示重构边界", () => {
     expect(host.querySelector("aside p")?.textContent).toContain("请联系机构管理员");
   });
 
-  it("教师名单按任教学科筛选，兼容历史学科别名且未填写不推测学科", async () => {
+  it("学科列只展示学科，筛选兼容历史别名与未设置学科", async () => {
     mocks.users.mockResolvedValue({ users: [member("math", ["grader"], { teaching_subjects: ["math", "physics"] }), member("english", ["grader"], { teaching_subjects: ["english"] }), member("unset", ["grader"])] });
     await render();
-    expect(row("math").querySelector('[data-column="任教学科"]')?.textContent).toBe("数学、物理修改学科");
-    expect(row("unset").querySelector('[data-column="任教学科"]')?.textContent).toBe("未设置设置学科");
+    expect(row("math").querySelector('[data-column="任教学科"]')?.textContent).toBe("数学、物理");
+    expect(row("unset").querySelector('[data-column="任教学科"]')?.textContent).toBe("未设置");
     const filter = host.querySelector<HTMLSelectElement>('[aria-label="按任教学科筛选"]')!;
     await act(async () => { filter.value = "mathematics"; filter.dispatchEvent(new Event("change", { bubbles: true })); });
     expect([...host.querySelectorAll<HTMLTableRowElement>("tbody tr")].map(item => item.dataset.userId)).toEqual(["math"]);
@@ -364,7 +398,7 @@ describe("教师管理展示重构边界", () => {
   it("操作直接展开且不再提供职责与班级配置，保留已有授权", async () => {
     mocks.users.mockResolvedValue({ users: [member("teacher-a", ["teacher"], { school_id: "school-1", teaching_subjects: ["mathematics"] })] });
     await render();
-    expect([...row("teacher-a").querySelectorAll("button")].map((item) => item.textContent)).toEqual(["修改学科", "编辑资料", "协助恢复", "停用"]);
+    expect([...row("teacher-a").querySelectorAll("button")].map((item) => item.textContent)).toEqual(["编辑资料", "协助恢复", "停用"]);
     expect(host.textContent).not.toContain("职责与班级");
     expect(host.textContent).not.toContain("工作职责");
     expect(host.textContent).not.toContain("更多");
@@ -381,12 +415,13 @@ describe("教师管理展示重构边界", () => {
     expect(mocks.create.mock.calls[0][0]).not.toHaveProperty("class_ids");
   });
 
-  it("乱码姓名回退用户名，当前登录管理员在两人名单中只占一行", async () => {
+  it("当前登录管理员的乱码姓名显示未填写，用户名在两人名单中只出现一次", async () => {
     mocks.users.mockResolvedValue({ users: [member("self", ["school_admin"], { username: "demo_school_admin", display_name: "???????" }), member("other", ["school_admin"], { username: "story053_school_admin", display_name: "STORY-053 学校管理员" })] });
     await render();
     await administrators();
     expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
-    expect(row("self").querySelector('[data-column="用户"]')?.textContent).toBe("demo_school_admin当前登录");
+    expect(row("self").querySelector('[data-column="用户名"]')?.textContent).toBe("demo_school_admin当前登录");
+    expect(row("self").querySelector('[data-column="姓名"]')?.textContent).toBe("未填写");
     expect(row("self").textContent?.match(/demo_school_admin/g)).toHaveLength(1);
     expect(host.textContent?.match(/当前登录/g)).toHaveLength(1);
   });

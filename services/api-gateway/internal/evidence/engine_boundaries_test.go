@@ -1,6 +1,7 @@
 package evidence
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -91,6 +92,94 @@ func TestVerifyTextNormalizationAndBBoxBoundaries(t *testing.T) {
 		if !result.Passed || result.NeedsHumanReview || len(result.Failed) != 0 {
 			t.Fatalf("normalized text or optional/exact bbox rejected: bbox=%v, result=%#v", bbox, result)
 		}
+	}
+}
+
+func TestVerifyRequestsReviewForSingleCharacterSubstring(t *testing.T) {
+	ctx := validEvidenceContext()
+	ctx.AnswerText = "解得速度为 1 米每秒"
+	ctx.Grade.Evidence[0].AnswerText = "１"
+	assertFailedIssue(t, NewEngine().Verify(ctx), "evidence_text_too_short")
+
+	ctx.AnswerText = " 1 "
+	if result := NewEngine().Verify(ctx); !result.Passed || result.NeedsHumanReview {
+		t.Fatalf("the complete single-digit answer should pass text anchoring, got %#v", result)
+	}
+}
+
+func TestVerifyRequiresReviewForDuplicatedOrOverAwardedPoints(t *testing.T) {
+	ctx := validEvidenceContext()
+	ctx.Grade.MatchedPoints[0].Score = 2.1
+	ctx.Grade.MissingPoints = []grading.PointResult{{Code: "p1"}}
+	result := NewEngine().Verify(ctx)
+	assertFailedIssue(t, result, "rubric_point_score_exceeds_max")
+	assertFailedIssue(t, result, "rubric_point_duplicate")
+}
+
+func TestVerifyImageGradeCannotFallBackToCurrentOCR(t *testing.T) {
+	ctx := validEvidenceContext()
+	ctx.imageGrade = true
+	ctx.Grade.Evidence[0].Location = "student_image:old_crop_hash"
+	ctx.Grade.Evidence[0].BBox = nil
+	result := NewEngine().Verify(ctx)
+	assertFailedIssue(t, result, "image_evidence_bbox_invalid")
+	assertFailedIssue(t, result, "image_evidence_source_unavailable")
+	for _, issue := range result.Failed {
+		if issue.Code == "evidence_text_not_found" {
+			t.Fatal("image evidence must never be checked against current OCR")
+		}
+	}
+}
+
+func TestVerifyKnownTextProtocolRequiresBoundRubricCoverageAndLinks(t *testing.T) {
+	ctx := validEvidenceContext()
+	ctx.textGradeV1, ctx.textBound = true, true
+	ctx.Rubric.Points = append(ctx.Rubric.Points, paper.RubricPoint{ID: "additional-criterion", Score: 1})
+	ctx.Grade.Evidence[0].EvidenceID = "quote-1"
+	ctx.Grade.Evidence[0].RubricPointID = "p1"
+	ctx.Grade.Evidence[0].Location = "answer_text"
+	result := NewEngine().Verify(ctx)
+	assertFailedIssue(t, result, "rubric_coverage_incomplete")
+	assertFailedIssue(t, result, "text_evidence_links_invalid")
+
+	ctx.Grade.MatchedPoints[0].EvidenceIDs = []string{"quote-1"}
+	ctx.Grade.MissingPoints = []grading.PointResult{{Code: "additional-criterion"}}
+	if result := NewEngine().Verify(ctx); !result.Passed {
+		t.Fatalf("complete bound text evidence rejected: %#v", result.Failed)
+	}
+
+	ctx.Grade.MissingPoints = append(ctx.Grade.MissingPoints, grading.PointResult{Code: "p1", Score: 2})
+	ctx.Grade.SuggestedScore, ctx.Grade.MatchedPoints, ctx.Grade.Evidence = 0, nil, nil
+	if result := NewEngine().Verify(ctx); !result.Passed {
+		t.Fatalf("bound zero score with all points missing requires no award evidence: %#v", result.Failed)
+	}
+}
+
+func TestVerifyLegacyZeroWeightUsesItsOwnRubricAllowance(t *testing.T) {
+	ctx := validEvidenceContext()
+	ctx.Rubric.Points[0].Score, ctx.Grade.MatchedPoints[0].Score, ctx.Grade.SuggestedScore = 0, 0, 0
+	if result := NewEngine().Verify(ctx); !result.Passed {
+		t.Fatalf("legacy zero-weight point with no award rejected: %#v", result.Failed)
+	}
+	ctx.Grade.MatchedPoints[0].Score, ctx.Grade.SuggestedScore = 0.01, 0.01
+	assertFailedIssue(t, NewEngine().Verify(ctx), "rubric_point_score_exceeds_max")
+}
+
+func TestVerifyRequiresReviewForInvalidTotalScore(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		score float64
+		max   float64
+	}{
+		{"negative_suggested_score", -1, 2},
+		{"invalid_suggested_score", math.NaN(), 2},
+		{"invalid_suggested_score", math.Inf(1), 2},
+		{"invalid_max_score", 2, math.NaN()},
+		{"invalid_max_score", 2, math.Inf(1)},
+	} {
+		ctx := validEvidenceContext()
+		ctx.Grade.SuggestedScore, ctx.Grade.MaxScore = tc.score, tc.max
+		assertFailedIssue(t, NewEngine().Verify(ctx), tc.code)
 	}
 }
 

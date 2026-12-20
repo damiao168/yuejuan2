@@ -218,38 +218,74 @@ func (s *PostgresStore) FailPaperImportRuntime(ctx context.Context, tenantID, im
 	if err = validatePaperImportTaskBinding(ctx, tx, tenantID, input.TaskID, runID, generation); err != nil {
 		return err
 	}
-	task, err := workerruntime.FailTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.FailInput{LeaseToken: input.LeaseToken, Retryable: input.Retryable, ErrorCode: input.ErrorCode, ErrorDetail: input.ErrorDetail, DurationMS: input.DurationMS})
+	task, err := workerruntime.LockTaskForCompletionInTx(ctx, tx, tenantID, input.TaskID, input.LeaseToken)
 	if err != nil {
 		return err
 	}
-	// 可重试失败只把任务重新入队，导入仍保持处理中；耗尽重试后才同步终止导入和来源。
-	if task.Status == workerruntime.StatusQueued {
-		return tx.Commit()
+	if task.Status == workerruntime.StatusSucceeded {
+		return workerruntime.ErrInvalidTransition
 	}
+	if err = validatePaperImportFailureSource(ctx, tx, task, importID, runID, generation); err != nil {
+		return err
+	}
+	// 可重试且还有次数时只归还队列。终态先投影来源，最后再用数据库时钟验租约并关闭尝试。
+	if !input.Retryable || task.AttemptCount >= task.MaxAttempts {
+		if err = failPaperImportSourceInTx(ctx, tx, task, importID, runID, generation, input); err != nil {
+			return err
+		}
+	}
+	if _, err = workerruntime.FailTaskInTx(ctx, tx, tenantID, input.TaskID, workerruntime.FailInput{LeaseToken: input.LeaseToken, Retryable: input.Retryable, ErrorCode: input.ErrorCode, ErrorDetail: input.ErrorDetail, DurationMS: input.DurationMS}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// 外部阶段直接绑定导入。服务端解析器绑定独立的解析输入，须确认该输入属于同一运行。
+func validatePaperImportFailureSource(ctx context.Context, tx *sql.Tx, task workerruntime.Task, importID, runID string, generation int64) error {
+	if task.TaskType == "paper_parse" && task.QueueName == "paper-parse" && task.SourceType == "paper_import_parse" {
+		var valid bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_import_parse_input WHERE tenant_id=$1 AND id=$2::uuid AND paper_import_id=$3::uuid AND run_id=$4::uuid AND generation=$5)`, task.TenantID, task.SourceID, importID, runID, generation).Scan(&valid); err != nil {
+			return err
+		}
+		if valid {
+			return nil
+		}
+	}
+	if task.SourceType == "paper_import_job" && task.SourceID == importID &&
+		((task.TaskType == "layout" && task.QueueName == "page-processing") ||
+			(task.TaskType == "ocr" && task.QueueName == "ocr") ||
+			(task.TaskType == "paper_formula" && task.QueueName == "paper-formula")) {
+		return nil
+	}
+	return ErrConflict
+}
+
+func failPaperImportSourceInTx(ctx context.Context, tx *sql.Tx, task workerruntime.Task, importID, runID string, generation int64, input PaperImportRuntimeFailure) error {
+	tenantID := task.TenantID
 	if task.TaskType == "paper_formula" {
 		detail, _ := json.Marshal(map[string]any{"error_code": input.ErrorCode, "error_detail": input.ErrorDetail})
-		if _, err = tx.ExecContext(ctx, `UPDATE paper_import_formula_input SET status='failed',result=$4::jsonb,completed_at=now() WHERE tenant_id=$1 AND paper_import_id=$2::uuid AND run_id=$3::uuid`, tenantID, importID, runID, detail); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE paper_import_formula_input SET status='failed',result=$4::jsonb,completed_at=now() WHERE tenant_id=$1 AND paper_import_id=$2::uuid AND run_id=$3::uuid`, tenantID, importID, runID, detail); err != nil {
 			return err
 		}
 	}
 	jobErrorCode := "paper_ocr_failed"
 	issuePrefix := "扫描文档文字识别失败："
-	if input.ErrorCode == "paper_parse_failed" {
+	if task.TaskType == "paper_parse" {
 		jobErrorCode = "ai_parse_failed"
 		issuePrefix = "AI 解析服务暂不可用："
 	}
 	issues, _ := json.Marshal([]string{issuePrefix + paperImportRuntimeErrorMessage(input.ErrorCode)})
-	if _, err = tx.ExecContext(ctx, `UPDATE paper_import_job SET status='failed',error_code=$3,issues=$4,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND status='processing' AND deleted_at IS NULL`, tenantID, importID, jobErrorCode, issues); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE paper_import_job SET status='failed',error_code=$3,issues=$4,updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND status='processing' AND deleted_at IS NULL`, tenantID, importID, jobErrorCode, issues); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE paper_import_source SET processing_status='failed',updated_at=now() WHERE tenant_id=$1 AND paper_import_id=$2::uuid AND deleted_at IS NULL`, tenantID, importID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE paper_import_source SET processing_status='failed',updated_at=now() WHERE tenant_id=$1 AND paper_import_id=$2::uuid AND deleted_at IS NULL`, tenantID, importID); err != nil {
 		return err
 	}
 	detail, _ := json.Marshal(input.ErrorDetail)
-	if _, err = tx.ExecContext(ctx, `UPDATE paper_import_run SET status='failed',error_code=$4,error_detail=$5,completed_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND generation=$3 AND status='processing'`, tenantID, runID, generation, input.ErrorCode, detail); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE paper_import_run SET status='failed',error_code=$4,error_detail=$5,completed_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid AND generation=$3 AND status='processing'`, tenantID, runID, generation, input.ErrorCode, detail); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func paperImportRuntimeErrorMessage(code string) string {

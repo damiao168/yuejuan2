@@ -224,7 +224,7 @@ func e2eAssertStory060QualityAtomicity(t *testing.T, db *sql.DB, fixture story05
 	if _, err := db.Exec(`UPDATE agent_worker_task SET lease_token='forced-runtime-mismatch' WHERE tenant_id=$1::uuid AND id=$2::uuid`, fixture.TenantID, qualityTask.ID); err != nil {
 		t.Fatalf("inject runtime completion failure: %v", err)
 	}
-	if _, err := qualityStore.SubmitResultCommand(context.Background(), fixture.TenantID, fixture.AdminID, quality.RunID, resultInput); !errors.Is(err, workerruntime.ErrLeaseMismatch) {
+	if _, _, err := qualityStore.SubmitResultCommand(context.Background(), fixture.TenantID, fixture.AdminID, quality.RunID, resultInput); !errors.Is(err, workerruntime.ErrLeaseMismatch) {
 		t.Fatalf("injected runtime mismatch must roll back the command: %v", err)
 	}
 	var rolledBackRun, rolledBackPage, rolledBackCapture string
@@ -241,7 +241,7 @@ func e2eAssertStory060QualityAtomicity(t *testing.T, db *sql.DB, fixture story05
 	if _, err := db.Exec(`UPDATE agent_worker_task SET lease_token=$3 WHERE tenant_id=$1::uuid AND id=$2::uuid`, fixture.TenantID, qualityTask.ID, qualityTask.LeaseToken); err != nil {
 		t.Fatalf("restore runtime lease after fault injection: %v", err)
 	}
-	if _, err := qualityStore.SubmitResultCommand(context.Background(), fixture.TenantID, fixture.AdminID, quality.RunID, resultInput); err != nil {
+	if _, _, err := qualityStore.SubmitResultCommand(context.Background(), fixture.TenantID, fixture.AdminID, quality.RunID, resultInput); err != nil {
 		t.Fatalf("commit coordinated quality result: %v", err)
 	}
 	var committedRun, committedPage, committedCapture, committedTask string

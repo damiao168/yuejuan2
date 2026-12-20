@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"sort"
 	"strings"
 )
 
@@ -26,6 +27,54 @@ func (s *MemoryStore) GetMatchingQueue(_ context.Context, tenantID, batchID stri
 		}
 	}
 	return queue, nil
+}
+
+func (s *MemoryStore) ListMatchingSubmissions(_ context.Context, tenantID, batchID string, filter MatchingSubmissionFilter) (MatchingSubmissionPage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	batch, ok := s.batches[batchID]
+	if !ok || batch.TenantID != tenantID {
+		return MatchingSubmissionPage{}, ErrNotFound
+	}
+	counts := map[string]int{}
+	for _, page := range s.pages {
+		if page.TenantID == tenantID && page.CaptureBatchID == batchID {
+			counts[page.SubmissionID]++
+		}
+	}
+	items := []MatchingSubmissionSummary{}
+	for id, identity := range s.identities {
+		if counts[id] == 0 || id <= filter.AfterID || filter.SubmissionID != "" && id != filter.SubmissionID {
+			continue
+		}
+		items = append(items, MatchingSubmissionSummary{
+			ID: id, StudentID: identity.StudentID, CandidateNo: identity.CandidateNo,
+			IdentityStatus: identity.IdentityStatus, IdentityRevision: identity.IdentityRevision, PageCount: counts[id],
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	limit := min(max(filter.Limit, 1), capturePageMaxLimit)
+	items, hasMore, cursor := finishMatchingPage(items, limit, func(item MatchingSubmissionSummary) string { return item.ID })
+	return MatchingSubmissionPage{View: "submissions", BatchID: batchID, ExamID: batch.ExamID, Submissions: items, HasMore: hasMore, NextCursor: cursor}, nil
+}
+
+func (s *MemoryStore) ListMatchingCandidates(_ context.Context, tenantID, batchID string, filter MatchingCandidateFilter) (MatchingCandidatePage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	batch, ok := s.batches[batchID]
+	if !ok || batch.TenantID != tenantID {
+		return MatchingCandidatePage{}, ErrNotFound
+	}
+	if _, ok := s.identities[filter.SubmissionID]; !ok {
+		return MatchingCandidatePage{}, ErrNotFound
+	}
+	// 内存适配器未持有冻结名册。与完整匹配响应一样，保留批次归属校验并返回空名册。
+	for _, page := range s.pages {
+		if page.TenantID == tenantID && page.CaptureBatchID == batchID && page.SubmissionID == filter.SubmissionID {
+			return MatchingCandidatePage{View: "candidates", BatchID: batchID, ExamID: batch.ExamID, Candidates: []StudentCandidate{}}, nil
+		}
+	}
+	return MatchingCandidatePage{}, ErrNotFound
 }
 
 func (s *MemoryStore) ConfirmStudentMatch(_ context.Context, tenantID, submissionID, actorID string, input ConfirmStudentMatchInput) (MatchingSubmission, error) {

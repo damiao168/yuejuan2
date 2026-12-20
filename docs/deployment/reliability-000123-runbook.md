@@ -26,7 +26,7 @@
 
 ```powershell
 $composeFile = 'infra/docker-compose/docker-compose.yml'
-docker compose -f $composeFile stop api-gateway grading-agent ocr-worker math-recognition-worker image-quality-worker subjective-grading-worker math-verification-worker page-processing-worker
+docker compose -f $composeFile stop api-gateway edugrade-worker grading-agent ocr-worker math-recognition-worker image-quality-worker subjective-grading-worker math-verification-worker page-processing-worker
 if ($LASTEXITCODE -ne 0) { throw '停止写入进程失败，不能继续迁移' }
 # 使用该部署的备份流程完成数据库备份并验证可恢复后，再运行迁移服务。
 docker compose -f $composeFile run --rm db-migrate
@@ -36,7 +36,7 @@ if ($LASTEXITCODE -ne 0) { throw '迁移失败，保持维护状态' }
 保持写入进程停止，执行下述租户级检查及两次修复。确认修复输出和 schema 后再恢复已固定版本的进程：
 
 ```powershell
-docker compose -f $composeFile up -d api-gateway grading-agent ocr-worker math-recognition-worker image-quality-worker subjective-grading-worker math-verification-worker page-processing-worker web-admin
+docker compose -f $composeFile up -d api-gateway edugrade-worker grading-agent ocr-worker math-recognition-worker image-quality-worker subjective-grading-worker math-verification-worker page-processing-worker web-admin
 if ($LASTEXITCODE -ne 0) { throw '启动失败，保持入口维护状态' }
 docker compose -f $composeFile ps
 ```
@@ -108,7 +108,7 @@ ORDER BY backlog DESC, updated_at;
 
 应用日志应关联 `command_id/import_id/generation/task_id/attempt/request_id/error_code`，并记录校验结果（stale generation、protocol rejected、lease lost），而不是原始 lease token。
 
-Prometheus 可直接查询提交拒绝和命令恢复结果；标签只有注册路由及稳定枚举，不含 command/import/task 等高基数标识：
+Prometheus 可直接查询提交拒绝和命令恢复结果。路由标签使用注册模板，以下查询使用的错误码和恢复状态保留单独序列。其他未纳入枚举的非空诊断值归入 `other`，具体错误码可在访问日志中检索。
 
 ```promql
 sum by (route, error_code) (increase(edugrade_http_errors_total{error_code=~"worker_task_lease_.*|paper_import_.*|configuration_conflict"}[15m]))

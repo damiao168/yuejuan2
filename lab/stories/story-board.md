@@ -35,7 +35,7 @@ This program supersedes the old open-ended `STORY-026` candidate. It ends at Sto
 | Story | Scope | Status | Verification |
 | --- | --- | --- | --- |
 | Story G | Product capability boundary and executable capability matrix | Done | `docs/product-capability-boundary.md`, `config/capability-matrix.json`, `tests/capabilities.test.js` |
-| Story H | Local model runtime and hardware baseline | Done | `docs/local-model-runtime-baseline.md`, `evals/reports/local-runtime-benchmark.json`, `tests/local-runtime.test.js` |
+| Story H | Local model runtime and hardware baseline | Done | `docs/local-model-runtime-baseline.md`, `evals/reports/local-runtime-benchmark.json` |
 | Story I | Real local model adapter and structured output | Done | `docs/local-model-adapter.md`, `evals/reports/local-adapter-smoke.json`, `tests/local-adapter.test.js` |
 | Story J | Dataset governance and grouped split | Done | `docs/dataset-governance.md`, `evals/governed/synthetic/manifest.json`, `tests/dataset-governance.test.js` |
 | Story K | Gold annotation, blind assignment, adjudication, and agreement | Done | `docs/gold-annotation-protocol.md`, `docs/blind-annotation-workflow.md`, `evals/reports/annotation-workflow-demo.json`, `tests/annotation-workflow.test.js` |

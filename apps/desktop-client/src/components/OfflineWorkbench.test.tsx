@@ -11,7 +11,7 @@ vi.mock("../lib/pdfAnswerPages", () => ({ renderPdfAnswerPages: vi.fn(async () =
 const mocks = vi.hoisted(() => ({
   durable: vi.fn(() => true), getTask: vi.fn(), getContext: vi.fn(), listTasks: vi.fn(), submit: vi.fn(), getCommand: vi.fn(),
   save: vi.fn(), update: vi.fn(), listDrafts: vi.fn(), loadDraft: vi.fn(), purge: vi.fn(), log: vi.fn(),
-  listQuestions: vi.fn(), listSegments: vi.fn(), listPages: vi.fn(), listAiGrades: vi.fn(), downloadImage: vi.fn(), createURL: vi.fn(), revokeURL: vi.fn(),
+  listAiGrades: vi.fn(), downloadImage: vi.fn(), createURL: vi.fn(), revokeURL: vi.fn(),
   confirm: vi.fn(),
   buttons: new Map<string, { onClick: () => void; disabled: boolean; loading?: boolean }>(),
   changeScore: undefined as undefined | ((score: number) => void)
@@ -22,13 +22,7 @@ vi.mock("../api/review", () => ({
   downloadReviewTaskImage: mocks.downloadImage,
   listAiGrades: mocks.listAiGrades
 }));
-vi.mock("../api/papers", () => ({ listQuestions: mocks.listQuestions }));
 vi.mock("../api/exams", () => ({ listExams: vi.fn(async () => ({ exams: [{ id: "exam-A", name: "期中考试" }] })) }));
-vi.mock("../api/submissions", () => ({
-  listAnswerSegments: mocks.listSegments,
-  listSubmissionPages: mocks.listPages,
-  listOcrTasks: vi.fn(async () => ({ tasks: [] }))
-}));
 vi.mock("../api/files", () => ({ downloadFileBlob: mocks.downloadImage }));
 vi.mock("../lib/durableStore", () => ({ hasDurableDesktopStore: mocks.durable }));
 vi.mock("../lib/offlineAnswerMaterial", () => ({
@@ -37,7 +31,7 @@ vi.mock("../lib/offlineAnswerMaterial", () => ({
   restoreOfflineAnswerMaterial: vi.fn(async (pkg) => pkg.answerMaterial ? { blob: new Blob(["answer"]), contentType: pkg.answerMaterial.contentType, filename: pkg.answerMaterial.filename } : null)
 }));
 vi.mock("../lib/offlineStore", () => ({
-  readOfflineDraftEnvelopes: () => [], listOfflineDraftEnvelopes: mocks.listDrafts,
+  listOfflineDraftEnvelopes: mocks.listDrafts,
   saveOfflineDraft: mocks.save, updateOfflineDraftStatus: mocks.update,
   loadOfflineDraft: mocks.loadDraft, purgeExpiredOfflineDrafts: mocks.purge
 }));
@@ -74,6 +68,8 @@ describe("offline workbench submission persistence", () => {
   let leaveGuard: OfflineLeaveGuard | null;
   const registerLeaveGuard = vi.fn((guard: OfflineLeaveGuard | null) => { leaveGuard = guard; });
   const client = new DesktopApiClient({ baseUrl: "https://grading.example.edu", getToken: () => "token" });
+  // 已模拟任务上下文和图片入口；通过 JSON 传输检测题库或答卷材料的额外回查。
+  const request = vi.spyOn(client, "request").mockRejectedValue(new Error("意外的额外请求"));
   const user = { id: "teacher", tenant_id: "tenant-A" } as AuthUser;
   const task = { id: "task-A", revision: 3, status: "in_progress", anonymous_code: "anon-A", assigned_to: "teacher", question_id: "question-A", exam_id: "exam-A", answer_segment_id: "segment-A", submission_id: "submission-A" } as ReviewTask;
   const taskContext = {
@@ -94,9 +90,6 @@ describe("offline workbench submission persistence", () => {
     payloads = new Map();
     mocks.getTask.mockResolvedValue({ task });
     mocks.getContext.mockResolvedValue({ context: structuredClone(taskContext) });
-    mocks.listQuestions.mockResolvedValue({ questions: [{ id: "question-A", stem: "当前可编辑题干", rubric: { version: "editable-v9", points: [{ id: "wrong", description: "当前细则", score: 10 }] } }] });
-    mocks.listSegments.mockResolvedValue({ segments: [] });
-    mocks.listPages.mockResolvedValue({ pages: [] });
     mocks.downloadImage.mockResolvedValue({ blob: new Blob(["answer"], { type: "image/png" }), contentType: "image/png", filename: "answer.png" });
     mocks.createURL.mockReturnValue("blob:answer-A");
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: mocks.createURL });
@@ -153,6 +146,24 @@ describe("offline workbench submission persistence", () => {
     // 提交回执测试需教师主动填写最终分；AI 建议不再默认填入人工评分。
     await act(async () => mocks.changeScore!(6));
   }
+
+  it("waits for a native session and ignores a prior account's late draft list", async () => {
+    const render = (scope: string) => act(async () => root.render(<OfflineWorkbench durableScopeKey={scope} client={client} token="token" user={user} isOnline onLog={mocks.log} />));
+    const entry = (taskId: string): OfflineDraftEnvelope => ({ taskId, anonymousCode: taskId, savedAt: "2026-10-03T00:00:00Z", expiresAt: "2026-10-04T00:00:00Z", syncStatus: "draft" });
+    let releaseOld!: (items: OfflineDraftEnvelope[]) => void;
+    const oldList = new Promise<OfflineDraftEnvelope[]>((resolve) => { releaseOld = resolve; });
+    mocks.listDrafts.mockImplementation((scope: string) => scope === "scope-A" ? oldList : Promise.resolve([entry("new-account-draft")]));
+    await render("");
+    expect(mocks.listDrafts).not.toHaveBeenCalled();
+    await render("scope-A");
+    expect(mocks.listDrafts).toHaveBeenLastCalledWith("scope-A");
+    await render("scope-B");
+    expect(mocks.listDrafts).toHaveBeenLastCalledWith("scope-B");
+    expect(container.textContent).toContain("new-account-draft");
+    await act(async () => { releaseOld([entry("old-account-draft")]); });
+    expect(container.textContent).not.toContain("old-account-draft");
+    expect(container.textContent).toContain("new-account-draft");
+  });
 
   it("统一开始入口获取任务，重开后继续优先恢复原评分而不重新下载", async () => {
     await act(async () => root.render(<OfflineWorkbench key="first" durableScopeKey="scope-A" client={client} token="token" user={user} isOnline onLog={mocks.log} />));
@@ -228,8 +239,7 @@ describe("offline workbench submission persistence", () => {
     expect(container.textContent).toContain("学生作答");
     expect(container.textContent).toContain("建议分 6/10");
     expect(mocks.downloadImage).toHaveBeenCalledWith(client, "/api/v1/review-tasks/task-A/segment-image", "task-A");
-    expect(mocks.listSegments).not.toHaveBeenCalled(); expect(mocks.listPages).not.toHaveBeenCalled();
-    expect(mocks.listQuestions).not.toHaveBeenCalled(); expect(mocks.listAiGrades).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled(); expect(mocks.listAiGrades).not.toHaveBeenCalled();
   });
 
   it("keeps current and historical answer candidates distinct from score suggestions", async () => {
@@ -386,7 +396,7 @@ describe("offline workbench submission persistence", () => {
     expect(container.textContent).toContain("旧加密包识别文字");
     await click("恢复答卷图片"); await click("加密保存草稿");
     expect(mocks.getContext).toHaveBeenCalledWith(client, "task-A"); expect(mocks.getTask).not.toHaveBeenCalled();
-    expect(mocks.listSegments).not.toHaveBeenCalled(); expect(mocks.listPages).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
     expect(payloads.get("task-A")?.draft).toMatchObject({ score: 9, studentFeedback: "保留人工反馈" });
     expect(payloads.get("task-A")?.packageSnapshot.assessmentSource).toBeUndefined();
     expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:answer-A");
@@ -417,7 +427,7 @@ describe("offline workbench submission persistence", () => {
     mocks.getContext.mockResolvedValue({ context: { task, question: { id: "question-A", score: 10, stem: "冻结题干" }, frozen_rubric: { id: "rubric-A", question_id: "question-A", version: "frozen-v2", status: "active", max_score: 10, points: [{ id: "frozen-point", description: "冻结评分点", score: 2, required: true }] } } });
     await mount();
     expect(mocks.getContext).toHaveBeenCalledWith(client, "task-A");
-    expect(mocks.listQuestions).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
     expect(container.textContent).toContain("冻结题干");
     expect(container.textContent).toContain("冻结评分点");
     await click("加密保存草稿");
@@ -429,7 +439,7 @@ describe("offline workbench submission persistence", () => {
     await mount();
     expect(container.textContent).toContain("本任务缺少冻结评分细则");
     expect(container.textContent).toContain("任务包仅记录缺失状态");
-    expect(mocks.listQuestions).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
     await click("加密保存草稿");
     expect(payloads.get("task-A")?.packageSnapshot.question?.rubric).toMatchObject({ status: "missing", version: "", points: [] });
   });
@@ -509,8 +519,6 @@ describe("offline workbench submission persistence", () => {
   });
 
   it("revokes the old session image and recreates the saved original after loading a draft", async () => {
-    mocks.listSegments.mockResolvedValue({ segments: [{ id: "segment-A", submission_page_id: "page-A" }] });
-    mocks.listPages.mockResolvedValue({ pages: [{ id: "page-A", file_asset_id: "file-A" }] });
     await mount();
     expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:answer-A");
     expect(container.textContent).toContain("原件已准备，请保存草稿");
@@ -536,8 +544,6 @@ describe("offline workbench submission persistence", () => {
   });
 
   it("restores the saved task image after reopening without replacing manual scores or feedback", async () => {
-    mocks.listSegments.mockResolvedValue({ segments: [{ id: "segment-A", submission_page_id: "page-A" }] });
-    mocks.listPages.mockResolvedValue({ pages: [{ id: "page-A", file_asset_id: "file-A" }] });
     await mount();
     await act(async () => { mocks.changeScore!(9); });
     await click("加密保存草稿");
@@ -674,8 +680,6 @@ describe("offline workbench submission persistence", () => {
   });
 
   it("does not change a pending command or its package while restoring an image", async () => {
-    mocks.listSegments.mockResolvedValue({ segments: [{ id: "segment-A", submission_page_id: "page-A" }] });
-    mocks.listPages.mockResolvedValue({ pages: [{ id: "page-A", file_asset_id: "file-A" }] });
     await mount(); mocks.submit.mockRejectedValueOnce(new Error("响应丢失"));
     await click("同步提交");
     const original = structuredClone(payloads.get("task-A")!);
@@ -686,8 +690,6 @@ describe("offline workbench submission persistence", () => {
   });
 
   it("keeps legacy scoring inputs during image recovery without treating their source as verified", async () => {
-    mocks.listSegments.mockResolvedValue({ segments: [{ id: "segment-A", submission_page_id: "page-A" }] });
-    mocks.listPages.mockResolvedValue({ pages: [{ id: "page-A", file_asset_id: "file-A" }] });
     await mount(); await act(async () => { mocks.changeScore!(9); });
     await click("加密保存草稿");
     delete payloads.get("task-A")!.packageSnapshot.assessmentSource;

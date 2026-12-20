@@ -8,17 +8,10 @@ import {
   saveDurableDraft,
   updateDurableDraftStatus
 } from "./durableStore";
+import { draftRequest, withBrowserDraftStores, type EncryptedDraftPayload } from "./offlineDraftDatabase";
 
-const offlineStoreKey = "edugrade.desktop.offline_drafts";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-interface EncryptedPayload {
-  version: 1;
-  salt: string;
-  iv: string;
-  data: string;
-}
 
 export interface OfflineDraftEnvelope {
   taskId: string;
@@ -27,8 +20,6 @@ export interface OfflineDraftEnvelope {
   expiresAt: string;
   syncStatus: OfflineSyncStatus;
   syncMessage?: string;
-  /** 仅供浏览器开发回退使用；原生封装不会向 WebView 暴露密文。 */
-  encrypted?: EncryptedPayload;
 }
 
 /** 加载持久化的 Tauri 元数据，或显式启用的加密浏览器开发回退数据。 */
@@ -36,20 +27,9 @@ export async function listOfflineDraftEnvelopes(expectedSessionId?: string): Pro
   if (hasDurableDesktopStore()) {
     return listDurableDraftEnvelopes(expectedSessionId);
   }
-  return readOfflineDraftEnvelopes();
-}
-
-export function readOfflineDraftEnvelopes(): OfflineDraftEnvelope[] {
-  try {
-    const raw = window.localStorage.getItem(offlineStoreKey);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw) as OfflineDraftEnvelope[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  // 列表只读元数据。大体积加密正文在选中草稿或核对过期记录时才读取。
+  const items = await withBrowserDraftStores("readonly", (envelopes) => draftRequest<OfflineDraftEnvelope[]>(envelopes.getAll()));
+  return items.sort((left, right) => (Date.parse(right.savedAt) || 0) - (Date.parse(left.savedAt) || 0));
 }
 
 export async function saveOfflineDraft(record: OfflineDraftRecord, passphrase?: string, expectedSessionId?: string) {
@@ -61,18 +41,19 @@ export async function saveOfflineDraft(record: OfflineDraftRecord, passphrase?: 
   }
   requireBrowserPassphrase(passphrase);
   const encrypted = await encryptJson(record, passphrase);
-  const envelopes = readOfflineDraftEnvelopes().filter((item) => item.taskId !== record.taskId);
   const next: OfflineDraftEnvelope = {
     taskId: record.taskId,
     anonymousCode: record.anonymousCode,
     savedAt: record.savedAt,
     expiresAt: record.expiresAt,
     syncStatus: record.syncStatus,
-    syncMessage: record.syncMessage,
-    encrypted
+    syncMessage: record.syncMessage
   };
-  // 容量不足时拒绝这次保存；不能静默淘汰旧记录中的待确认命令。
-  writeOfflineDraftEnvelopes([next, ...envelopes]);
+  // 正文和列表元数据一起提交。配额不足时保留此前草稿和未确认命令。
+  await withBrowserDraftStores("readwrite", async (envelopes, bodies) => {
+    await draftRequest(envelopes.put(next));
+    await draftRequest(bodies.put(encrypted, next.taskId));
+  });
 }
 
 export async function loadOfflineDraft(taskId: string, passphrase?: string, expectedSessionId?: string) {
@@ -80,11 +61,8 @@ export async function loadOfflineDraft(taskId: string, passphrase?: string, expe
     return loadDurableDraft(taskId, expectedSessionId);
   }
   requireBrowserPassphrase(passphrase);
-  const envelope = readOfflineDraftEnvelopes().find((item) => item.taskId === taskId);
-  if (!envelope?.encrypted) {
-    return null;
-  }
-  return decryptJson<OfflineDraftRecord>(envelope.encrypted, passphrase);
+  const payload = await withBrowserDraftStores("readonly", (_envelopes, bodies) => draftRequest<EncryptedDraftPayload | undefined>(bodies.get(taskId)));
+  return payload ? decryptJson<OfflineDraftRecord>(payload, passphrase) : null;
 }
 
 export async function updateOfflineDraftStatus(taskId: string, patch: { syncStatus: OfflineSyncStatus; syncMessage?: string }, expectedSessionId?: string) {
@@ -93,46 +71,53 @@ export async function updateOfflineDraftStatus(taskId: string, patch: { syncStat
     await updateDurableDraftStatus(taskId, patch, expectedSessionId);
     return;
   }
-  const envelopes = readOfflineDraftEnvelopes().map((item) =>
-    item.taskId === taskId
-      ? {
-          ...item,
-          syncStatus: patch.syncStatus,
-          syncMessage: patch.syncMessage,
-          savedAt: new Date().toISOString()
-        }
-      : item
-  );
-  writeOfflineDraftEnvelopes(envelopes);
+  await withBrowserDraftStores("readwrite", async (envelopes) => {
+    const item = await draftRequest<OfflineDraftEnvelope | undefined>(envelopes.get(taskId));
+    if (item) await draftRequest(envelopes.put({ ...item, syncStatus: patch.syncStatus, syncMessage: patch.syncMessage, savedAt: new Date().toISOString() }));
+  });
 }
 
 export async function purgeExpiredOfflineDrafts(now = new Date(), expectedSessionId?: string, passphrase?: string) {
   if (hasDurableDesktopStore()) {
     return purgeExpiredDurableDrafts(now, expectedSessionId);
   }
-  const before = readOfflineDraftEnvelopes();
-  const removable = new Map<string, string>();
+  const items = await listOfflineDraftEnvelopes();
+  const removable: { item: OfflineDraftEnvelope; salt: string; iv: string }[] = [];
   // 评分响应可能丢失；保留期到了也不能删除尚未确认的命令 ID 和原载荷。
   // 先完成全部候选的解密检查，密钥错误或密文损坏时不执行部分清理。
-  for (const item of before) {
-    const expiresAt = new Date(item.expiresAt);
-    if (Number.isNaN(expiresAt.getTime()) || expiresAt > now) continue;
+  for (const item of items) {
+    if (!(Date.parse(item.expiresAt) <= now.getTime())) continue;
+    const [current, payload] = await withBrowserDraftStores("readonly", (envelopes, bodies) => Promise.all([
+      draftRequest<OfflineDraftEnvelope | undefined>(envelopes.get(item.taskId)),
+      draftRequest<EncryptedDraftPayload | undefined>(bodies.get(item.taskId))
+    ]));
+    if (JSON.stringify(current) !== JSON.stringify(item)) continue;
     requireBrowserPassphrase(passphrase);
-    if (!item.encrypted) throw new Error("过期草稿缺少加密正文，已停止清理并保留本地记录。");
-    const record = await decryptJson<OfflineDraftRecord>(item.encrypted, passphrase);
+    if (!payload) throw new Error("过期草稿缺少加密正文，已停止清理并保留本地记录。");
+    const record = await decryptJson<OfflineDraftRecord>(payload, passphrase);
     if (!record || typeof record !== "object" || Array.isArray(record)) {
       throw new Error("过期草稿正文无法识别，已停止清理并保留本地记录。");
     }
     // 外层状态是最新持久化的服务端确认结果，正文可能仍是网络发送前的 syncing。
     // 普通未提交草稿可能是教师唯一的评分副本；自动清理只删除服务端已确认的已同步记录。
     if (item.syncStatus !== "synced") continue;
-    removable.set(item.taskId, JSON.stringify(item));
+    removable.push({ item, salt: payload.salt, iv: payload.iv });
   }
-  // 解密期间可能有新保存；只删除仍与检查时完全相同的记录，不能覆盖新正文或新回执。
-  const current = readOfflineDraftEnvelopes();
-  const after = current.filter((item) => removable.get(item.taskId) !== JSON.stringify(item));
-  writeOfflineDraftEnvelopes(after);
-  return current.length - after.length;
+  if (!removable.length) return 0;
+  // 每次保存生成新的 salt 和 iv。清理时按条读取正文，只删除仍为原加密版本且回执未变的记录。
+  return withBrowserDraftStores("readwrite", async (envelopes, bodies) => {
+    let removed = 0;
+    for (const { item, salt, iv } of removable) {
+      const [current, payload] = await Promise.all([
+        draftRequest<OfflineDraftEnvelope | undefined>(envelopes.get(item.taskId)),
+        draftRequest<EncryptedDraftPayload | undefined>(bodies.get(item.taskId))
+      ]);
+      if (payload?.salt !== salt || payload.iv !== iv || JSON.stringify(current) !== JSON.stringify(item)) continue;
+      await Promise.all([draftRequest(envelopes.delete(item.taskId)), draftRequest(bodies.delete(item.taskId))]);
+      removed += 1;
+    }
+    return removed;
+  });
 }
 
 function requireBrowserPassphrase(passphrase: string | undefined): asserts passphrase is string {
@@ -141,7 +126,7 @@ function requireBrowserPassphrase(passphrase: string | undefined): asserts passp
   }
 }
 
-async function encryptJson(value: unknown, passphrase: string): Promise<EncryptedPayload> {
+async function encryptJson(value: unknown, passphrase: string): Promise<EncryptedDraftPayload> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt);
@@ -155,7 +140,7 @@ async function encryptJson(value: unknown, passphrase: string): Promise<Encrypte
   };
 }
 
-async function decryptJson<T>(payload: EncryptedPayload, passphrase: string): Promise<T> {
+async function decryptJson<T>(payload: EncryptedDraftPayload, passphrase: string): Promise<T> {
   const salt = fromBase64(payload.salt);
   const iv = fromBase64(payload.iv);
   const data = fromBase64(payload.data);
@@ -179,10 +164,6 @@ async function deriveKey(passphrase: string, salt: Uint8Array) {
     false,
     ["encrypt", "decrypt"]
   );
-}
-
-function writeOfflineDraftEnvelopes(envelopes: OfflineDraftEnvelope[]) {
-  window.localStorage.setItem(offlineStoreKey, JSON.stringify(envelopes));
 }
 
 function base64(bytes: Uint8Array) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from unittest.mock import Mock
 
 import pytest
 from page_processing.omr import OMRExtractionError, OMRProfile, extract_marks
@@ -33,6 +34,17 @@ def test_extracts_one_clear_mark() -> None:
     assert result["needs_human_review"] is False
     assert result["confidence"] >= 0.8
     assert result["overlay_png"].startswith(b"\x89PNG")
+
+
+def test_grayscale_and_ink_filter_share_the_same_loaded_crop(monkeypatch) -> None:
+    data = sheet("B")
+    pillow_open = Mock(wraps=Image.open)
+    monkeypatch.setattr(Image, "open", pillow_open)
+
+    result = extract_marks(data, REGIONS)
+
+    assert result["selected"] == ["B"]
+    pillow_open.assert_called_once()
 
 
 def test_explicit_blank_has_quality_while_single_choice_multiple_routes_to_review() -> None:

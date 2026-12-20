@@ -4,8 +4,55 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestWorkerFailureAliasesStayDeprecatedAndPayloadCompatible(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "openapi", "edugrade-api.openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	paths := object(t, document, "paths")
+	const mathRoute = "/api/v1/internal/math-verification/tasks/{taskId}"
+	for _, route := range []string{
+		"/api/v1/internal/worker/tasks/{taskId}",
+		"/api/v1/internal/capture/files/{fileId}",
+		"/api/v1/internal/page-registration-runs/{runId}",
+		"/api/v1/internal/page-template-match-runs/{runId}",
+		"/api/v1/ocr-tasks/{id}",
+		mathRoute,
+	} {
+		t.Run(route, func(t *testing.T) {
+			canonicalPath := route + "/failure"
+			legacy := object(t, object(t, paths, route+"/fail"), "post")
+			canonical := object(t, object(t, paths, canonicalPath), "post")
+			if legacy["deprecated"] != true || canonical["deprecated"] == true {
+				t.Fatal("only the compatibility path should be deprecated")
+			}
+			description, _ := legacy["description"].(string)
+			if !strings.Contains(description, canonicalPath) {
+				t.Fatal("deprecated operation must point to its replacement")
+			}
+			if legacy["operationId"] == canonical["operationId"] {
+				t.Fatal("canonical and compatibility operations need distinct SDK method names")
+			}
+			if route == mathRoute && legacy["operationId"] != "failMathVerificationRuntimeTask" {
+				t.Fatal("the existing math verification SDK method must remain available")
+			}
+			for _, field := range []string{"requestBody", "responses"} {
+				if !reflect.DeepEqual(legacy[field], canonical[field]) {
+					t.Errorf("canonical and compatibility paths must agree on %s", field)
+				}
+			}
+		})
+	}
+}
 
 func TestCorePilotOpenAPIContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "openapi", "edugrade-api.openapi.json"))

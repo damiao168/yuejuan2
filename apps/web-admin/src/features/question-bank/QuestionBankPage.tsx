@@ -11,20 +11,20 @@ Empty
 } from "antd";
 import { ApiClientError,getUserErrorMessage } from "../../api/client";
 import { questionBankApi } from "../../api/questionBank";
-import { ErrorState } from "../../components/PageState";
+import { ErrorState } from "../../components/common/PageState";
 import { QuestionBankConflictDialog } from "./QuestionBankConflictDialog";
 import { QuestionBankDialogs } from "./QuestionBankDialogs";
 import { QuestionBankHeader } from "./QuestionBankHeader";
 import { QuestionBankWorkspace } from "./QuestionBankWorkspace";
-import "./question-bank.css";
 import { mergeQuestionBankDraft } from "./questionBankDraftMerge";
 import { contentFrom,defaults,transitionSuccessMessages } from "./questionBankPageState";
 import { emptySearch } from "./questionBankTypes";
 import { useQuestionBankAdministration } from "./useQuestionBankAdministration";
 import { useQuestionBankEditorData } from "./useQuestionBankEditorData";
+import featureStyles from "./question-bank.module.css";
 
 export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorData>[0]) {
-  const { user, message, modal, client, prefix, bankId, setBankId, item, setItem, versionId, setVersionId, kind, setKind, editorVersion, setEditorVersion, aclOpen, setAclOpen, schemaOpen, setSchemaOpen, searchOpen, setSearchOpen, searchContainer, setSearchContainer, searchFilters, setSearchFilters, searchOffset, setSearchOffset, comment, setComment, contentDirty, setContentDirty, scoringDirty, setScoringDirty, setQuery, offset, setOffset, bankOffset, setBankOffset, versionOffset, setVersionOffset, dialog, setDialog, saving, setSaving, conflict, setConflict, latestPreview, setLatestPreview, scoringResetToken, setScoringResetToken, restoredScoringDraft, setRestoredScoringDraft, scoringDraft, scoringSubmit, registerScoringSubmit, editor, aclForm, schemaForm, setSchemaFormBankId, setSchemaReadFailureBankId, schemaContext, pending, loadedVersion, editorGeneration, displayedEditorGeneration, canCreate, canEdit, canManage, canRetire, banks, schools, items, versions, version, versionMismatch, selected, currentSchema, boundSchema, acl, searchResults, reviews, linkedItem, bank, schemaReadable, schemaFormReady, schemaLoadFailed, members } = useQuestionBankEditorData(props);
+  const { user, message, modal, client, prefix, bankId, setBankId, item, setItem, versionId, setVersionId, kind, setKind, editorVersion, setEditorVersion, aclOpen, setAclOpen, schemaOpen, setSchemaOpen, searchOpen, setSearchOpen, searchContainer, setSearchContainer, searchFilters, setSearchFilters, comment, setComment, contentDirty, setContentDirty, scoringDirty, setScoringDirty, setQuery, itemPagination, resetItemPage, bankOffset, setBankOffset, versionOffset, setVersionOffset, dialog, setDialog, saving, setSaving, conflict, setConflict, latestPreview, setLatestPreview, scoringResetToken, setScoringResetToken, restoredScoringDraft, setRestoredScoringDraft, scoringDraft, scoringSubmit, registerScoringSubmit, editor, aclForm, schemaForm, setSchemaFormBankId, setSchemaReadFailureBankId, schemaContext, pending, loadedVersion, editorGeneration, displayedEditorGeneration, canCreate, canEdit, canManage, canRetire, banks, schools, items, versions, version, versionMismatch, selected, currentSchema, boundSchema, acl, reviews, linkedItem, bank, schemaReadable, schemaFormReady, schemaLoadFailed, members } = useQuestionBankEditorData(props);
 	const { saveACL, saveSchema } = useQuestionBankAdministration({
 		bankId, bank, actorId: user.id, acl, currentSchema, members: members.data?.members ?? [],
 		aclOpen, schemaOpen, aclForm, schemaForm, schemaContext, saving, setSaving, setAclOpen, setSchemaOpen,
@@ -54,20 +54,13 @@ export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorD
 		setBankId(id);
 		setItem(null);
 		setVersionId("");
-		setOffset(0);
 		setQuery("");
 		setSearchFilters(emptySearch);
 		setConflict(false);
 	}
-	function selectItem(next: QuestionBankItem, nextVersionId = "", onSelected?: () => void) {
-		if (next.id === item?.id && (!nextVersionId || nextVersionId === versionId)) {
-			onSelected?.();
-			return;
-		}
-		confirmDiscard(() => {
-			applyItemSelection(next, nextVersionId);
-			onSelected?.();
-		});
+	function selectItem(next: QuestionBankItem, nextVersionId = "") {
+		if (next.id === item?.id && (!nextVersionId || nextVersionId === versionId)) return;
+		confirmDiscard(() => applyItemSelection(next, nextVersionId));
 	}
 	function applyItemSelection(next: QuestionBankItem, nextVersionId = "") {
     editorGeneration.current += 1; setSaving(false);
@@ -146,7 +139,7 @@ export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorD
 							}),
 			);
 			setDialog(null);
-			setOffset(0);
+			resetItemPage();
 			selectItem(result.item);
 			await refresh();
 			message.success(
@@ -443,13 +436,13 @@ export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorD
 			/>
 		);
 	return (
-		<div className="question-bank-page">
+		<div className={featureStyles.page}>
 			{linkedItem.isError ? <ErrorState message="这道题目暂不可打开。请核对题库授权，或联系题库负责人；其他题库仍可浏览。" onRetry={()=>void linkedItem.refetch()} /> : null}
             {versionMismatch ? <ErrorState message="链接中的版本不属于当前题目，已停止显示和编辑。请打开本题最新版本。" onRetry={()=>setVersionId(versions.data?.versions[0]?.id ?? "")} /> : null}
 			<QuestionBankHeader canCreate={canCreate} loading={banks.isLoading} banks={banks.data?.banks} bankId={bankId}
 				selectBank={selectBank} bankStatus={bank?.status} kind={kind} bankOffset={bankOffset} total={banks.data?.total ?? 0}
 				onRefresh={() => void refresh()} onCreateBank={() => setDialog("bank")} onCreateItem={() => setDialog("item")}
-				onSearchOpen={() => setSearchOpen(true)} onSearch={(value) => { setQuery(value); setSearchFilters(current => ({ ...current, q: value })); setOffset(0); }}
+				onSearchOpen={() => setSearchOpen(true)} onSearch={(value) => { setQuery(value); setSearchFilters(current => ({ ...current, q: value })); }}
 				onBankPageChange={(page) => confirmDiscard(() => { setBankOffset((page - 1) * 20); applyBankSelection(""); })} />
       <div ref={setSearchContainer} />
 			{!banks.isLoading && !banks.data?.total ? (
@@ -462,11 +455,11 @@ export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorD
 						setItem(null);
 						setVersionId("");
 						setEditorVersion(null);
-						setOffset(0);
+						resetItemPage();
 						loadedVersion.current = null;
 					})}
 					canManage={canManage} openSchema={() => setSchemaOpen(true)} openAcl={() => setAclOpen(true)}
-					items={items} selectItem={selectItem} offset={offset} setOffset={setOffset}
+					items={items} selectItem={selectItem} itemPagination={itemPagination}
 					item={item} selected={selected} versions={versions} version={version}
 					versionOffset={versionOffset} setVersionId={selectVersion}
 					saving={saving} loadLatest={() => void loadLatest()} canEdit={canEdit} derive={() => void derive()}
@@ -487,10 +480,9 @@ export function QuestionBankPage(props: Parameters<typeof useQuestionBankEditorD
 				protectedMemberIds={[user.id, bank?.created_by ?? ""]}
 				members={members}
 				schemaOpen={schemaOpen} setSchemaOpen={setSchemaOpen} currentSchema={currentSchema} schemaReadable={schemaReadable} schemaFormReady={schemaFormReady} schemaLoadFailed={schemaLoadFailed} schemaForm={schemaForm} saveSchema={(values) => void saveSchema(values)}
-				searchOpen={searchOpen} setSearchOpen={setSearchOpen} searchFilters={searchFilters} setSearchFilters={setSearchFilters} setSearchOffset={setSearchOffset}
-				showSearchResults={false}
+				searchOpen={searchOpen} setSearchOpen={setSearchOpen} searchFilters={searchFilters} setSearchFilters={setSearchFilters}
 				searchContainer={searchContainer}
-					searchOffset={searchOffset} searchResults={searchResults} selectItem={selectItem} kind={kind} createItem={(values) => void createItem(values)} defaults={defaults}
+				kind={kind} createItem={(values) => void createItem(values)} defaults={defaults}
 			/>
 		</div>
 	);

@@ -1,0 +1,87 @@
+name: Prepare signed Windows desktop release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/verify-release-source
+
+  package:
+    needs: verify-source
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: desktop-release
+    env:
+      EDUGRADE_DESKTOP_AUTHENTICODE_THUMBPRINT: ${{ vars.EDUGRADE_DESKTOP_AUTHENTICODE_THUMBPRINT }}
+      EDUGRADE_DESKTOP_TIMESTAMP_URL: ${{ vars.EDUGRADE_DESKTOP_TIMESTAMP_URL }}
+      EDUGRADE_DESKTOP_UPDATER_PUBLIC_KEY: ${{ vars.EDUGRADE_DESKTOP_UPDATER_PUBLIC_KEY }}
+      EDUGRADE_DESKTOP_UPDATE_BASE_URL: ${{ vars.EDUGRADE_DESKTOP_UPDATE_BASE_URL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.1
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - name: Compile release executable without signing credentials
+        shell: pwsh
+        run: ./apps/desktop-client/scripts/package-release.ps1 -Stage Build -OutputDirectory (Join-Path $env:RUNNER_TEMP 'desktop-release')
+      - name: Generate lockfile SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
+        with:
+          path: ${{ runner.temp }}/desktop-release/locked-inputs
+          format: cyclonedx-json
+          output-file: ${{ runner.temp }}/desktop-release/desktop-inputs.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Fetch pinned updater signature verifier
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'minisign-0.12-win64.zip'
+          Invoke-WebRequest 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479') {
+            throw 'Minisign release archive checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+      - name: Bundle, sign, and verify Windows release files
+        shell: pwsh
+        env:
+          EDUGRADE_DESKTOP_AUTHENTICODE_PFX: ${{ secrets.EDUGRADE_DESKTOP_AUTHENTICODE_PFX }}
+          EDUGRADE_DESKTOP_AUTHENTICODE_PASSWORD: ${{ secrets.EDUGRADE_DESKTOP_AUTHENTICODE_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          ./apps/desktop-client/scripts/package-release.ps1 -Stage Bundle -OutputDirectory (Join-Path $env:RUNNER_TEMP 'desktop-release') -Minisign (Join-Path $env:RUNNER_TEMP 'minisign-win64/x86_64/minisign.exe')
+      # 签名及校验全部通过后只上传运行证据，内网清单由发布人验证后再托管。
+      - name: Upload verified desktop release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-release/artifact/
+          if-no-files-found: error
+          retention-days: 90

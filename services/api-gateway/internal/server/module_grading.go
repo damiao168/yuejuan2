@@ -27,6 +27,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/review"
 	"edugrade-enterprise/services/api-gateway/internal/reviewannotation"
 	"edugrade-enterprise/services/api-gateway/internal/reviewbookmark"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/seedquality"
 	"edugrade-enterprise/services/api-gateway/internal/segment"
 	"edugrade-enterprise/services/api-gateway/internal/subjective"
@@ -76,6 +77,7 @@ type GradingQualityModule struct {
 }
 
 type GradingQualityDependencies struct {
+	PrivateDrafts          opiniondraft.Store
 	ImageModelResolver     func(context.Context, string) (*subjective.ImageModelConfig, error)
 	ImageModelByIDResolver func(context.Context, string, string, string) (*subjective.ImageModelConfig, error)
 	ModelGovernance        modelgovernance.Store
@@ -98,6 +100,7 @@ type GradingQualityDependencies struct {
 	MathUnderstanding      mathunderstanding.Store
 	MathCorrections        mathunderstanding.CorrectionStore
 	AIRequestObserver      subjective.AIGradingRequestObserver
+	ReportPanic            safego.Reporter
 }
 
 // 复核、校准、种子样本和漂移服务按依赖顺序组装；可选的 math grading v2 只有在配置开启且具备证据来源时才挂载。
@@ -109,6 +112,7 @@ func NewGradingQualityModule(cfg config.Config, stores GradingQualityStores, dep
 	activeCrops := subjective.NewActiveCropResolver(cropEvidence, dependencies.Files, dependencies.Objects)
 
 	subjectiveHandler := subjective.NewHandler(stores.Subjective, newSubjectiveAdapter(cfg, dependencies.AIRequestObserver), dependencies.Auth).
+		WithPanicReporter(dependencies.ReportPanic).
 		WithImageModelResolver(dependencies.ImageModelResolver).
 		WithImagePrefixCaching(cfg.AIService.ImagePrefixCache).
 		WithImageModelByIDResolver(dependencies.ImageModelByIDResolver).
@@ -165,12 +169,8 @@ func NewGradingQualityModule(cfg config.Config, stores GradingQualityStores, dep
 		WithReferenceMaterials(paper.NewReferenceMaterialsService(dependencies.DB, dependencies.Files, dependencies.Objects, cfg.Files.Bucket)).
 		WithSeedHook(seedQualityService).
 		WithSeedObservationRefresher(graderDriftService).
-		WithAIHumanDisagreementObserver(dependencies.DisagreementObserver)
-	if dependencies.DB != nil {
-		reviewHandler.WithPrivateDrafts(opiniondraft.NewPostgresStore(dependencies.DB))
-	} else {
-		reviewHandler.WithPrivateDrafts(opiniondraft.NewMemoryStore())
-	}
+		WithAIHumanDisagreementObserver(dependencies.DisagreementObserver).
+		WithPrivateDrafts(dependencies.PrivateDrafts)
 	if failureReader, ok := stores.Subjective.(review.AIFailureReader); ok {
 		reviewHandler.WithAIFailureReader(failureReader)
 	}
@@ -195,7 +195,7 @@ func NewGradingQualityModule(cfg config.Config, stores GradingQualityStores, dep
 		SeedQualityHandler:      seedquality.NewHandler(seedQualityService, dependencies.Auth),
 	}
 	if store, ok := stores.Grading.(*grading.PostgresStore); ok && dependencies.WorkerRuntime != nil {
-		module.ScoringCoordinator = grading.NewScoringCoordinator(store, dependencies.WorkerRuntime, scoringImageExecutor{handler: subjectiveHandler}, cfg.AIService.Timeout)
+		module.ScoringCoordinator = grading.NewScoringCoordinator(store, dependencies.WorkerRuntime, scoringImageExecutor{handler: subjectiveHandler}, cfg.AIService.Timeout).WithPanicReporter(dependencies.ReportPanic)
 	}
 	if qualityDashboardService != nil {
 		module.QualityDashboardHandler = qualitydashboard.NewHandler(qualityDashboardService)

@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import multiprocessing
 import os
 import ssl
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from queue import Empty
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
+from threading import Condition
+
+from edugrade_worker_runtime import WorkerLoopRunner
+from edugrade_worker_runtime.secrets import secret_from_env
 
 from .parser import parse_restricted_latex
+from .process_pool import WarmProcessPool, run_single
 from .verifier import (
-    VerificationError,
     normalize,
     solve,
     verify_equivalence,
@@ -19,6 +23,64 @@ from .verifier import (
 )
 
 MAX_BODY = 256 * 1024
+REQUEST_DRAIN_SECONDS = 5
+TLS_HANDSHAKE_SECONDS = 5
+
+
+class _StopServing(Exception):
+    pass
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    """停机时先停止接收新连接，给已接收的请求留出返回结果的时间。"""
+
+    loop: WorkerLoopRunner
+
+    def __init__(self, address, handler):
+        self._drained = Condition()
+        self._active = set()
+        super().__init__(address, handler)
+
+    def service_actions(self) -> None:
+        # shutdown() 等待 serve_forever 返回，不能在同一线程调用。在两次轮询之间退出，
+        # 避免信号打断线程启动或进程池持锁的操作。
+        if self.loop.stopping:
+            raise _StopServing
+
+    def verify_request(self, request, _address) -> bool:
+        if self.loop.stopping:
+            return False
+        # 在创建处理线程前登记，否则关停可能早于该线程第一次运行。
+        with self._drained:
+            self._active.add(request)
+        return True
+
+    def finish_request(self, request, client_address) -> None:
+        if isinstance(request, ssl.SSLSocket):
+            # 握手在请求线程中限时完成。失败的连接不进入 HTTP 解析，成功后恢复原有读写超时。
+            timeout = request.gettimeout()
+            request.settimeout(TLS_HANDSHAKE_SECONDS)
+            try:
+                request.do_handshake()
+            except OSError:
+                return
+            request.settimeout(timeout)
+        super().finish_request(request, client_address)
+
+    def shutdown_request(self, request) -> None:
+        try:
+            super().shutdown_request(request)
+        finally:
+            with self._drained:
+                self._active.discard(request)
+                if not self._active:
+                    self._drained.notify_all()
+
+    def server_close(self) -> None:
+        super().server_close()
+        # 半开的连接不能无限期阻止进程池退出。这里只限制停机等待，不延长计算的独立截止时间。
+        with self._drained:
+            self._drained.wait_for(lambda: not self._active, timeout=REQUEST_DRAIN_SECONDS)
 
 
 def _execute(operation: str, payload: dict[str, object]) -> dict[str, object]:
@@ -42,47 +104,15 @@ def _execute(operation: str, payload: dict[str, object]) -> dict[str, object]:
     raise ValueError("unknown operation")
 
 
-def _process_entry(queue: multiprocessing.Queue, operation: str, payload: dict[str, object]) -> None:
-    try:
-        queue.put(("ok", _execute(operation, payload)))
-    except Exception as exc:  # noqa: BLE001 - 子进程把所有符号计算失败转换为有界数据。
-        queue.put(("error", exc.__class__.__name__, str(exc)))
-
-
 def run_bounded(operation: str, payload: dict[str, object], timeout_seconds: float) -> dict[str, object]:
-    deadline = time.monotonic() + max(0, timeout_seconds)
-    # 请求运行在 HTTP 线程中；使用 spawn，避免 fork 继承线程锁和进程状态。
-    context = multiprocessing.get_context("spawn")
-    queue = context.Queue(maxsize=1)
-    process = context.Process(target=_process_entry, args=(queue, operation, payload), daemon=True)
-    started = False
-    try:
-        process.start()
-        started = True
-        try:
-            # 先读取结果再 join；结果超过系统管道容量时，子进程必须等父进程消费，不能先互相等待。
-            item = queue.get(timeout=max(0, deadline - time.monotonic()))
-        except Empty:
-            reason = "verification_timeout" if process.is_alive() else "verification_failed"
-            return {"status": "uncertain", "relation": "unknown", "reason_code": reason}
-        process.join(max(0, deadline - time.monotonic()))
-        if process.is_alive():
-            return {"status": "uncertain", "relation": "unknown", "reason_code": "verification_timeout"}
-        if item[0] == "ok":
-            return item[1]
-        raise VerificationError(item[2])
-    # 预算耗尽仍需回收子进程；清理等待不属于数学运算的可用预算。
-    finally:
-        if started and process.is_alive():
-            process.terminate()
-            process.join(1)
-            if process.is_alive():
-                process.kill()
-                process.join(1)
-        if not started or not process.is_alive():
-            process.close()
-        queue.close()
-        queue.join_thread()
+    return run_single(_execute, operation, payload, timeout_seconds)
+
+
+def _warm_sympy() -> None:
+    left = parse_restricted_latex("(x+1)^2")
+    right = parse_restricted_latex("x^2+2x+1")
+    if verify_equivalence(left, right).status != "verified":
+        raise RuntimeError("math verification warmup did not verify its identity")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        token = os.environ.get("EDUGRADE_MATH_VERIFY_TOKEN", "")
+        token = self.server.internal_token
         if len(token) < 32 or self.headers.get("X-EduGrade-Internal-Token") != token:
             self._json(401, {"error": "unauthorized"})
             return
@@ -116,7 +146,8 @@ class Handler(BaseHTTPRequestHandler):
             if operation is None:
                 self._json(404, {"error": "not_found"})
                 return
-            result = run_bounded(operation, payload, float(os.environ.get("EDUGRADE_MATH_VERIFY_TIMEOUT_SECONDS", "3")))
+            timeout_seconds = float(os.environ.get("EDUGRADE_MATH_VERIFY_TIMEOUT_SECONDS", "3"))
+            result = self.server.worker_pool.run(operation, payload, timeout_seconds)
             self._json(200, result)
         except (KeyError, TypeError, ValueError) as exc:
             self._json(422, {"status": "uncertain", "reason_code": "unsupported_expression", "message": str(exc)})
@@ -176,15 +207,25 @@ def main() -> None:
     environment = os.environ.get("EDUGRADE_ENV", "production").strip().lower()
     # 缺省和未知环境都需要 TLS；所有明文例外检查必须在占用监听端口前完成。
     _validate_listener_policy(environment, host, _allow_insecure_loopback_http(), bool(cert_file))
+    # 监听前读取一次凭据。冲突或坏文件拒绝启动，轮换文件后重启服务。
+    token = secret_from_env("EDUGRADE_MATH_VERIFY_TOKEN", "")
     # 使用证书时，下方完成 TLS 封装后才处理请求；无证书的开发回环例外已在上面验证。
-    server = ThreadingHTTPServer((host, port), Handler)
-    try:
-        if cert_file:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(cert_file, key_file)
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-        server.serve_forever()
-    finally:
-        # TLS 初始化失败仍需释放监听端口，避免下一次启动被旧套接字阻塞。
-        server.server_close()
+    with WorkerLoopRunner.handling_signals(0.5, health_file="") as loop, ExitStack() as resources:
+        server = ThreadingHTTPServer((host, port), Handler)
+        try:
+            server.loop = loop
+            server.internal_token = token
+            if cert_file:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+                context.load_cert_chain(cert_file, key_file)
+                # 延迟握手，避免未发 ClientHello 的连接卡住主线程的停机检查。
+                server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+            server.worker_pool = resources.enter_context(WarmProcessPool(_execute, initializer=_warm_sympy))
+            if not loop.stopping:
+                server.serve_forever()
+        except _StopServing:
+            pass
+        finally:
+            # TLS 初始化失败也要释放端口。先结束监听及请求，再由 ExitStack 回收预热的计算进程。
+            server.server_close()

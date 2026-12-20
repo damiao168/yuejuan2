@@ -4,9 +4,9 @@ import { ArrowRight, Play } from "lucide-react";
 import { sessionAuthorizationKey, type SessionUser } from "../../auth/session";
 import { startExamCollection } from "../../api/configuration";
 import { getUserErrorMessage } from "../../api/client";
-import { ErrorState, LoadingState } from "../../components/PageState";
+import { ErrorState, LoadingState } from "../../components/common/PageState";
 import { useExamWorkspace } from "../../query/examWorkspace";
-import { CaptureBatchPage } from "../../pages/CaptureBatchPage";
+import { CaptureBatchPage } from "./CaptureBatchPage";
 
 export function ExamCapturePage({ user, examId, canManage, canStart, canReview, onNavigate }: Readonly<{
   user: SessionUser;

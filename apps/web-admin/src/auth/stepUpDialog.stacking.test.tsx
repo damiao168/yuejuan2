@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { App, Button, Modal } from "antd";
+import { App, Button, Modal, theme } from "antd";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../api/client";
@@ -18,7 +18,9 @@ describe("业务弹窗中的身份验证", () => {
     const settled = vi.fn();
     function Publication() {
       const { runWithStepUp } = useStepUp();
-      return <Modal open title="发布成绩" footer={null}><Button onClick={() => {
+      const { token } = theme.useToken();
+      // jsdom 不解析 Ant Design 6 的弹层 CSS 变量，显式使用同一主题的默认层级。
+      return <Modal open zIndex={token.zIndexPopupBase} title="发布成绩" footer={null}><Button onClick={() => {
         void runWithStepUp({ reason: "正式发布成绩", action }).then(settled, settled);
       }}>发布</Button></Modal>;
     }

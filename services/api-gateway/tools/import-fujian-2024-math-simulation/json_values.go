@@ -50,14 +50,3 @@ func numberField(value map[string]any, key string) float64 {
 		return 0
 	}
 }
-
-func sliceOfMaps(value any) []map[string]any {
-	raw, _ := value.([]any)
-	out := make([]map[string]any, 0, len(raw))
-	for _, item := range raw {
-		if mapped, ok := item.(map[string]any); ok {
-			out = append(out, mapped)
-		}
-	}
-	return out
-}

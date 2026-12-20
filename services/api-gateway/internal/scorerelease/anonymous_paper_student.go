@@ -3,7 +3,6 @@ package scorerelease
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"sort"
 )
@@ -109,6 +108,7 @@ ORDER BY selected.total_score DESC,selected.submission_id`, tenantID, releaseID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	bySubmission := map[string]*studentAnonymousPaper{}
 	order := []string{}
 	complete := true
@@ -117,7 +117,6 @@ ORDER BY selected.total_score DESC,selected.submission_id`, tenantID, releaseID)
 		var item studentAnonymousPaper
 		var shared int
 		if err := rows.Scan(&submissionID, &item.paper.TotalScore, &item.paper.MaxScore, &item.paper.PaperID, &item.accepted, &shared); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		if item.accepted <= 0 || item.accepted != shared || item.paper.PaperID == "" {
@@ -156,11 +155,11 @@ ORDER BY selected.total_score DESC,selected.submission_id,ap.page_no`, tenantID,
 	if err != nil {
 		return nil, err
 	}
+	defer pageRows.Close()
 	for pageRows.Next() {
 		var submissionID string
 		var page StudentPaperPage
 		if err := pageRows.Scan(&submissionID, &page.PageNo, &page.QuestionID); err != nil {
-			pageRows.Close()
 			return nil, err
 		}
 		if item := bySubmission[submissionID]; item != nil {
@@ -194,19 +193,15 @@ ORDER BY q.submission_id,q.question_id,seg.updated_at DESC,seg.id DESC`, tenantI
 	if err != nil {
 		return nil, err
 	}
+	defer markRows.Close()
 	for markRows.Next() {
 		var submissionID string
 		var mark StudentPaperScoreMark
 		var raw []byte
 		if err := markRows.Scan(&submissionID, &mark.QuestionID, &mark.QuestionNo, &mark.Score, &mark.MaxScore, &mark.PageNo, &raw); err != nil {
-			markRows.Close()
 			return nil, err
 		}
-		var values map[string]float64
-		_ = json.Unmarshal(raw, &values)
-		if values["width"] > 0 && values["height"] > 0 {
-			mark.AnswerGeometry = &StudentImageGeometry{X: values["x"], Y: values["y"], Width: values["width"], Height: values["height"]}
-		}
+		mark.AnswerGeometry = studentAnswerGeometry(raw)
 		if item := bySubmission[submissionID]; item != nil {
 			item.paper.ScoreMarks = append(item.paper.ScoreMarks, mark)
 		}

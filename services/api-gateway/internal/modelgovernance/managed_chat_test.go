@@ -42,7 +42,7 @@ func TestManagedChatStreamEmitsReasoningAndAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(store, nil, nil, testBaseline()).WithManagedAPIChatter(&streamingManagedChatter{})
+	handler := NewHandler(store, nil, nil).WithManagedAPIChatter(&streamingManagedChatter{})
 	user := auth.User{ID: "school-admin", TenantID: "school-a", Roles: []string{"school_admin"}}
 	response := performHandlerRequest(t, user, http.MethodPost, "/api/v1/ai-chat/completions/stream", `{"messages":[{"role":"user","content":"你好"}]}`, handler.StreamManagedChatCompletion)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"type":"reasoning"`) || !strings.Contains(response.Body.String(), `"type":"content"`) || !strings.Contains(response.Body.String(), `"type":"done"`) {
@@ -58,22 +58,23 @@ func TestManagedChatStreamEmitsReasoningAndAnswer(t *testing.T) {
 }
 
 func TestManagedChatLimitsFiveConcurrentRequests(t *testing.T) {
-	handler := NewHandler(NewMemoryStore(), nil, nil, testBaseline())
+	handler := NewHandler(NewMemoryStore(), nil, nil)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/ai-chat/completions", nil)
 	request = request.WithContext(auth.WithUser(request.Context(), auth.User{ID: "school-admin", TenantID: "school-a"}))
 	releases := make([]func(), 0, 5)
 	for range 5 {
-		release, ok := handler.reserveManagedChat(request)
-		if !ok {
+		release := handler.reserveManagedChat(httptest.NewRecorder(), request, request.Context())
+		if release == nil {
 			t.Fatal("rejected one of the first five chats")
 		}
 		releases = append(releases, release)
 	}
-	if _, ok := handler.reserveManagedChat(request); ok {
-		t.Fatal("sixth chat was accepted")
+	response := httptest.NewRecorder()
+	if release := handler.reserveManagedChat(response, request, request.Context()); release != nil || response.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth chat was not rejected with 429: %d", response.Code)
 	}
 	releases[0]()
-	if release, ok := handler.reserveManagedChat(request); !ok {
+	if release := handler.reserveManagedChat(httptest.NewRecorder(), request, request.Context()); release == nil {
 		t.Fatal("chat slot was not released")
 	} else {
 		release()
@@ -128,7 +129,7 @@ func TestManagedChatUsesTenantDefaultWithoutExposingCredential(t *testing.T) {
 	}
 	chatter := &recordingManagedChatter{}
 	audits := auth.NewMemoryStore()
-	handler := NewHandler(store, audits, nil, testBaseline()).WithManagedAPIChatter(chatter)
+	handler := NewHandler(store, audits, nil).WithManagedAPIChatter(chatter)
 	user := auth.User{ID: "school-admin", TenantID: "school-a", Roles: []string{"school_admin"}}
 
 	status := performHandlerRequest(t, user, http.MethodGet, "/api/v1/ai-chat/model", "", handler.GetManagedChatModel)

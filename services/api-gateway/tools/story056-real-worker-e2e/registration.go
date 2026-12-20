@@ -7,15 +7,6 @@ import (
 	"fmt"
 )
 
-func seedRegistrationFixture(ctx context.Context, dsn string, scope registrationSeedScope, template lockedTemplate, source map[string]any) (registrationFixture, error) {
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return registrationFixture{}, fmt.Errorf("open isolated PostgreSQL database: %w", err)
-	}
-	defer db.Close()
-	return seedRegistrationFixtureDB(ctx, db, scope, template, source)
-}
-
 // 只构造已完成上游捕获的测试事实；各步保持原先独立写入，失败时保留部分预置供诊断。
 func seedRegistrationFixtureDB(ctx context.Context, db *sql.DB, scope registrationSeedScope, template lockedTemplate, source map[string]any) (registrationFixture, error) {
 	sourceID := stringField(source, "id")
@@ -89,15 +80,6 @@ RETURNING id::text
 		return registrationFixture{}, fmt.Errorf("seed isolated registration run: %w", err)
 	}
 	return registrationFixture{submissionID: submissionID, submissionPageID: pageID, registrationRunID: registrationRunID}, nil
-}
-
-func completeRegistrationAndSeedSegment(ctx context.Context, dsn, tenantID, questionID string, template lockedTemplate, registration registrationFixture, assets registrationAssets) (string, error) {
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return "", fmt.Errorf("open isolated PostgreSQL database: %w", err)
-	}
-	defer db.Close()
-	return completeRegistrationAndSeedSegmentDB(ctx, db, tenantID, questionID, template, registration, assets)
 }
 
 // 配准只允许从 processing 完成一行；后续片段继续引用同一模板版本和两类输出资产。

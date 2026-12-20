@@ -109,6 +109,19 @@ def test_corrupted_documents_and_forged_digests_never_look_unknown():
     assert result["status"] == "unsupported"
 
 
+def test_template_decoder_pixel_error_returns_unsupported_source(monkeypatch):
+    image = np.full((17, 12, 3), 255, dtype=np.uint8)
+    request = _request(_wire(image), [_wire(image, "reference")])
+
+    def reject_dimensions(*_args, **_kwargs):
+        raise Image.DecompressionBombError("fixture")
+
+    monkeypatch.setattr(Image, "open", reject_dimensions)
+    result = TemplateMatcher().match(request)
+    assert result["status"] == "unsupported"
+    assert result["reason_codes"] == ["SOURCE_DOCUMENT_UNSUPPORTED"]
+
+
 def test_matching_cannot_create_candidates_or_accept_duplicate_ids():
     reference = _wire(_sheet(), "same")
     with pytest.raises(AgentError):

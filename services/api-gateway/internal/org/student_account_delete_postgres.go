@@ -11,10 +11,11 @@ import (
 // 只清理本流程生成且绑定完整的纯学生账户，旧账号和混合职责不能自动撤权或改绑。
 func retireUnusedStudentAccount(ctx context.Context, tx *sql.Tx, tenantID, schoolID, studentID string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id::text,username,status,COALESCE(school_id::text,''),deleted_at IS NOT NULL
-FROM app_user WHERE tenant_id=$1 AND student_id::text=$2 ORDER BY id FOR UPDATE`, tenantID, studentID)
+FROM app_user WHERE tenant_id=$1 AND student_id=$2::uuid ORDER BY id FOR UPDATE`, tenantID, studentID)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	var userID string
 	count := 0
 	eligible := true
@@ -22,14 +23,12 @@ FROM app_user WHERE tenant_id=$1 AND student_id::text=$2 ORDER BY id FOR UPDATE`
 		var username, status, accountSchool string
 		var deleted bool
 		if err = rows.Scan(&userID, &username, &status, &accountSchool, &deleted); err != nil {
-			rows.Close()
 			return err
 		}
 		count++
 		eligible = eligible && !deleted && status == "disabled" && accountSchool == schoolID && username == "student_"+strings.ReplaceAll(studentID, "-", "")
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return err
 	}
 	rows.Close()
@@ -45,24 +44,22 @@ WHERE ur.tenant_id=$1 AND ur.user_id=$2::uuid AND ur.deleted_at IS NULL FOR UPDA
 	if err != nil {
 		return err
 	}
+	defer roleRows.Close()
 	roleCount := 0
 	for roleRows.Next() {
 		var code, scopeType string
 		var raw []byte
 		if err = roleRows.Scan(&code, &scopeType, &raw); err != nil {
-			roleRows.Close()
 			return err
 		}
 		var scope map[string]any
 		if err = json.Unmarshal(raw, &scope); err != nil {
-			roleRows.Close()
 			return err
 		}
 		roleCount++
 		eligible = eligible && code == "student" && scopeType == "self" && scope["scope"] == "self" && scope["student_id"] == studentID && len(scope) == 2
 	}
 	if err = roleRows.Err(); err != nil {
-		roleRows.Close()
 		return err
 	}
 	roleRows.Close()

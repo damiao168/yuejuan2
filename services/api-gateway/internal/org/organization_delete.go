@@ -44,6 +44,9 @@ func writeOrganizationDeleteError(w http.ResponseWriter, r *http.Request, err er
 
 // DeleteGrade 删除同届别的空年级记录；固定届别与历史学年仍保留，历史快照不重写。
 func (s *PostgresStore) DeleteGrade(ctx context.Context, tenantID, id string) error {
+	if !canonicalOrganizationID(id) {
+		return ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -51,51 +54,51 @@ func (s *PostgresStore) DeleteGrade(ctx context.Context, tenantID, id string) er
 	defer tx.Rollback()
 	var cohortID string
 	var schoolID string
-	err = tx.QueryRowContext(ctx, `SELECT grade_cohort_id::text,school_id::text FROM grade WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL`, tenantID, id).Scan(&cohortID, &schoolID)
+	err = tx.QueryRowContext(ctx, `SELECT grade_cohort_id::text,school_id::text FROM grade WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL`, tenantID, id).Scan(&cohortID, &schoolID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if _, err = lockGradeSchool(ctx, tx, tenantID, schoolID); err != nil {
+	if err = lockGradeSchool(ctx, tx, tenantID, schoolID); err != nil {
 		return err
 	}
 	// 年级写入统一先锁学校再锁cohort；新建班级只需按cohort→grade顺序加锁。
 	// 等待中的创建必须重新检查父记录，不能在“无子对象”检查与删除之间插入。
-	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM grade_cohort WHERE tenant_id=$1 AND id::text=$2 FOR UPDATE`, tenantID, cohortID).Scan(&cohortID); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT id::text FROM grade_cohort WHERE tenant_id=$1 AND id=$2::uuid FOR UPDATE`, tenantID, cohortID).Scan(&cohortID); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM grade WHERE tenant_id=$1 AND grade_cohort_id::text=$2 AND deleted_at IS NULL ORDER BY id FOR UPDATE`, tenantID, cohortID)
+	rows, err := tx.QueryContext(ctx, `SELECT id::text FROM grade WHERE tenant_id=$1 AND grade_cohort_id=$2::uuid AND deleted_at IS NULL ORDER BY id FOR UPDATE`, tenantID, cohortID)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	found := false
 	for rows.Next() {
 		var gradeID string
 		if err = rows.Scan(&gradeID); err != nil {
-			rows.Close()
 			return err
 		}
 		found = found || gradeID == id
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return err
 	}
+	// 后续检查复用事务连接，结果集先关闭，行锁留到事务结束。
 	rows.Close()
 	if !found {
 		return ErrNotFound
 	}
 	var hasClasses bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM school_class cls JOIN grade g ON g.tenant_id=cls.tenant_id AND g.id=cls.grade_id WHERE cls.tenant_id=$1 AND g.grade_cohort_id::text=$2 AND cls.deleted_at IS NULL)`, tenantID, cohortID).Scan(&hasClasses)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM school_class cls JOIN grade g ON g.tenant_id=cls.tenant_id AND g.id=cls.grade_id WHERE cls.tenant_id=$1 AND g.grade_cohort_id=$2::uuid AND cls.deleted_at IS NULL)`, tenantID, cohortID).Scan(&hasClasses)
 	if err != nil {
 		return err
 	}
 	if hasClasses {
 		return ErrGradeHasClasses
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE grade SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND grade_cohort_id::text=$2 AND deleted_at IS NULL`, tenantID, cohortID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE grade SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND grade_cohort_id=$2::uuid AND deleted_at IS NULL`, tenantID, cohortID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -103,13 +106,16 @@ func (s *PostgresStore) DeleteGrade(ctx context.Context, tenantID, id string) er
 
 // DeleteClass 仅软删没有当前学生的班级；停用不是转出，历史已结束学籍则继续保留。
 func (s *PostgresStore) DeleteClass(ctx context.Context, tenantID, id string) error {
+	if !canonicalOrganizationID(id) {
+		return ErrNotFound
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var classID string
-	err = tx.QueryRowContext(ctx, `SELECT id::text FROM school_class WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL FOR UPDATE`, tenantID, id).Scan(&classID)
+	err = tx.QueryRowContext(ctx, `SELECT id::text FROM school_class WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, id).Scan(&classID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -119,14 +125,14 @@ func (s *PostgresStore) DeleteClass(ctx context.Context, tenantID, id string) er
 	// 单个创建、CSV 批量导入和转入学籍持本班共享锁，删除检查在获得排他锁后的新快照执行。
 	// 同时检查旧 class_id 和在读学籍，兼容缓存未同步的旧资料；不按学生启用状态过滤。
 	var hasStudents bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM student st WHERE st.tenant_id=$1 AND st.deleted_at IS NULL AND (st.class_id::text=$2 OR EXISTS(SELECT 1 FROM student_enrollment enrollment WHERE enrollment.tenant_id=st.tenant_id AND enrollment.student_id=st.id AND enrollment.class_id::text=$2 AND enrollment.status='enrolled' AND enrollment.end_date IS NULL AND enrollment.deleted_at IS NULL)))`, tenantID, id).Scan(&hasStudents)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM student st WHERE st.tenant_id=$1 AND st.deleted_at IS NULL AND (st.class_id=$2::uuid OR EXISTS(SELECT 1 FROM student_enrollment enrollment WHERE enrollment.tenant_id=st.tenant_id AND enrollment.student_id=st.id AND enrollment.class_id=$2::uuid AND enrollment.status='enrolled' AND enrollment.end_date IS NULL AND enrollment.deleted_at IS NULL)))`, tenantID, id).Scan(&hasStudents)
 	if err != nil {
 		return err
 	}
 	if hasStudents {
 		return ErrClassHasStudents
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE school_class SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id::text=$2`, tenantID, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE school_class SET deleted_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2::uuid`, tenantID, id); err != nil {
 		return err
 	}
 	return tx.Commit()

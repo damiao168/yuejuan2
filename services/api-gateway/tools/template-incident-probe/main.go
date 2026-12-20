@@ -86,7 +86,7 @@ func main() {
 	cfg.Postgres.DSN = dsn.String()
 	cfg.Postgres.MaxOpenConns = 1
 	cfg.Postgres.MaxIdleConns = 1
-	database, closeDatabase, err := db.OpenPostgres(cfg.Postgres)
+	database, closeDatabase, err := db.OpenMaintenancePostgres(cfg.Postgres)
 	if err != nil {
 		fail("DATABASE_OPEN_FAILED")
 	}
@@ -109,7 +109,7 @@ WHERE t.id=$1::uuid AND t.exam_id=$2::uuid AND t.deleted_at IS NULL AND p.delete
 	if database.QueryRowContext(ctx, "SHOW default_transaction_read_only").Scan(&readOnly) != nil || readOnly != "on" {
 		fail("DATABASE_NOT_READONLY")
 	}
-	cipher, err := modelgovernance.NewCredentialCipher(cfg.ModelSecrets.MasterKey)
+	cipher, err := modelgovernance.NewConfiguredCredentialCipher(cfg.ModelSecrets)
 	if err != nil {
 		fail("MODEL_CIPHER_UNAVAILABLE")
 	}

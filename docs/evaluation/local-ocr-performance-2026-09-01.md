@@ -159,9 +159,9 @@ Inference 官方文档。
 | 20260905-exact/local-baseline-v1（旧构造器、整页） | 31710.9 | 28821.2 | 44453.3 | 1.89 | 1777.3 | N/A | N/A | N/A | 0% | N/A |
 | optimized-safe-20260905 | 7435.3 | 7208.4 | 9987.2 | 8.07 | 890.0 | 1.786571 | 1.447368 | 78.95% | 0% | 55.26% |
 
-原始数据：`reports/ocr-evaluation/optimized-safe-20260905/summary.json`、同目录 `summary.md`。
-严格基线：`reports/ocr-evaluation/20260905-exact/local-baseline-v1/summary.json`、同目录 `summary.md`；
-硬件与资源条件：`reports/ocr-evaluation/run-context-20260905.json`。两次输入图片 bundle hash 相同，
+原始数据：[JSON](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/reports/ocr-evaluation/optimized-safe-20260905/summary.json)、[Markdown](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/reports/ocr-evaluation/optimized-safe-20260905/summary.md)。
+严格基线：[JSON](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/reports/ocr-evaluation/20260905-exact/local-baseline-v1/summary.json)、[Markdown](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/reports/ocr-evaluation/20260905-exact/local-baseline-v1/summary.md)；
+硬件与资源条件：[运行环境](https://github.com/damiao168/yuejuan2/blob/8aa4c5c124db754bbc2ef1ef5708ca15fd75f35a/reports/ocr-evaluation/run-context-20260905.json)。两次输入图片 bundle hash 相同，
 容器均限 4 CPU / 4 GiB，均禁网并串行运行。基线沿用旧构造器的隐式 CPU threads，JSON 为 null，
 表示未覆盖运行时默认值。最终配置同时包含 4 线程和 ROI，因此这是组合收益，不是 ROI 单因素收益。
 本次平均耗时减少 **76.6%**，P95 减少 **77.5%**；这是有背景服务运行时的单次合成集测量，

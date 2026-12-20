@@ -2,14 +2,14 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ReviewTaskContext } from "../../../api/review";
-import { GradingToolbarContext } from "../../../components/GradingToolbarContext";
+import { GradingToolbarContext } from "./GradingToolbarContext";
 import { AIContextPanel } from "./AIContextPanel";
 import { WorkbenchHeader, type WorkbenchHeaderProps } from "./components/WorkbenchHeader";
 import { createInitialDraft, fallbackSnapshot } from "./gradingWorkbench.model";
 import type { ScoreDraft } from "./gradingWorkbench.types";
 
-vi.mock("../../../components/BackmarkQueue", () => ({ BackmarkQueue: () => <span>退回队列</span> }));
-vi.mock("../../../components/RegradeQueue", () => ({ RegradeQueue: () => <span>重评队列</span> }));
+vi.mock("./components/BackmarkQueue", () => ({ BackmarkQueue: () => <span>退回队列</span> }));
+vi.mock("./components/RegradeQueue", () => ({ RegradeQueue: () => <span>重评队列</span> }));
 
 // jsdom 不提供媒体查询；这里仅补组件挂载接口，不验证真实响应式布局。
 beforeAll(() => {

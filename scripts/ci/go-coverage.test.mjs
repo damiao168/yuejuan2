@@ -25,6 +25,13 @@ function coverageRun(result, env = {}) {
   return { status, calls, output, errors, logs };
 }
 
+test("instrumented PostgreSQL coverage accepts the scope suffix without changing the unit parser", () => {
+  const excerpt = "ok  \texample/internal/capture\t51.635s\tcoverage: 67.9% of statements in ./internal/capture\n";
+  assert.equal(parseCoverage(excerpt).has("capture"), false);
+  assert.equal(parseCoverage(excerpt, { scoped: true }).get("capture"), 67.9);
+  assert.deepEqual(coverageFailures(parseCoverage(excerpt, { scoped: true }), { capture: 50 }), []);
+});
+
 test("Go coverage fixes the executable, arguments and local toolchain despite fake PATH entries", () => {
   // 用 spawn 替身观察边界；PATH 包含同名工具和版本工具链时也不能改变启动文件或启用自动切换。
   const env = { PATH: "/fake-go:/fake-go1.26.6:/workspace/node_modules/.bin", GOTOOLCHAIN: "path", FIXTURE_VALUE: "kept" };

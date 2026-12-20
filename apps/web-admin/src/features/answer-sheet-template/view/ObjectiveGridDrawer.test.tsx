@@ -41,13 +41,14 @@ describe("objective grid teacher guidance", () => {
   });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
-  it("explains the separate location and number actions without suggesting OCR repairs missed options", async () => {
+  it("describes model number recognition as a review aid separate from option detection", async () => {
     await mount();
-    expect(host.textContent).toContain("不会补格或自动关联");
+    expect(host.textContent).toContain("使用多模态模型读取题号，结果供人工核对");
     await act(async () => button("定位填涂格").click());
     expect(analyze).toHaveBeenCalledOnce(); expect(recognizeNumberHints).not.toHaveBeenCalled();
     await act(async () => button("识别题号（参考）").click());
     expect(recognizeNumberHints).toHaveBeenCalledOnce();
+    expect(analyze).toHaveBeenCalledOnce();
   });
 
   it("shows the eight versus six mismatch and the two unassigned questions before allowing partial apply", async () => {

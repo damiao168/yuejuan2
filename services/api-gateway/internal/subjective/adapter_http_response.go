@@ -1,12 +1,13 @@
 package subjective
 
 import (
-	"edugrade-enterprise/services/api-gateway/internal/grading"
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/grading"
+	"edugrade-enterprise/services/api-gateway/internal/gradingevidence"
 )
 
 // 先核对契约、交付方式和评分边界，再接受遥测与证据；长文本题仍只能进入影子评审。
@@ -31,7 +32,8 @@ func (a *HTTPAdapter) validateResponseContract(input AdapterInput, response grad
 	if len(response.Deductions) != 0 {
 		return &GradingAgentError{Code: "agent_deductions_not_allowed"}
 	}
-	if response.SuggestedScore < 0 || response.SuggestedScore > input.Question.Score || !almostEqual(response.MaxScore, input.Question.Score) || response.Confidence != 0 {
+	if gradingevidence.CheckTotalScore(response.SuggestedScore, input.Question.Score) != "" ||
+		!gradingevidence.SameStoredScore(response.MaxScore, input.Question.Score) || response.Confidence != 0 {
 		return &GradingAgentError{Code: "agent_score_invalid"}
 	}
 	return nil
@@ -53,13 +55,8 @@ func (a *HTTPAdapter) mapResponse(input AdapterInput, response gradingAgentRespo
 		response.Telemetry.ElapsedMS < 0 {
 		return AdapterOutput{}, &GradingAgentError{Code: "agent_telemetry_invalid"}
 	}
-	allowedRisks := map[string]bool{
-		"ocr_low_confidence": true, "ocr_text_empty_review_required": true, "ambiguous_answer": true,
-		"insufficient_evidence": true, "possible_off_topic": true, "score_needs_review": true,
-		"schema_repaired": true, "prompt_injection_suspected": true, "human_review_required": true,
-	}
 	for _, risk := range response.RiskFlags {
-		if !allowedRisks[risk] {
+		if !isGradingV1RiskFlag(risk) {
 			return AdapterOutput{}, &GradingAgentError{Code: "agent_risk_flag_invalid"}
 		}
 	}
@@ -174,10 +171,6 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 		return err
 	}
 	return nil
-}
-
-func almostEqual(left, right float64) bool {
-	return math.Abs(left-right) <= 0.000001
 }
 
 func nonNilStrings(values []string) []string {

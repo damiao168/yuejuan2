@@ -67,10 +67,9 @@ for (const scenario of scenarios) {
     await page.goto(`/#/admin/exams/${examID}/questions`, { waitUntil: "domcontentloaded" });
     await page.getByRole("tab", { name: "评分配置", exact: true }).click();
     const configuration = await openAssessmentConfiguration(page);
-    const mode = configuration.locator(".ant-form-item").filter({ has: page.getByLabel("判分方式", { exact: true }) });
-    await expect(mode.locator(".ant-select-selection-item")).toHaveText(formModeLabels[scenario.expectedMode]);
+    await expect(configuration.getByTitle(formModeLabels[scenario.expectedMode], { exact: true })).toBeVisible();
     const evidence = configuration.locator(".ant-form-item").filter({ has: page.getByLabel("允许使用的证据", { exact: true }) });
-    await expect(evidence.locator(".ant-select-selection-item")).toHaveText(scenario.expectedEvidence.map(value => evidenceLabels[value]));
+    await expect(evidence.locator("span[title]")).toHaveText(scenario.expectedEvidence.map(value => evidenceLabels[value]));
     await expect(configuration.getByRole("button", { name: "保存判分方式", exact: true })).toBeEnabled();
 
     // 查看默认表单不等于单题保存；准备页按同次检查返回的有效方案和版本直接确认。

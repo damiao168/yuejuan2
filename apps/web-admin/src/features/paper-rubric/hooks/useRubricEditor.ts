@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { App } from "antd";
 import { getUserErrorMessage } from "../../../api/client";
-import { newRubricPointId, rubricPointIdentityError } from "../rubricPointIdentity";
+import { newRubricPointId, rubricPointIdentityError } from "../../shared/rubricPointIdentity";
 import { newRubricAssistantDraft, type RubricAssistantDraft } from "../rubricAssistantDraft";
 import {
   createRubric,

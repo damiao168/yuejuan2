@@ -15,6 +15,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/exam"
 	"edugrade-enterprise/services/api-gateway/internal/files"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"github.com/google/uuid"
 )
@@ -26,6 +27,23 @@ func TestQuestionRubricDraftRouteChecksPermissionAndBothResourceBoundaries(t *te
 			for _, scenario := range []string{"allowed", "unauthenticated", "no permission", "foreign exam", "foreign question", "question in other exam", "unknown field"} {
 				t.Run(scenario, func(t *testing.T) {
 					stores := NewMemoryApplicationStores()
+					models := stores.AIGovernance.ModelGovernance.(*modelgovernance.MemoryStore)
+					probe := modelgovernance.ManagedAPIProbeResult{
+						OK: true, ProbeMode: "structured", GeneratedRequest: true,
+						TextCheck:       modelgovernance.ManagedAPICheckResult{OK: true},
+						CapabilityCheck: modelgovernance.ManagedAPICheckResult{OK: true},
+					}
+					model, err := models.CreateManagedAPIConfig(t.Context(), "tenant", "teacher", modelgovernance.ManagedAPIConfigInput{
+						ProviderKey: "custom", DisplayName: "Synthetic rubric model", AdapterType: "openai_compatible",
+						BaseURL: "https://provider.example/v1", ModelName: "rubric-model", ModelVersion: "v1",
+						Region: "global", APIKey: "synthetic-rubric-key", Status: "active", InitialProbe: &probe,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := models.SaveDocumentModelSelection(t.Context(), "tenant", "teacher", modelgovernance.DocumentModelSelectionInput{ExpectedRevision: "absent", Mode: "model", ModelConfigID: model.ID}); err != nil {
+						t.Fatal(err)
+					}
 					identities := stores.Identity.Auth.(*auth.MemoryStore)
 					permissions := []string{"exam:manage"}
 					if scenario == "no permission" {
@@ -65,6 +83,10 @@ func TestQuestionRubricDraftRouteChecksPermissionAndBothResourceBoundaries(t *te
 							t.Error(err)
 							w.WriteHeader(400)
 							return
+						}
+						managed, _ := input["managed_model"].(map[string]any)
+						if managed["model_name"] != "rubric-model" {
+							t.Error("only the selected school model may generate rubric drafts")
 						}
 						q := input["question_candidate"].(map[string]any)
 						solution := input["solution_candidate"].(map[string]any)

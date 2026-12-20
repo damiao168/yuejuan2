@@ -1,6 +1,6 @@
 import { App, Button, Space } from "antd";
 import type { Tenant } from "../../../api/org";
-import "./schoolCreatedReceipt.css";
+import styles from "./schoolCreatedReceipt.module.css";
 
 export interface SchoolDelivery {
   tenant: Tenant;
@@ -23,7 +23,7 @@ export function SchoolCreatedReceipt({ delivery, onDone }: Readonly<{ delivery: 
       message.success("登录资料已复制，初始密码请单独交接");
     } catch { message.warning("无法自动复制，请从下方选择并复制登录资料"); }
   };
-  return <section className="school-created-receipt" aria-label="学校创建回执">
+  return <section className={styles.receipt} aria-label="学校创建回执">
     <h3>学校已创建，可以交接给学校管理员</h3>
     <dl>
       <div><dt>学校</dt><dd>{delivery.tenant.name}</dd></div>

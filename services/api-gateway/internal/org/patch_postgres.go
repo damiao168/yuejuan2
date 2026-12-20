@@ -18,8 +18,7 @@ func (s *PostgresStore) UpdateGrade(ctx context.Context, tenantID, id string, in
 	} else if err != nil {
 		return Grade{}, err
 	}
-	schoolYear, err := lockGradeSchool(ctx, tx, tenantID, schoolID)
-	if err != nil {
+	if err = lockGradeSchool(ctx, tx, tenantID, schoolID); err != nil {
 		return Grade{}, err
 	}
 	var current Grade
@@ -35,11 +34,15 @@ func (s *PostgresStore) UpdateGrade(ctx context.Context, tenantID, id string, in
 		return Grade{}, err
 	}
 	if input.LevelNo != nil {
+		calendar, err := readSchoolCalendar(ctx, tx, tenantID, schoolID)
+		if err != nil {
+			return Grade{}, err
+		}
 		existing, err := schoolGradesTx(ctx, tx, tenantID, schoolID)
 		if err != nil {
 			return Grade{}, err
 		}
-		if err = validateCurrentGradeConflict(out, existing, schoolYear, false); err != nil {
+		if err = validateCurrentGradeConflict(out, existing, calendar.startYear(), false); err != nil {
 			return Grade{}, err
 		}
 	}

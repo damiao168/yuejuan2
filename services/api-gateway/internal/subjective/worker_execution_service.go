@@ -51,6 +51,7 @@ type WorkerExecutionService struct {
 	runtime           workerExecutionRuntime
 	prepareMath       prepareMathEvidenceFunc
 	decideEligibility decideEligibilityFunc
+	model             workerModelOperations
 }
 
 type WorkerPrepareInput struct {
@@ -75,7 +76,7 @@ func NewWorkerExecutionService(store workerExecutionStore, runtime workerExecuti
 	return &WorkerExecutionService{store: store, runtime: runtime, prepareMath: prepareMath, decideEligibility: decideEligibility}
 }
 
-// Prepare 负责 ExecuteWorker/CompleteWorker 共用的准入路径。
+// Prepare 负责 Go 消费者和兼容结果回调共用的准入路径。
 // 准备阶段在同一事务内确认当前租约并标记 processing，再检查版本、证据和准入。
 // 成功结果的回放由 completion 入口处理；此入口不能恢复成功任务的执行权限。
 func (s *WorkerExecutionService) Prepare(ctx context.Context, input WorkerPrepareInput) (WorkerExecutionContext, error) {

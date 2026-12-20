@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { InputNumber, Modal, Segmented, Select } from "antd";
 import type { ReviewTask } from "../../../../api/review";
 import { assignmentGroups, AssignmentPlanValidationError, buildAssignmentPlan, buildQuotaAssignmentPlan, type AssignmentBatch } from "../assignmentPlan";
-import "../teacher-product-ux.css";
+import featureStyles from "../teacher-product-ux.module.css";
 
 export function AssignmentPreview({ tasks, defaultGrader, options, busy, onCancel, onConfirm }: Readonly<{
   tasks: ReviewTask[]; defaultGrader: string; options: Array<{ value: string; label: string }>;
@@ -65,28 +65,28 @@ export function AssignmentPreview({ tasks, defaultGrader, options, busy, onCance
   };
   return <Modal open title="分配阅卷任务" width={640} confirmLoading={working} closable={!working} maskClosable={!working} keyboard={!working} onCancel={cancel}
     okText={`确认分配 ${tasks.length} 份`} okButtonProps={{ disabled: !canConfirm || working }} cancelButtonProps={{ disabled: working }} onOk={confirm}>
-    <div className="grading-assignment-preview">
-      <p className="grading-assignment-preview-scope">已选 {groups.length} 道题 · {tasks.length} 份答卷</p>
-      <div className="grading-assignment-preview-questions" aria-label="本次分配题目">{groups.map(group => <span key={group.key} className="grading-assignment-preview-question" title={group.contextLabel}>{group.shortLabel}<span>{group.tasks.length} 份</span></span>)}</div>
-      <div className="grading-assignment-preview-field">
+    <div className={featureStyles.preview}>
+      <p className={featureStyles.scope}>已选 {groups.length} 道题 · {tasks.length} 份答卷</p>
+      <div className={featureStyles.questions} aria-label="本次分配题目">{groups.map(group => <span key={group.key} className={featureStyles.question} title={group.contextLabel}>{group.shortLabel}<span>{group.tasks.length} 份</span></span>)}</div>
+      <div className={featureStyles.field}>
         <label htmlFor="assignment-preview-graders">阅卷教师</label>
         <Select id="assignment-preview-graders" mode="multiple" disabled={working} aria-label="统一选择阅卷教师" placeholder="选择一位或多位教师" options={options} showSearch optionFilterProp="label" value={graders} onChange={changeGraders} />
       </div>
-      <Segmented className="grading-assignment-preview-strategy" aria-label="分配方式" value={mode} options={[{ label: "平均分配", value: "average" }, { label: "自定义数量", value: "custom" }]} disabled={working} onChange={value => changeMode(value as "average" | "custom")} />
-      <p className="grading-assignment-preview-hint">{mode === "average" ? "一位教师接收全部，多位教师按答卷数量平均分配。" : `各教师数量合计需为 ${tasks.length} 份。`}</p>
-      {graders.length ? <div className="grading-assignment-preview-teachers" aria-label="教师分配预览">{graders.map(grader => {
+      <Segmented className={featureStyles.strategy} aria-label="分配方式" value={mode} options={[{ label: "平均分配", value: "average" }, { label: "自定义数量", value: "custom" }]} disabled={working} onChange={value => changeMode(value as "average" | "custom")} />
+      <p className={featureStyles.hint}>{mode === "average" ? "一位教师接收全部，多位教师按答卷数量平均分配。" : `各教师数量合计需为 ${tasks.length} 份。`}</p>
+      {graders.length ? <div className={featureStyles.teachers} aria-label="教师分配预览">{graders.map(grader => {
         const name = options.find(option => option.value === grader)?.label || "阅卷教师";
         const count = plan.find(batch => batch.graderId === grader)?.tasks.length ?? 0;
-        return <div key={grader} className="grading-assignment-preview-teacher"><span className="grading-assignment-preview-teacher-name">{name}</span>
+        return <div key={grader} className={featureStyles.teacher}><span className={featureStyles.teacherName}>{name}</span>
           {mode === "custom" ? <InputNumber<number> aria-label={`${name}分配数量`} min={0} max={tasks.length} step={1} disabled={working} value={counts[grader] ?? null} addonAfter="份" onChange={value => {
             if (working || submittingRef.current) return;
             setCounts(current => ({ ...current, [grader]: value }));
             setSubmitError("");
           }} /> : <strong>{count} 份</strong>}
         </div>;
-      })}</div> : <p className="grading-assignment-preview-empty">请选择阅卷教师</p>}
-      {mode === "custom" && graders.length ? <p className="grading-assignment-preview-total">已填写 {Number.isFinite(quotaTotal) ? quotaTotal : "—"} / {tasks.length} 份</p> : null}
-      {result.error || submitError ? <p className="grading-assignment-preview-error" role="alert">{result.error || submitError}</p> : null}
+      })}</div> : <p className={featureStyles.empty}>请选择阅卷教师</p>}
+      {mode === "custom" && graders.length ? <p className={featureStyles.total}>已填写 {Number.isFinite(quotaTotal) ? quotaTotal : "—"} / {tasks.length} 份</p> : null}
+      {result.error || submitError ? <p className={featureStyles.error} role="alert">{result.error || submitError}</p> : null}
     </div>
   </Modal>;
 }

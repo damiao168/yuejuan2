@@ -1,5 +1,261 @@
 // Generated from services/api-gateway/openapi/edugrade-api.openapi.json. DO NOT EDIT.
 
+export type ModelPolicyMode = "local_only" | "shadow_compare" | "cloud_suggestion" | "hybrid_escalation" | "dual_provider_review";
+
+export type TenantModelPolicy = { "id": string; "tenant_id": string; "policy_key": string; "display_name"?: string; "mode": ModelPolicyMode; "external_enabled": boolean; "text_export_enabled": boolean; "image_export_enabled": boolean; "allowed_model_config_ids": Array<string>; "max_cost_micros_per_question": number; "max_cost_micros_per_exam": number; "fallback_mode": "manual_only" | "approved_deployment_only"; "allowed_deployments": Array<string>; "status": string; "version": number; "updated_at": string; };
+
+export type UpdateTenantModelPolicyInput = { "display_name": string; "mode": ModelPolicyMode; "external_enabled": boolean; "text_export_enabled": boolean; "image_export_enabled": boolean; "allowed_model_config_ids": Array<string>; "max_cost_micros_per_question": number; "max_cost_micros_per_exam": number; "fallback_mode": "manual_only" | "approved_deployment_only"; "expected_version": number; "reason": string; };
+
+export type TenantModelPolicyResponse = { "policy": TenantModelPolicy; };
+
+export type RuntimePromptComponent = { "key": string; "filename": string; "sha256": string; "content": string; };
+
+export type RuntimePrompt = { "prompt_version": string; "bundle_sha256": string; "components": Array<RuntimePromptComponent>; "activation_mode": "deployment_manifest"; "mutable_at_runtime": false; };
+
+export type RuntimePromptResponse = { "prompt": RuntimePrompt; };
+
+export type ModelEvaluationEvidenceClass = "protocol_fixture" | "authorized_frozen_set";
+
+export type ModelEvaluationMetrics = { "teacher_acceptance_rate": number; "serious_error_rate": number; "evidence_validity_rate": number; "stability_rate": number; "average_cost_micros": number; };
+
+export type ModelEvaluationCandidate = { "id": string; "tenant_id"?: string; "run_id": string; "deployment_id": string; "model_config_id"?: string; "provider_key": string; "deployment_key": string; "model_name": string; "model_version": string; "prompt_version": string; "rubric_version": string; "evaluated_samples": number; "teacher_reviewed_samples": number; "teacher_accepted_samples": number; "serious_error_samples": number; "evidence_valid_samples": number; "repeat_comparisons": number; "stable_repeat_samples": number; "p95_latency_ms": number; "total_cost_micros": number; "metrics": ModelEvaluationMetrics; "created_at": string; };
+
+export type ModelEvaluationRun = { "id": string; "tenant_id"?: string; "run_key": string; "display_name": string; "evidence_class": ModelEvaluationEvidenceClass; "dataset_reference": string; "dataset_sha256": string; "authorization_reference"?: string; "subject": string; "grade": string; "question_type": string; "modality": "text" | "image"; "sample_count": number; "repeat_count": number; "status": GradingEvaluationRunStatus; "candidates": Array<ModelEvaluationCandidate>; "completed_at"?: string; "invalidated_at"?: string; "created_at": string; };
+
+export type CreateModelEvaluationRunInput = { "tenant_id"?: string; "run_key": string; "display_name": string; "evidence_class": ModelEvaluationEvidenceClass; "dataset_reference": string; "dataset_sha256": string; "authorization_reference"?: string; "subject": string; "grade": string; "question_type": string; "modality": "text" | "image"; "sample_count": number; "repeat_count": number; "reason": string; };
+
+export type AddModelEvaluationCandidateInput = { "model_config_id": string; "prompt_version": string; "rubric_version": string; "evaluated_samples": number; "teacher_reviewed_samples": number; "teacher_accepted_samples": number; "serious_error_samples": number; "evidence_valid_samples": number; "repeat_comparisons": number; "stable_repeat_samples": number; "p95_latency_ms": number; "total_cost_micros": number; "reason": string; };
+
+export type ModelEvaluationTransitionInput = (InvalidationReasonRequest) & ({ "reason": string; });
+
+export type ModelEvaluationRunPage = { "evaluation_runs": Array<ModelEvaluationRun>; "next_cursor": string; "has_more": boolean; };
+
+export type ModelEvaluationRunResponse = { "evaluation_run": ModelEvaluationRun; };
+
+export type ModelEvaluationCandidateResponse = { "candidate": ModelEvaluationCandidate; };
+
+export type ModelApproval = { "id": string; "tenant_id"?: string; "evaluation_run_id": string; "manual_review_rate": number; "decision_reference": string; "expires_at": string; "evaluation_candidate_id": string; "deployment_id": string; "model_config_id"?: string; "provider_key": string; "deployment_key": string; "model_name": string; "model_version": string; "prompt_version": string; "rubric_version": string; "dataset_reference": string; "dataset_sha256": string; "authorization_reference": string; "subject": string; "grade": string; "question_type": string; "modality": "text" | "image"; "revoked_at"?: string; "revision": number; "created_at": string; };
+
+export type CreateModelApprovalInput = { "tenant_id"?: string; "evaluation_run_id": string; "manual_review_rate": number; "decision_reference": string; "expires_at": string; "model_config_id": string; "reason": string; };
+
+export type RevokeModelApprovalInput = { "reason": string; "expected_revision": number; };
+
+export type ModelApprovalList = { "model_approvals": Array<ModelApproval>; };
+
+export type ModelApprovalResponse = { "model_approval": ModelApproval; };
+
+export type ReviewWorkspaceAISuggestion = (ReviewAISuggestionHistoryItem) & ({ "ai_grade_id"?: string; "tenant_id"?: string; "question_id"?: string; "exam_question_snapshot_id"?: string; "question_no"?: string; "question_type"?: string; "answer_version"?: string; "input_binding"?: Record<string, unknown> | null; "raw_output"?: Record<string, unknown> | null; "grader_type"?: string; "rule_version"?: string | null; "model_version"?: string | null; "prompt_version"?: string | null; "matched_points"?: Array<SubjectiveGradePointResult>; "missing_points"?: Array<SubjectiveGradePointResult>; "evidence"?: Array<SubjectiveGradeEvidence>; "risk_flags"?: Array<string>; "auto_pass"?: boolean; "failure_reason"?: string; "student_feedback"?: string; "teacher_note"?: string; "created_by"?: string; "suggestion_history"?: Array<ReviewAISuggestionHistoryItem>; });
+
+export type ReviewWorkspaceContext = { "exam_id": string; "submission_id": string; "answer_segment_id": string; "anonymous_code": string; "assessment_snapshot": ExamQuestionAssessmentSnapshot; "question": ReviewQuestion; "rubric": FrozenReviewRubric; "raw_answer": string; "ocr_text": string; "ai_suggestion": ReviewWorkspaceAISuggestion | null; "automation_result"?: ReviewAutomationResult; };
+
+export type ReviewWorkspace = { "task": ReviewTask; "context": ReviewWorkspaceContext; "segment_image_url": string; "original_image_url"?: string; "segment_status": string; "segment_confidence"?: number; };
+
+export type ReviewWorkspaceResponse = { "workspace": ReviewWorkspace; };
+
+export type ReviewDraftResponse = { "draft": ReviewDraft | null; };
+
+export type SaveReviewDraftRequest = { "score"?: number | null; "rubric_selections"?: Array<ReviewCommandRubricSelection> | null; "comments"?: string; "private_note"?: string; "student_feedback"?: string; "viewer_state"?: Record<string, unknown> | null; "expected_revision"?: number; "client_updated_at"?: string | null; };
+
+export type SaveReviewDraftResponse = { "draft": ReviewDraft; };
+
+export type ArbitrationTaskPage = { "arbitration_tasks": Array<ReviewCommandArbitrationTask>; "next_cursor": string; "has_more": boolean; };
+
+export type EvidenceIssue = { "code": string; "message": string; };
+
+export type EvidenceResult = { "passed": boolean; "failed": Array<EvidenceIssue>; "warnings": Array<EvidenceIssue>; "corrected_flags": Array<string>; "needs_human_review": boolean; };
+
+export type EvidenceJob = { "id": string; "tenant_id": string; "job_type": "evidence_check"; "target_type": "ai_grade"; "target_id": string; "status": "passed" | "warning" | "failed"; "result": EvidenceResult; "needs_human_review": boolean; "created_by": string; "created_at": string; };
+
+export type EvidenceJobResponse = { "job": EvidenceJob; };
+
+export type ExamAutomationResults = { "items": Array<ScoringRunItem>; };
+
+export type ReprocessSegmentScoreRequest = { "idempotency_key": string; "expected_plan_hash"?: string; };
+
+export type TemplateOMRReference = { "source": "exam_paper"; "file_asset_id": string; "hash_sha256": string; "content_type": string; };
+
+export type TemplateOMRProfile = { "mode": "manual_only" | "template_difference"; "version": "opencv-fill-v1" | "opencv-template-difference-bubble-v1"; "reference"?: TemplateOMRReference; };
+
+export type EditableAnswerSheetLayout = (AnswerSheetTemplateLayout) & ({ "omr_profile"?: TemplateOMRProfile; });
+
+export type EditableAnswerSheetTemplate = (AnswerSheetTemplate) & ({ "layout": EditableAnswerSheetLayout; });
+
+export type EditableAnswerSheetTemplateList = { "templates": Array<EditableAnswerSheetTemplate>; };
+
+export type EditableAnswerSheetTemplateResponse = { "template": EditableAnswerSheetTemplate; };
+
+export type CreateAnswerSheetTemplateRequest = { "exam_paper_id": string; "name": string; "page_count": number; "layout": EditableAnswerSheetLayout; };
+
+export type UpdateAnswerSheetTemplateRequest = { "name": string; "page_count": number; "layout": EditableAnswerSheetLayout; "expected_revision": number; };
+
+export type OMRCalibrationListResponse = { "calibrations": Array<OMRCalibrationSession>; };
+
+export type LabelOMRCalibrationCaseRequest = (Record<string, unknown>) & ({ "expected_options": Array<string>; } | { "expected_option": string; });
+
+export type ApproveOMRCalibrationRequest = { "approval_note": string; };
+
+export type EndOMRCalibrationRequest = { "reason": string; };
+
+export type ManagedAPIProbeMode = "quick" | "text" | "structured" | "capability";
+
+export type ManagedAPIProbeStatus = "untested" | "success" | "failed" | "temporary_unavailable";
+
+export type ManagedAPICheckResult = { "ok": boolean; "code"?: string; "message"?: string; };
+
+export type ManagedAPIProbeUsage = { "input_tokens": number; "cached_input_tokens": number; "output_tokens": number; "reasoning_tokens": number; "total_tokens": number; };
+
+export type ManagedAPIProbeDiagnostic = { "finish_reason"?: string; "response_format"?: string; "content_length"?: number; "content_sha256"?: string; "content_preview"?: string; };
+
+export type ManagedAPIConnectionDiagnostic = { "attempts"?: number; "dns_ms"?: number; "connect_ms"?: number; "tls_ms"?: number; "ttfb_ms"?: number; "failure_stage"?: "dns" | "connect" | "tls" | "ttfb" | "response" | "body" | "request"; };
+
+export type ManagedAPIProbeResult = { "ok": boolean; "probe_mode": ManagedAPIProbeMode; "generated_request": boolean; "reused"?: boolean; "coalesced"?: boolean; "provider"?: string; "model"?: string; "status_code"?: number; "latency_ms": number; "message": string; "error_code"?: string; "credential_check": ManagedAPICheckResult; "model_check": ManagedAPICheckResult; "text_check": ManagedAPICheckResult; "capability_check": ManagedAPICheckResult; "usage": ManagedAPIProbeUsage; "diagnostic": ManagedAPIProbeDiagnostic; "connection_diagnostic": ManagedAPIConnectionDiagnostic; };
+
+export type ManagedAPIProviderDefinition = { "key": string; "display_name": string; "base_url": string; "adapter_type": "openai_compatible" | "dashscope_native"; "region": string; };
+
+export type ManagedModelAPIConfigDetail = (ManagedModelAPIConfig) & ({ "provider_key": string; "adapter_type": "openai_compatible" | "dashscope_native"; "modalities": Array<string> | null; "capability_profile": string; "pricing_policy": Record<string, unknown> | null; "data_policy": Record<string, unknown> | null; "context_policy": ManagedModelContextPolicy; "health_state": string; "status": "active" | "disabled"; "last_test_status": ManagedAPIProbeStatus; "last_test_message"?: string; "last_test_latency_ms"?: number; "last_tested_at"?: string; "last_successful_tested_at"?: string; "last_probe_mode"?: ManagedAPIProbeMode; "last_text_status": ManagedAPIProbeStatus; "last_text_message"?: string; "last_text_tested_at"?: string; "last_text_usage": ManagedAPIProbeUsage; "last_text_diagnostic": (ManagedAPIProbeDiagnostic) & (unknown); "last_capability_status": ManagedAPIProbeStatus; "last_capability_message"?: string; "last_capability_tested_at"?: string; "last_capability_probe_version"?: string; "last_capability_usage": ManagedAPIProbeUsage; "last_capability_diagnostic": (ManagedAPIProbeDiagnostic) & (unknown); "config_source": "auto" | "manual" | "imported"; "created_at": string; });
+
+export type ResolveManagedModelAPIProviderInput = ({ "model_name"?: string; "provider"?: string; "base_url"?: string; }) & ({ "model_name": string; } | { "provider": string; });
+
+export type AutoManagedModelAPIConfigInput = (AutoManagedModelAPIInput) & ({ "model_name": string; });
+
+export type ManagedModelAPIConfigList = { "configs": Array<ManagedModelAPIConfigDetail>; };
+
+export type ManagedModelAPICreated = { "config": ManagedModelAPIConfigDetail; "validation": ManagedAPIProbeResult; };
+
+export type ResolvedManagedModelAPIProvider = { "provider": ManagedAPIProviderDefinition; "model_name": string; "registry_version": string; };
+
+export type ManagedModelAPIValidation = { "provider": ManagedAPIProviderDefinition; "validation": ManagedAPIProbeResult; };
+
+export type ManagedModelDiscoveryResult = { "provider": ManagedAPIProviderDefinition; "models": Array<string> | null; "latency_ms": number; };
+
+export type ManagedModelAPIProbeResponse = { "result": ManagedAPIProbeResult; "config": ManagedModelAPIConfigDetail; };
+
+export type ManagedModelAPIProviderUnknown = (ErrorResponse) & ({ "model_name": string; "providers": Array<ManagedAPIProviderDefinition>; });
+
+export type ManagedModelAPIValidationFailure = (ErrorResponse) & ({ "validation": ManagedAPIProbeResult; });
+
+export type ExamPaperAnswerKeyInput = { "standard_answer"?: unknown; "equivalent_answers"?: Array<unknown> | null; "tolerance"?: unknown; };
+
+export type CreateExamQuestionRequest = { "parent_question_no"?: string | null; "subquestion_no"?: string | null; "options"?: Array<string> | null; "question_no": string; "question_type": "single_choice" | "multiple_choice" | "true_false" | "fill_blank" | "numeric" | "formula" | "short_answer" | "calculation" | "essay" | "discussion" | "coding"; "score": number; "stem"?: string | null; "knowledge_points"?: Array<string> | null; "answer_area"?: Record<string, unknown> | null; "sort_order"?: number | null; "answer_key"?: ExamPaperAnswerKeyInput | null; "exam_paper_id"?: string | null; };
+
+export type UpdateExamQuestionRequest = { "parent_question_no"?: string | null; "subquestion_no"?: string | null; "options"?: Array<string> | null; "question_no"?: string | null; "question_type"?: "single_choice" | "multiple_choice" | "true_false" | "fill_blank" | "numeric" | "formula" | "short_answer" | "calculation" | "essay" | "discussion" | "coding" | null; "score"?: number | null; "stem"?: string | null; "knowledge_points"?: Array<string> | null; "answer_area"?: Record<string, unknown> | null; "sort_order"?: number | null; "answer_key"?: ExamPaperAnswerKeyInput | null; };
+
+export type ExamPaperQuestion = { "id": string; "tenant_id": string; "exam_id": string; "exam_paper_id"?: string; "question_no": string; "question_type": string; "score": number; "score_source"?: "human" | "preset" | "material" | "missing"; "stem"?: string; "options": Array<string> | null; "parent_question_no"?: string; "subquestion_no"?: string; "knowledge_points": Array<string> | null; "answer_area"?: Record<string, unknown>; "sort_order": number; "status": string; "assessment_archetype"?: string; "paper_import_id"?: string; "paper_import_candidate_id"?: string; "paper_import_source_refs"?: Array<PaperImportSourceRef>; "source_type"?: string; "source_bank_item_id"?: string; "source_bank_item_version_id"?: string; "source_content_hash"?: string; "bank_content"?: Record<string, unknown>; "answer_key"?: QuestionMathRubricDraftAnswerKey; "solution"?: QuestionMathRubricDraftSolution; "rubric"?: QuestionMathRubricDraftRubric; "reference_materials"?: ReferenceMaterialBinding; };
+
+export type ExamPaperQuestionListResponse = { "questions": Array<ExamPaperQuestion>; };
+
+export type ExamPaperQuestionResponse = { "question": ExamPaperQuestion; };
+
+export type DeleteExamQuestionResponse = { "status": "deleted"; };
+
+export type CreateExamQuestionRubricRequest = { "status"?: "" | "draft" | "pending_review" | "approved" | "locked" | null; "max_score"?: number | null; "points"?: Array<PaperImportRubricPoint> | null; "deductions"?: Array<unknown> | null; "examples"?: Array<unknown> | null; };
+
+export type ExamPaperRubricResponse = { "rubric": QuestionMathRubricDraftRubric; };
+
+export type CreateSubmissionRequest = { "student_id"?: string; "candidate_no"?: string; "source_type": "scanner_upload" | "image_upload" | "pdf_upload" | "mobile_capture" | "lms_import" | "manual_import"; "expected_page_count"?: number; };
+
+export type AddSubmissionPageRequest = { "file_asset_id": string; "page_no": number; };
+
+export type UpdateSubmissionStatusRequest = { "status": "pages_uploaded" | "ready_for_ocr" | "rejected"; "expected_revision": number; };
+
+export type CreateSubmissionOcrTaskRequest = { "engine"?: string; "engine_version"?: string; "min_confidence"?: number; "idempotency_key"?: string; };
+
+export type SubmissionOcrTaskResponse = { "task": SubmissionOcrTask; };
+
+export type CaptureStudentCandidate = { "id": string; "student_no": string; "name": string; "class_id": string; "class_name": string; };
+
+export type CaptureMatchingIdentity = { "id": string; "student_id"?: string; "candidate_no"?: string; "identity_status": "unassigned" | "matched" | "unknown" | "conflict"; "identity_revision": number; };
+
+export type CaptureMatchingSubmission = (CaptureMatchingIdentity) & ({ "identity_evidence": Record<string, unknown>; "pages": Array<CaptureBatchPage>; });
+
+export type CaptureMatchingSubmissionSummary = (CaptureMatchingIdentity) & ({ "student_name"?: string; "student_no"?: string; "student_class_name"?: string; "page_count": number; });
+
+export type CaptureMatchingQueue = { "batch_id": string; "exam_id": string; "submissions": Array<CaptureMatchingSubmission>; "candidates": Array<CaptureStudentCandidate>; };
+
+export type CaptureMatchingSubmissionPage = { "view": "submissions"; "batch_id": string; "exam_id": string; "submissions": Array<CaptureMatchingSubmissionSummary>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureMatchingCandidatePage = { "view": "candidates"; "batch_id": string; "exam_id": string; "candidates": Array<CaptureStudentCandidate>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureMatchingQueueResponse = CaptureMatchingSubmissionPage | CaptureMatchingCandidatePage | CaptureMatchingQueue;
+
+export type CaptureStudentMatchRequest = { "student_id": string; "revision": number; "reason"?: string; };
+
+export type CaptureStudentUnknownRequest = { "revision": number; "reason": string; };
+
+export type CaptureStudentMatchResponse = { "submission": (CaptureMatchingIdentity) & ({ "identity_evidence": Record<string, unknown>; "pages": null; }); };
+
+export type CaptureSubmissionSplitRequest = { "submission_id": string; "page_ids": Array<string>; "reason": string; };
+
+export type CaptureSubmissionsMergeRequest = { "target_submission_id": string; "source_submission_id": string; "reason": string; };
+
+export type CaptureSubmissionSplitChanges = { "view": "changes"; "batch_id": string; "exam_id": string; "submissions": Array<CaptureMatchingSubmission>; "candidates": Array<CaptureStudentCandidate>; };
+
+export type CaptureSubmissionsMergeChanges = { "view": "changes"; "batch_id": string; "exam_id": string; "submissions": Array<CaptureMatchingSubmission>; "candidates": Array<CaptureStudentCandidate>; "removed_submission_id": string; };
+
+export type LegacyAppealCloseRequest = { "reason": string; "expected_revision": number; };
+
+export type ScoreGradeQualityReport = (ScoreCommandQualityReport) & ({ "issues": Array<ScoreCommandQualityIssue>; });
+
+export type ScoreFinalizeResult = { "status": "pending_confirmation"; "created_finals": number; "submission_grades": Array<ScoreCommandSubmissionGrade>; "quality": ScoreGradeQualityReport; "available_statuses": Array<"calculating" | "pending_confirmation" | "confirmed" | "pending_publish" | "published" | "locked">; };
+
+export type ScoreGradePage = { "grades": Array<ScoreCommandSubmissionGrade>; "total": number; "filtered_total": number; "all_locked": boolean; "next_cursor": string; "has_more": boolean; };
+
+export type ScoreGradeQualityCheckResult = { "stage": "confirmation" | "publish"; "can_publish": boolean; "quality": ScoreGradeQualityReport; };
+
+export type CreateOrganizationTenantRequest = { "name": string; "code": string; "admin_username": string; "admin_display_name": string; "admin_password": string; "status"?: string; };
+
+export type OrganizationTenantResponse = { "tenant": OrganizationTenant; };
+
+export type UpdateOrganizationTenantStatusRequest = { "status": string; };
+
+export type CreateOrganizationSchoolRequest = { "name": string; "code": string; "status"?: string; };
+
+export type OrganizationSchoolResponse = { "school": OrganizationSchool; };
+
+export type OrganizationStudentImportError = { "row": number; "message": string; };
+
+export type OrganizationStudentImportResult = { "created": number; "skipped": number; "committed": boolean; "errors": Array<OrganizationStudentImportError>; };
+
+export type OrganizationStudentImportResponse = { "result": OrganizationStudentImportResult; };
+
+export type DeviceSession = { "id": string; "session_type": "standard" | "remembered_device" | "public_device" | "desktop_device" | "service"; "device_name": string; "created_at": string; "last_seen_at": string; "expires_at": string; "current": boolean; };
+
+export type DeviceSessionListResponse = { "sessions": Array<DeviceSession>; };
+
+export type RevokeSessionResponse = { "status": "revoked"; };
+
+export type LogoutAllResponse = { "status": "logged_out_all"; "revoked_count": number; };
+
+export type AssignableRole = { "code": string; "name": string; "scope_type": string; "description"?: string; };
+
+export type AssignableRoleListResponse = { "roles": Array<AssignableRole>; };
+
+export type OrganizationTenant = { "id": string; "name": string; "code": string; "status": string; };
+
+export type OrganizationTenantPage = { "tenants": Array<OrganizationTenant>; "next_cursor": string; "has_more": boolean; };
+
+export type OrganizationSchool = { "id": string; "tenant_id": string; "name": string; "code": string; "education_stages": Array<"junior" | "senior"> | null; "status": string; "current_academic_year_start": number; };
+
+export type OrganizationSchoolListResponse = { "schools": Array<OrganizationSchool>; };
+
+export type OrganizationAcademicYear = { "id": string; "tenant_id": string; "school_id": string; "name": string; "start_year": number; "end_year": number; "starts_at": string; "ends_at": string; "is_current": boolean; "status": string; };
+
+export type OrganizationAcademicYearListResponse = { "academic_years": Array<OrganizationAcademicYear>; };
+
+export type OrganizationGradeCohort = { "id": string; "tenant_id": string; "school_id": string; "education_stage": "junior" | "senior"; "entry_year": number; "expected_graduation_year": number; "name": string; "status": string; };
+
+export type OrganizationGradeCohortListResponse = { "grade_cohorts": Array<OrganizationGradeCohort>; };
+
+export type OrganizationStudentEnrollmentListResponse = { "enrollments": Array<OrganizationStudentEnrollment>; };
+
+export type OcrAvailability = { "generated_at": string; "worker": SystemWorkerServiceStatus; };
+
+export type AIGradingStatusResponse = { "ai_grading": AIGradingRuntimeStatus; };
+
+export type AIGradingRuntimeStatus = { "enabled": boolean; "available": boolean; "mode": "disabled" | "mock" | "real" | "custom"; "error_code"?: string; "model_version"?: string; "prompt_version"?: string; };
+
+export type SingleExamStatusRequest = { "status": "draft" | "configured" | "ready" | "collecting" | "grading" | "reviewing" | "finalized" | "published" | "archived"; "expected_revision": number; };
+
 export type ManagedModelContextPolicy = { "context_window_tokens"?: (number) & (0 | unknown); "max_input_tokens"?: (number) & (0 | unknown); "max_output_tokens"?: (number) & (0 | unknown); "tokenizer"?: "utf8_bytes" | "cl100k_base" | "o200k_base"; };
 
 export type SchoolConversationContextBudget = { "phase": string; "estimated_input_tokens": number; "actual_input_tokens"?: number; "input_budget_tokens": number; "max_output_tokens": number; "context_window_tokens": number; "dropped_messages": number; "estimation_method": string; "memory_used": boolean; "memory_omitted": boolean; "accepted": boolean; };
@@ -17,6 +273,40 @@ export type AutoManagedModelAPIInput = ({ "tenant_id": string; "api_key"?: strin
 export type ScoreRosterEntry = { "key": string; "student_id"?: string; "student_no"?: string; "student_name"?: string; "class_id"?: string; "class_name"?: string; "submission_id"?: string; "candidate_no"?: string; "status": "graded" | "submitted" | "absent" | "unmatched" | "missing_pages"; "resolution_code": string; "expected_page_count": number; "actual_page_count": number; "total_score"?: number; "max_score"?: number; "attendance_reason"?: string; "marked_by"?: string; "marked_at"?: string; };
 
 export type ScoreRosterSummary = { "expected": number; "received": number; "graded": number; "absent": number; "unresolved": number; "missing_pages": number; "unidentified": number; };
+
+export type ReportEmptyState = { "empty": boolean; "reason"?: string; };
+
+export type ReportMetric = { "available": boolean; "value": number; "numerator"?: number; "denominator"?: number; "reason"?: string; };
+
+export type ScoreDistributionBucket = { "label": string; "min": number; "max": number; "count": number; };
+
+export type ScoreStats = { "count": number; "average": number; "highest": number; "lowest": number; "median": number; "stddev": number; "pass_rate": number; "excellent_rate": number; "distribution": Array<ScoreDistributionBucket> | null; };
+
+export type ClassComparison = { "class_id": string; "class_name": string; "student_count": number; "average": number; "median": number; "pass_rate": number; "excellent_rate": number; };
+
+export type OptionCount = { "option": string; "count": number; };
+
+export type ErrorClue = { "source": string; "text": string; "question_id"?: string; "question_no"?: string; "count"?: number; };
+
+export type KnowledgeMastery = { "knowledge_point": string; "score": number; "max_score": number; "mastery_rate": number; "question_count": number; };
+
+export type QuestionWeakness = { "question_id": string; "question_no": string; "wrong_count": number; "score_rate": number; };
+
+export type QuestionAnalysis = { "question_id": string; "question_no": string; "question_type": string; "max_score": number; "average_score": number; "score_rate": number; "correct_rate": number; "difficulty": number; "discrimination": number; "knowledge_points": Array<string> | null; "option_distribution"?: Array<OptionCount>; "option_empty"?: ReportEmptyState; "frequent_errors"?: Array<ErrorClue>; };
+
+export type OverviewReport = { "exam_id": string; "student_count": number; "published_count": number; "stats": ScoreStats; "class_comparisons": Array<ClassComparison> | null; "question_score_rates": Array<QuestionAnalysis> | null; "empty"?: ReportEmptyState; };
+
+export type ClassReport = { "class_id": string; "class_name": string; "student_count": number; "stats": ScoreStats; "frequent_wrong_questions": Array<QuestionWeakness>; "weak_knowledge_points": Array<KnowledgeMastery>; };
+
+export type GradingQualityReport = { "exam_id": string; "total_segments": number; "ai_grade_count": number; "ai_accepted_count": number; "ai_adoption_rate": ReportMetric; "human_comparable_count": number; "human_modified_count": number; "human_modification_rate": ReportMetric; "double_mark_session_count": number; "average_double_mark_diff": ReportMetric; "max_double_mark_diff": ReportMetric; "arbitration_count": number; "ocr_task_count": number; "ocr_failed_count": number; "ocr_failure_rate": ReportMetric; "low_confidence_review_count": number; };
+
+export type ReportOverviewResponse = { "overview": OverviewReport; };
+
+export type ReportClassListResponse = { "classes": Array<ClassReport>; };
+
+export type ReportQuestionListResponse = { "questions": Array<QuestionAnalysis>; };
+
+export type ReportGradingQualityResponse = { "grading_quality": GradingQualityReport; };
 
 export type ScoreRosterReport = { "entries": Array<ScoreRosterEntry>; "summary": ScoreRosterSummary; };
 
@@ -62,7 +352,7 @@ export type GradingAIPlan = { "version": 1; "revision": string | "absent"; "fall
 
 export type GradingAIPlanDetail = { "plan": GradingAIPlan; "available_models": Array<GradingAIModel>; "can_configure": boolean; };
 
-export type ProbeGradingAIModelRequest = { "model_config_id": string; "request_id": string; };
+export type ProbeGradingAIModelRequest = { "model_config_id": string; "request_id": string; "expected_config_revision"?: string; "expected_binding_revision"?: string; };
 
 export type GradingVisionProbe = { "model_config_id": string; "vision_probe_status": string; "vision_probe_reason": string; "cache_hit": boolean; };
 
@@ -274,9 +564,11 @@ export type CaptureUploadRecoveryResponse = { "command_id": string; "status": "p
 
 export type CaptureBatchCommandResponse = { "command": { "command_id": string; "status": "not_accepted" | "succeeded"; "batch"?: CaptureBatch; }; };
 
+export type CaptureBatchListResponse = { "batches": Array<CaptureBatchDetailItem>; "next_cursor": string; "has_more": boolean; };
+
 export type CaptureBatchResponse = { "batch": CaptureBatch; };
 
-export type CaptureBatchCreateRequest = { "name": string; "source_type": "web_upload" | "scanner_upload" | "folder_import" | "desktop_sync"; "scanner_device"?: string; "idempotency_key": string; };
+export type CaptureBatchCreateRequest = { "name": string; "source_type": "web_upload" | "scanner_upload" | "folder_import" | "desktop_sync"; "scanner_device"?: string; "idempotency_key": string; "purpose"?: "" | "initial" | "supplement"; "reason"?: string; };
 
 export type CaptureBatch = { "id": string; "tenant_id": string; "exam_id": string; "name": string; "operator_id": string; "scanner_device"?: string; "source_type": "web_upload" | "scanner_upload" | "folder_import" | "desktop_sync"; "status": "draft" | "uploading" | "matching" | "processing" | "needs_review" | "ready" | "completed" | "cancelled"; "revision": number; "file_count"?: number; "page_count"?: number; "submission_count"?: number; "normal_count"?: number; "review_count"?: number; "failed_count"?: number; "started_at"?: string; "completed_at"?: string; "created_at": string; };
 
@@ -293,6 +585,54 @@ export type MathRubricLegacyPoint = { "code": string; "label": string; "score": 
 export type MathRubricScoreResponse = { "schema_version": "math-rubric-score-v1"; "scope": "teacher_suggestion_only"; "artifact_id": string; "artifact_version": number; "correction_revision": number; "verified_correction_revision": number; "exam_question_snapshot_id": string; "rubric_id": string; "rubric_version": string; "rubric_snapshot_hash": string; "max_score": number; "verified_score": number; "unresolved_score": number; "suggested_score": number | null; "score_range": { "min": number; "max": number; }; "requires_human_review": true; "criterion_decisions": Array<MathCriterionDecision>; "rubric_evidence": Array<MathRubricEvidence>; "matched_points": Array<MathRubricLegacyPoint>; "missing_points": Array<MathRubricLegacyPoint>; };
 
 export type MathVerification = { "id": string; "step_id"?: string; "formula_id"?: string; "kind": "syntax" | "equivalence" | "substitution" | "unit" | "constraint" | "arithmetic"; "status": "verified" | "contradicted" | "uncertain" | "not_applicable"; "reason_code": string; "domain": string; "constraints"?: Array<string>; "engine": string; "engine_version": string; "ruleset_version": string; "details"?: Record<string, unknown>; "confidence": number; };
+
+export type WorkerTaskFailureRequest = { "lease_token": string; "retryable"?: boolean; "error_code": string; "error_detail"?: Record<string, unknown>; "duration_ms"?: number; };
+
+export type CaptureDecodeUploadRequest = { "lease_token": string; "source_index": number; "content_type": "image/png"; "byte_size": number; "sha256": string; "pixel_width": number; "pixel_height": number; };
+
+export type CaptureDecodeUploadCommitRequest = { "lease_token": string; };
+
+export type CaptureDecodeUploadTicket = { "intent_id": string; "expected_sha256": string; "verified": false; "upload_url": string; "upload_method": "PUT"; "upload_headers": { "Content-Type": string; "Content-Length": string; "If-None-Match": string; "x-amz-checksum-sha256": string; }; "expires_at": string; };
+
+export type CaptureDecodeUploadVerified = { "intent_id": string; "expected_sha256": string; "verified": true; };
+
+export type CaptureDecodeUploadPrepared = CaptureDecodeUploadTicket | CaptureDecodeUploadVerified;
+
+export type CaptureDecodeUploadUnavailable = (ErrorResponse) & ({ "error": { "code": "capture_decode_upload_unavailable"; }; });
+
+export type CaptureDecodeBarcodeObservation = { "format": string; "text": string; "orientation"?: number; "polygon"?: Array<Record<string, number>> | null; };
+
+export type CaptureDecodedPageInput = ({ "source_index": number; "file_asset_id"?: string; "upload_intent_id"?: string; "sha256": string; "width": number; "height": number; "barcodes"?: Array<CaptureDecodeBarcodeObservation> | null; }) & ({ "file_asset_id": string; } | { "upload_intent_id": string; });
+
+export type CaptureFileDecodeResultRequest = { "task_id": string; "lease_token": string; "result_version"?: string; "duration_ms"?: number; "decoder_profile"?: string; "pages": Array<CaptureDecodedPageInput>; "original_page_count"?: number; "detected_content_type"?: string; };
+
+export type RegistrationUploadRequest = ({ "lease_token": string; "slot_kind": "registered_page" | "question_crop" | "grading_group_crop"; "slot_key": string; "content_type": "image/png"; "byte_size": number; "sha256": string; }) & ({ "slot_kind"?: "registered_page"; "slot_key"?: "page"; } | { "slot_kind"?: "question_crop"; "slot_key"?: string; } | { "slot_kind"?: "grading_group_crop"; "slot_key"?: unknown; });
+
+export type RegistrationUploadUnavailable = (ErrorResponse) & ({ "error": { "code": "registration_upload_unavailable"; }; });
+
+export type CaptureRegistrationSharedCrop = ({ "id"?: string; "question_ids"?: Array<string>; "normalized_bbox"?: Record<string, unknown> | null; "pixel_bbox"?: Record<string, unknown> | null; "file_asset_id"?: string; "upload_intent_id"?: string; "sha256"?: string; } & Record<string, unknown>);
+
+export type CaptureRegistrationNormalizedBBox = ({ "grading_group"?: CaptureRegistrationSharedCrop; } & Record<string, unknown>) | null;
+
+export type CaptureRegistrationSegmentCrop = { "question_id": string; "label"?: string; "normalized_bbox"?: CaptureRegistrationNormalizedBBox; "pixel_bbox"?: Record<string, unknown> | null; "file_asset_id"?: string; "upload_intent_id"?: string; "sha256": string; };
+
+export type CaptureRegistrationResultRequest = { "task_id": string; "lease_token": string; "result_version"?: string; "duration_ms"?: number; "registered_file_asset_id"?: string; "registered_upload_intent_id"?: string; "registered_sha256": string; "method"?: string; "confidence"?: number; "source_to_template_matrix"?: Array<unknown> | null; "template_to_source_matrix"?: Array<unknown> | null; "feature_count"?: number; "match_count"?: number; "inlier_count"?: number; "inlier_ratio"?: number; "reprojection_error"?: number; "coverage"?: number; "guard_report"?: Record<string, unknown> | null; "segments"?: Array<CaptureRegistrationSegmentCrop> | null; };
+
+export type CaptureRegistrationCompletionResponse = { "run": CaptureRegistrationRun; };
+
+export type WorkerSourceFailureRequest = { "task_id": string; "lease_token": string; "retryable"?: boolean; "error_code": string; "error_detail"?: Record<string, unknown>; "duration_ms"?: number; };
+
+export type WorkerTaskFailureResponse = { "task": { "id": string; "status": string; "attempt_count": number; }; };
+
+export type CaptureFileFailureResponse = { "file": CaptureFile; "task_status": string; };
+
+export type PageRegistrationFailureResponse = { "run": CaptureRegistrationRun; "task_status": string; };
+
+export type PageTemplateMatchFailureResponse = { "run": { "id": string; "processing_status": string; "capture_page_id": string; "source_page_revision": number; }; "task_status": string; };
+
+export type OcrTaskFailureRequest = { "runtime_task_id": string; "runtime_lease_token": string; "error_message": string; "retryable"?: boolean; };
+
+export type OcrTaskFailureResponse = { "task": { "id": string; "status": string; "attempt_count": number; "submission_id": string; }; };
 
 export type FailMathVerificationRuntimeRequest = { "lease_token": string; "retryable": boolean; "error_code": string; "error_detail": Record<string, unknown>; "duration_ms": number; };
 
@@ -376,9 +716,65 @@ export type CandidateRefreshResult = { "before_count": number; "after_count": nu
 
 export type CandidateRefreshResponse = { "candidate_refresh": CandidateRefreshResult; };
 
-export type ExamPage = (CursorPageMeta) & ({ "exams": Array<({ "id": string; "name": string; "status": string; } & Record<string, unknown>)>; });
+export type ExamPage = (CursorPageMeta) & ({ "exams": Array<ExamSessionChild>; });
 
-export type SubmissionPage = (CursorPageMeta) & ({ "submissions": Array<({ "id": string; "exam_id": string; "status": string; } & Record<string, unknown>)>; });
+export type SubmissionDetailResponse = { "submission": SubmissionDetail; };
+
+export type SubmissionDetail = (ExamSubmissionRow) & ({ "pages"?: Array<SubmissionDetailPage>; });
+
+export type SubmissionPagesResponse = { "pages": Array<SubmissionDetailPage>; };
+
+export type ReplaceSubmissionPageRequest = { "file_asset_id": string; "page_no"?: number | null; };
+
+export type ReplaceSubmissionPageResponse = { "page": SubmissionDetailPage; };
+
+export type SubmissionOcrResult = { "id": string; "tenant_id": string; "ocr_task_id": string; "submission_id": string; "submission_page_id": string; "text": string; "bbox": Array<number> | null; "confidence": number; "ocr_engine": string; "ocr_version": string; "created_at": string; "model_version"?: string; "config_hash"?: string; "input_hash"?: string; "preprocess_profile"?: string; "source_image_file_id"?: string; };
+
+export type SubmissionOcrTask = { "id": string; "tenant_id": string; "submission_id": string; "status": string; "engine": string; "engine_version": string; "attempt_count": number; "min_confidence": number; "result_count": number; "requires_human_review": boolean; "requested_by": string; "created_at": string; "model_version"?: string; "config_hash"?: string; "input_hash"?: string; "duration_ms"?: number; "worker_id"?: string; "error_message"?: string; "started_at"?: string; "completed_at"?: string; "results"?: Array<SubmissionOcrResult>; };
+
+export type SubmissionOcrTaskListResponse = (CursorPageMeta) & ({ "tasks": Array<SubmissionOcrTask>; });
+
+export type SubmissionAnswerSegment = { "id": string; "tenant_id": string; "submission_id": string; "submission_page_id": string; "question_id": string; "question_no": string; "bbox": Array<number> | null; "source": string; "status": string; "created_at": string; "review_notes"?: string; "reviewed_by"?: string; "reviewed_at"?: string; };
+
+export type SubmissionAnswerSegmentListResponse = { "segments": Array<SubmissionAnswerSegment>; };
+
+export type SubmissionDetailPage = { "id": string; "tenant_id": string; "submission_id": string; "file_asset_id": string; "page_no": number; "status": string; "latest_quality_run_id"?: string; "normalized_file_asset_id"?: string; "quality_status": string; "quality_override": Record<string, unknown>; "quality_issues": Array<SubmissionQualityIssue> | null; "created_at": string; };
+
+export type SubmissionQualityIssue = { "code": string; "message": string; };
+
+export type SubmissionQualityResult = { "valid": boolean; "issues": Array<SubmissionQualityIssue>; };
+
+export type SubmissionQualityCheckResponse = { "result": SubmissionQualityResult; };
+
+export type SubmissionPage = (CursorPageMeta) & ({ "submissions": Array<ExamSubmissionRow>; });
+
+export type ExamSubmissionRow = ({ "id": string; "tenant_id": string; "exam_id": string; "student_id"?: string; "candidate_no"?: string; "source_type": string; "status": string; "expected_page_count": number; "actual_page_count": number; "quality_status": string; "quality_issues": Array<{ "code": string; "message": string; }> | null; "collected_by": string; "revision": number; "created_at": string; "summary"?: Record<string, unknown>; } & Record<string, unknown>);
+
+export type ReviewQueueAssignRequest = { "assigned_to": string; "expected_revision": number; };
+
+export type ReviewQueueBatchAssignRequest = { "task_ids": Array<string>; "assigned_to": string; "expected_revisions": Record<string, number>; };
+
+export type ReviewQueueBatchAssignResponse = { "tasks": Array<ReviewTask>; };
+
+export type ReviewQueueClaimRequest = { "exam_id"?: string | null; "question_id"?: string | null; };
+
+export type ReviewQueueRenewResponse = { "renewed": true; };
+
+export type ReviewQueueReturnRequest = { "reason": string; "expected_revision": number; };
+
+export type ReviewTaskDetailResponse = { "task": ReviewTask; };
+
+export type GatewayHealthResponse = { "status": "ok"; "health": "healthy"; "service": string; };
+
+export type SystemStatusResponse = { "status": "healthy" | "degraded"; "service": string; "environment": string; "version": string; "git_sha": string; "build_time": string; "image_digest": string; "release_id": string; "schema_version": string; "started_at": string; "generated_at": string; "uptime_sec": number; "dependencies": Array<SystemDependencyStatus>; "worker_services": Array<SystemWorkerServiceStatus>; "ai_grading": SystemAIGradingStatus; "observability": SystemObservabilityStatus; };
+
+export type SystemDependencyStatus = { "name": string; "status": "ok" | "error" | "not_configured" | "disabled" | "mock"; "required": boolean; "error"?: string; "detail"?: string; "duration_ms": number; "checked_at": string; };
+
+export type SystemWorkerServiceStatus = { "name": string; "worker_service": string; "queue_name": string; "status": "ok" | "error" | "not_configured"; "availability": "online" | "stale" | "unavailable" | "not_configured"; "automation_available": boolean; "fresh_instances": number; "stale_instances": number; "last_seen_at"?: string; "stale_after_sec": number; "queued_tasks": number; "in_flight_tasks": number; "dead_letter_tasks": number; "failed_last_hour": number; "impact_code": string; "impact": string; "action": string; };
+
+export type SystemAIGradingStatus = { "enabled": boolean; "available": boolean; "mode": "disabled" | "mock" | "real"; "error_code": string; "model_version": string; "prompt_version": string; };
+
+export type SystemObservabilityStatus = { "log_format": string; "system_log_stream": string; "audit_log_stream": string; "request_id_header": string; "trace_id_header": string; "slow_request_threshold_ms": number; "slow_query_log": string; "metrics_endpoint": string; "metrics_enabled": boolean; "metrics_listener": string; "sensitive_log_policy": string; };
 
 export type ReviewTask = { "id": string; "tenant_id": string; "exam_id": string; "question_id": string; "question_no": string; "answer_segment_id": string; "submission_id": string; "anonymous_code": string; "source": string; "reason_code"?: string; "status": string; "priority": number; "assigned_to"?: string; "return_reason"?: string; "grade_round": string; "due_at"?: string; "revision": number; "created_by": string; "created_at": string; "updated_at": string; "exam_name"?: string; "subject"?: string; };
 
@@ -437,6 +833,26 @@ export type DeleteRevisionRequest = { "expected_revision": number; };
 export type ReviewAnnotationResponse = { "annotation": ReviewAnnotation; };
 
 export type ReviewAnnotationListResponse = { "annotations": Array<ReviewAnnotation>; };
+
+export type LegacyAppealEvidence = { "raw_answer"?: string; "ocr_text"?: string; "ai_grades"?: Array<({ "id"?: string; "grader_type"?: string; "suggested_score"?: number; "max_score"?: number; "confidence"?: number; "risk_flags"?: Array<string> | null; "mock"?: boolean; "status"?: string; } & Record<string, unknown>)>; "human_grades"?: Array<({ "id"?: string; "review_task_id"?: string; "reviewer_id"?: string; "score"?: number; "max_score"?: number; "grade_round"?: string; "comments"?: string | null; } & Record<string, unknown>)>; "rubric"?: ({ "id"?: string; "question_id"?: string; "status"?: string; "max_score"?: number; "points"?: Array<unknown> | null; "deductions"?: Array<unknown> | null; } & Record<string, unknown>); "final_grade"?: ({ "id"?: string; "score"?: number; "max_score"?: number; "source"?: string; "status"?: string; "locked"?: boolean; "question_no"?: string; } & Record<string, unknown>); };
+
+export type LegacyAppealScoreAdjustment = { "id": string; "tenant_id": string; "appeal_id": string; "exam_id": string; "submission_id": string; "submission_grade_id": string; "final_grade_id": string; "question_id": string; "question_no": string; "previous_score": number; "adjusted_score": number; "delta": number; "reason": string; "created_at": string; "adjusted_by"?: string; };
+
+export type LegacyAppealRecord = { "id": string; "tenant_id": string; "exam_id": string; "submission_id": string; "submission_grade_id": string; "target_type": string; "reason": string; "status": string; "revision": number; "created_at": string; "updated_at": string; "exam_name"?: string; "subject"?: string; "anonymous_code"?: string; "student_id"?: string; "final_grade_id"?: string; "question_id"?: string; "question_no"?: string; "deduction_point_id"?: string; "attachment"?: Record<string, unknown>; "result_reason"?: string; "assigned_to"?: string; "teacher_recommendation"?: string; "teacher_recommendation_reason"?: string; "teacher_recommended_score"?: number; "teacher_recommendation_by"?: string; "teacher_recommendation_at"?: string; "reviewed_by"?: string; "reviewed_at"?: string; "closed_by"?: string; "closed_at"?: string; "created_by"?: string; "evidence"?: LegacyAppealEvidence; "adjustments"?: Array<LegacyAppealScoreAdjustment>; };
+
+export type LegacyAppealResponse = { "appeal": LegacyAppealRecord; };
+
+export type LegacyAppealAssignRequest = { "assigned_to": string; "expected_revision": number; };
+
+export type LegacyAppealRecommendationRequest = { "recommendation": "accept" | "reject" | "adjust_score" | "need_more_info"; "reason": string; "expected_revision": number; "recommended_score"?: number | null; };
+
+export type LegacyAppealReviewRequest = ({ "status": string; "expected_revision": number; "reason"?: string | null; "assigned_to"?: string | null; "final_grade_id"?: string | null; "adjusted_score"?: number | null; }) & (unknown) & (unknown);
+
+export type LegacyAppealReviewResponse = { "appeal": LegacyAppealRecord; "score_adjustment"?: LegacyAppealScoreAdjustment; };
+
+export type LegacyAppealStatistics = { "total": number; "by_status": Record<string, number>; "score_adjusted_count": number; "average_handle_hours": number; };
+
+export type LegacyAppealStatisticsResponse = { "statistics": LegacyAppealStatistics; };
 
 export type AppealPage = (CursorPageMeta) & ({ "appeals": Array<Record<string, unknown>>; });
 
@@ -551,6 +967,10 @@ export type ConfirmAnswerGroupRequest = { "expected_revision": number; };
 export type RollbackAnswerGroupRequest = { "rollback_reference": string; "reason": string; };
 
 export type BuildAnswerGroupsResponse = { "answer_groups": Array<AnswerGroup>; };
+
+export type AnswerGroupSummary = { "id": string; "member_count": number; "homogeneity": number; "status": AnswerGroupStatus; "minimum_sample": number; "reviewed_sample_count": number; };
+
+export type AnswerGroupSummaryListResponse = { "answer_group_summaries": Array<AnswerGroupSummary>; "teacher_reference_cases": Array<TeacherReferenceCase>; "next_cursor": string; "has_more": boolean; };
 
 export type AnswerGroupListResponse = { "answer_groups": Array<AnswerGroup>; "teacher_reference_cases": Array<TeacherReferenceCase>; };
 
@@ -848,7 +1268,7 @@ export type ReleaseGateEvidenceResponse = { "release_gate_evidence": ReleaseGate
 
 export type ReleaseGateWaiverResponse = { "release_gate_waiver": ReleaseGateWaiver; };
 
-export type StudentPublishedExam = { "exam_id": string; "name": string; "subject": string; "release_version": number; "published_at": string; };
+export type StudentPublishedExam = { "exam_id": string; "name": string; "subject": string; "release_version": number; "published_at": string; "exam_type"?: string; "total_score"?: number; "max_score"?: number; };
 
 export type StudentPublishedExamListResponse = { "exams": Array<StudentPublishedExam>; };
 
@@ -910,7 +1330,9 @@ export type GradingQualityIncidentResponse = { "incident": GradingQualityInciden
 
 export type BackmarkScoreBand = { "min"?: number | null; "max"?: number | null; };
 
-export type BackmarkSelector = { "time_range"?: BackmarkTimeRange; "task_ids"?: Array<string>; "grader_id"?: string; "score_band"?: BackmarkScoreBand; };
+export type BackmarkSchoolDateRange = { "from": string; "to": string; "timezone"?: string; };
+
+export type BackmarkSelector = { "time_range"?: BackmarkTimeRange; "school_date_range"?: BackmarkSchoolDateRange; "task_ids"?: Array<string>; "grader_id"?: string; "score_band"?: BackmarkScoreBand; };
 
 export type BackmarkPolicy = { "disposition": "confirm" | "arbitrate" | "regrade"; "arbitration_delta"?: number; };
 
@@ -920,7 +1342,7 @@ export type CreateBackmarkBatchRequest = { "source_incident_id": string; "select
 
 export type BackmarkBand = { "score": number; "count": number; };
 
-export type BackmarkPreview = { "affected_count": number; "score_bands": Array<BackmarkBand>; "time_range": BackmarkTimeRange; "selector_hash"?: string; };
+export type BackmarkPreview = { "affected_count": number; "score_bands": Array<BackmarkBand>; "time_range": BackmarkTimeRange; "school_timezone"?: string; "selector_hash"?: string; };
 
 export type BackmarkPreviewResponse = { "preview": BackmarkPreview; };
 
@@ -992,9 +1414,23 @@ export type ProcessingWorkerTask = { "id": string; "tenant_id": string; "task_ty
 
 export type ExamSessionBlueprintSectionRequest = { "title": string; "question_type": string; "question_count": number; "score_per_question": number; };
 
-export type ExamSessionSubjectRequest = { "subject": string; "total_score": number; "duration_minutes": number; "candidate_rule"?: string; "class_ids"?: Array<string>; "sections": Array<ExamSessionBlueprintSectionRequest>; };
+export type ExamSessionSubjectRequest = { "subject": string; "total_score": number; "duration_minutes": number; "candidate_rule"?: string; "class_ids"?: Array<string>; "sections"?: Array<ExamSessionBlueprintSectionRequest>; };
 
 export type CreateExamSessionRequest = { "school_id": string; "grade_id": string; "template_id"?: string; "name": string; "exam_type"?: string; "grading_mode": string; "appeal_enabled"?: boolean; "publish_policy": string; "class_ids"?: Array<string>; "subjects": Array<ExamSessionSubjectRequest>; "command_id": string; "creation_mode"?: "materials" | "quick" | "template"; };
+
+export type ExamDetailResponse = { "exam": ExamSessionChild; };
+
+export type SingleExamCreateRequest = { "school_id": string; "name": string; "subject": string; "total_score": number; "grading_mode": "auto_objective_only" | "ai_assisted" | "human_review_required" | "double_mark" | "blind_double_mark"; "publish_policy": string; "exam_type"?: string | null; "appeal_enabled"?: boolean | null; "class_ids"?: Array<string> | null; };
+
+export type SingleExamUpdateRequest = { "expected_revision": number; "school_id"?: string | null; "name"?: string | null; "subject"?: string | null; "exam_type"?: string | null; "total_score"?: number | null; "grading_mode"?: "auto_objective_only" | "ai_assisted" | "human_review_required" | "double_mark" | "blind_double_mark" | null; "appeal_enabled"?: boolean | null; "publish_policy"?: string | null; "class_ids"?: Array<string> | null; };
+
+export type ExamTemplateSection = { "id": string; "title": string; "question_type": string; "question_count": number; "score_per_question": number; "sort_order": number; };
+
+export type ExamTemplateSubject = { "id": string; "subject": string; "total_score": number; "duration_minutes": number; "candidate_rule": string; "sort_order": number; "sections": Array<ExamTemplateSection> | null; };
+
+export type ExamTemplateRecord = { "id": string; "tenant_id": string; "code": string; "name": string; "description": string; "education_stage": "junior" | "senior"; "exam_type": string; "version": number; "source": "system" | "regional" | "school"; "recommended": boolean; "subjects": Array<ExamTemplateSubject> | null; "school_id"?: string; "region"?: string; "curriculum"?: string; };
+
+export type ExamTemplateListResponse = { "exam_templates": Array<ExamTemplateRecord>; };
 
 export type ExamSessionChild = { "id": string; "tenant_id": string; "school_id": string; "exam_session_id"?: string; "exam_session_name"?: string; "exam_session_grade_id"?: string; "name": string; "subject": string; "exam_type": string; "total_score": number; "status": string; "grading_mode": string; "appeal_enabled": boolean; "publish_policy": string; "created_by": string; "class_ids": Array<string>; "revision": number; "created_at": string; "updated_at": string; };
 
@@ -1086,7 +1522,7 @@ export type StartScoringRunRequest = { "idempotency_key": string; "expected_plan
 
 export type ScoringRunResponse = { "scoring_run": ScoringRun; };
 
-export type ScoringRunItem = { "answer_segment_id": string; "submission_id": string; "submission_page_id": string; "page_no": number; "page_file_asset_id": string; "question_id": string; "question_no": string; "question_type": string; "assessment_snapshot_id": string; "anonymous_code": string; "normalized_bbox": Record<string, number>; "state": string; "recognition_source"?: string; "recognized_answer"?: string; "recognition_decision"?: string; "recognition_confidence"?: number; "standard_answer"?: unknown; "rule_type"?: string; "score"?: number; "max_score"?: number; "grade_source"?: string; "omr_run_id"?: string; "runtime_task_id"?: string; "runtime_status"?: string; "review_task_id"?: string; "review_status"?: string; "reason_code"?: string; "error_code"?: string; "input_version_id"?: string; "route"?: string; "stage"?: string; "processing_status"?: string; "decision_status"?: string; "next_action"?: string; "revision"?: number; "model_invoked"?: boolean; "recognition_completed"?: boolean; "retryable"?: boolean; "artifact_ids"?: Array<string>; };
+export type ScoringRunItem = { "scoring_run_item_id"?: string; "answer_segment_id": string; "submission_id": string; "submission_page_id": string; "page_no": number; "page_file_asset_id": string; "question_id": string; "question_no": string; "question_type": string; "assessment_snapshot_id": string; "anonymous_code": string; "normalized_bbox": Record<string, number>; "state": string; "recognition_source"?: string; "recognized_answer"?: string; "recognition_decision"?: string; "recognition_confidence"?: number; "standard_answer"?: unknown; "rule_type"?: string; "score"?: number; "max_score"?: number; "grade_source"?: string; "omr_run_id"?: string; "runtime_task_id"?: string; "runtime_status"?: string; "review_task_id"?: string; "review_status"?: string; "reason_code"?: string; "error_code"?: string; "input_version_id"?: string; "route"?: string; "stage"?: string; "processing_status"?: string; "decision_status"?: string; "next_action"?: string; "revision"?: number; "model_invoked"?: boolean; "recognition_completed"?: boolean; "retryable"?: boolean; "artifact_ids"?: Array<string>; };
 
 export type OMRCalibrationSummary = { "total_count": number; "labeled_count": number; "pending_count": number; "match_count": number; "mismatch_count": number; "eligible_count": number; "eligible_match_count": number; "eligible_mismatch_count": number; "option_coverage": Record<string, number>; "question_coverage": Record<string, number>; "stratum_coverage": Record<string, number>; "ready_to_approve": boolean; "blockers": Array<string>; };
 
@@ -1120,7 +1556,7 @@ export type CreateScoringTrialRequest = { "command_id": string; "question_id": s
 
 export type DecideScoringTrialRequest = { "decision": "stop" | "expand"; "reason": string; "expected_revision": number; };
 
-export type ScoringTrialResult = { "status": string; "suggested_score"?: number; "grade_id"?: string; "evidence": Array<SubjectiveGradeEvidence>; "risk_flags": Array<string>; "latency_ms"?: number; "total_tokens"?: number; "error_code"?: string; };
+export type ScoringTrialResult = { "material_receipt"?: MaterialReceiptSummary; "status": string; "suggested_score"?: number; "grade_id"?: string; "evidence": Array<SubjectiveGradeEvidence>; "risk_flags": Array<string>; "latency_ms"?: number; "total_tokens"?: number; "error_code"?: string; };
 
 export type ScoringTrialSample = { "segment_id": string; "human_score": number; "roles": Array<ScoringTrialSampleRole>; "max_score": number; "result"?: ScoringTrialResult; };
 
@@ -1310,7 +1746,7 @@ export type RetireQuestionBankItemRequest = { "expected_revision": number; };
 
 export type QuestionBankSearchItem = { "item": QuestionBankItem; "version": QuestionBankVersion; "statistics_available": boolean; };
 
-export type QuestionBankSearchPage = { "items": Array<QuestionBankSearchItem>; "total": number; "limit": number; "offset": number; };
+export type QuestionBankSearchPage = { "items": Array<QuestionBankSearchItem>; "total": number; "limit": number; "offset": number; "next_cursor"?: string; };
 
 export type QuestionBankImportMapping = { "item_code"?: string; "grade_scope"?: string; "difficulty_band"?: "unclassified" | "easy" | "medium" | "hard"; "cognitive_level"?: "unclassified" | "remember" | "understand" | "apply" | "analyze" | "evaluate" | "create"; "copyright"?: "unknown" | "owned" | "licensed"; "language"?: "zh-CN" | "en"; "intended_use"?: "practice" | "homework" | "quiz" | "exam" | "mock_exam"; "options"?: Array<string>; "knowledge_points"?: Array<string>; "custom_metadata"?: Record<string, unknown>; };
 
@@ -1395,6 +1831,32 @@ export type StudentScorePreviewResult = { "exam_id": string; "release_id": strin
 export type StudentScorePreviewResponse = { "result": StudentScorePreviewResult; "publication_snapshot"?: string; };
 
 export type CreatedManagedUserActivation = { "token": string; "path": string; "expires_at": string; };
+
+export type ExamPaperFileMetadata = { "original_name": string; "content_type": string; "size_bytes": number; "hash_sha256": string; "storage_bucket": string; "storage_key": string; };
+
+export type ExamPaperRecord = { "id": string; "tenant_id": string; "exam_id": string; "file_asset_id": string; "version_no": number; "status": string; "purpose": "question_paper" | "answer_sheet" | ""; "file": ExamPaperFileMetadata; };
+
+export type ExamPaperListResponse = { "papers": Array<ExamPaperRecord>; };
+
+export type RegisterExamPaperRequest = ({ "purpose"?: "question_paper" | "answer_sheet" | "" | null; "file_asset_id"?: string | null; "file"?: { "original_name"?: string | null; "content_type"?: string | null; "size_bytes"?: number | null; "hash_sha256"?: string | null; "storage_bucket"?: string | null; "storage_key"?: string | null; } | null; }) & ({ "file_asset_id": string; } | { "file": RegisterExamPaperSourceMetadata; });
+
+export type RegisterExamPaperSourceMetadata = { "original_name": string; "content_type": string; "storage_key": string; "hash_sha256": string; "size_bytes": number; "storage_bucket"?: string | null; };
+
+export type RegisterExamPaperResponse = { "paper": ExamPaperRecord; "note": string; "duplicate": boolean; };
+
+export type ExamPaperValidationIssue = { "code": string; "message": string; };
+
+export type ExamPaperValidationResponse = { "result": { "valid": boolean; "issues": Array<ExamPaperValidationIssue>; }; };
+
+export type ExamConfigurationReadinessReadResult = (ExamConfigurationReadiness) & ({ "checks": Array<ExamConfigurationReadinessCheck>; "advisories": Array<ExamConfigurationReadinessAdvisory>; "scoring_preview": Array<ReadinessScoringPreview>; });
+
+export type ExamConfigurationReadinessReadResponse = { "readiness": ExamConfigurationReadinessReadResult; };
+
+export type StartExamCollectionResponse = { "readiness": ExamConfigurationReadinessReadResult; "status": "collecting"; };
+
+export type StartExamCollectionConflictReadiness = { "ready": boolean; "confirmed": boolean; "configuration_hash": string; "snapshot_id"?: string; "import_snapshot_available": boolean; "checks": Array<ExamConfigurationReadinessCheck> | null; "advisories": Array<ExamConfigurationReadinessAdvisory> | null; "confirmed_at"?: string; "confirmed_by"?: string; "preparation_confirmed_at"?: string; "preparation_snapshot_id"?: string; "scoring_preview": Array<ReadinessScoringPreview> | null; };
+
+export type StartExamCollectionConflict = (ErrorResponse) & ({ "readiness"?: StartExamCollectionConflictReadiness; });
 
 export type ConfirmExamReadinessRequest = { "expected_configuration_hash"?: string; };
 
@@ -1672,6 +2134,12 @@ export type AIEligibilityDecisionPage = { "decisions": Array<AIEligibilityDecisi
 
 export type AuditLog = { "id": string; "tenant_id": string; "actor_id"?: string; "action": string; "target_type": string; "target_id"?: string; "reason"?: string; "ip_address"?: string; "user_agent"?: string; "request_id"?: string; "before_value"?: Record<string, unknown>; "after_value"?: Record<string, unknown>; "created_at": string; };
 
+export type PrintPackageRequestReceipt = { "status": "inline"; "page_count": number; } | PrintPackageJobReceipt;
+
+export type PrintPackageJobReceipt = { "export_id": string; "status": "queued" | "running" | "succeeded" | "failed" | "expired"; "file_id"?: string; "download_url"?: string; "sha256"?: string; "page_count"?: number; };
+
+export type AuditExportReceipt = { "export_id": string; "status": "queued" | "running" | "succeeded" | "failed" | "expired"; "file_id"?: string; "download_url"?: string; "sha256"?: string; "row_count"?: number; };
+
 export type AuditLogPage = { "audit_logs": Array<AuditLog>; "next_cursor": string; "has_more": boolean; };
 
 export type PublicSchoolNameResponse = { "school": { "code": string; "name": string; }; };
@@ -1716,6 +2184,80 @@ export type TransferOrganizationStudentRequest = { "class_id": string; "start_da
 
 export type TransferOrganizationStudentResponse = { "enrollment": OrganizationStudentEnrollment; };
 
+export type SeedObservation = { "id": string; "exam_id": string; "question_id": string; "grader_id": string; "gold_paper_id": string; "gold_version": number; "submitted_score": number; "reference_score": number; "rubric_selections": Record<string, unknown> | null; "error": number; "rubric_agreement"?: number; "observation_kind": "trait" | "criterion"; "trait_observation"?: Record<string, unknown>; "criterion_observation"?: Record<string, unknown>; "observed_at": string; };
+
+export type SeedObservationListResponse = { "observations": Array<SeedObservation>; "next_cursor": string; "has_more": boolean; };
+
+export type CaptureBatchActionRequest = { "reason"?: string; };
+
+export type CaptureImageQualityIssue = { "code": string; "severity": string; "action": string; "metric"?: string; "observed"?: unknown; "threshold"?: unknown; "rule_id"?: string; "parameters"?: Record<string, unknown>; };
+
+export type CaptureImageQualityRun = { "id": string; "tenant_id": string; "submission_id": string; "submission_page_id": string; "page_no": number; "source_file_asset_id": string; "source_sha256": string; "processing_status": string; "profile_name": string; "profile_version": string; "profile_config_hash": string; "metric_schema_version": string; "report_schema_version": string; "quality_report": Record<string, unknown>; "quality_issues": Array<CaptureImageQualityIssue>; "normalization_transform": Record<string, unknown>; "attempt_no": number; "error_detail": Record<string, unknown>; "created_at": string; "download_url"?: string; "normalized_file_asset_id"?: string; "quality_status"?: string; "worker_service"?: string; "worker_instance_id"?: string; "result_version"?: string; "lease_expires_at"?: string; "started_at"?: string; "completed_at"?: string; "duration_ms"?: number; "error_code"?: string; };
+
+export type CaptureImageQualityRunsResponse = { "runs": Array<CaptureImageQualityRun>; };
+
+export type CaptureQualityOverrideRequest = { "reason": string; };
+
+export type CaptureQualityOverrideResponse = { "page": SubmissionDetailPage; "registration_runs": Array<CaptureRegistrationRun>; };
+
+export type CaptureRegistrationQueueResponse = { "runs": Array<CaptureRegistrationRun>; };
+
+export type CaptureRegistrationConfirmRequest = { "reason": string; };
+
+export type CaptureRegistrationRunResponse = { "run": CaptureRegistrationRun; };
+
+export type CaptureNormalizedPoint = { "x": number; "y": number; };
+
+export type CaptureRegistrationCorrectionCreateRequest = { "page_revision": number; "source_points": Array<CaptureNormalizedPoint>; "template_points": Array<CaptureNormalizedPoint>; "advanced_anchor_mode"?: boolean; };
+
+export type CaptureRegistrationCorrectionPreviewRequest = { "revision": number; };
+
+export type CaptureRegistrationCorrectionDecisionRequest = { "revision": number; "reason": string; };
+
+export type CaptureRegistrationCorrectionContext = { "registration_run_id": string; "capture_page_id": string; "exam_id": string; "page_revision": number; "page_no": number; "source_file_asset_id": string; "template_file_asset_id": string; "template_content_type": string; "template_width": number; "template_height": number; };
+
+export type CaptureRegistrationCorrectionContextResponse = { "context": CaptureRegistrationCorrectionContext; };
+
+export type CaptureRegistrationPreviewSegment = { "question_id": string; "label": string; "normalized_bbox": Record<string, unknown> | null; "pixel_bbox": Record<string, unknown> | null; "file_asset_id": string; "sha256": string; "upload_intent_id"?: string; };
+
+export type CaptureRegistrationCorrection = { "id": string; "capture_page_id": string; "base_registration_run_id": string; "source_page_revision": number; "template_id": string; "template_content_hash": string; "page_no": number; "source_points": Array<CaptureNormalizedPoint>; "template_points": Array<CaptureNormalizedPoint>; "advanced_anchor_mode": boolean; "status": "draft" | "queued" | "preview_ready" | "failed" | "expired" | "superseded" | "applied" | "undone"; "revision": number; "attempt_count": number; "preview_segments": Array<CaptureRegistrationPreviewSegment>; "source_to_template_matrix": Array<unknown>; "template_to_source_matrix": Array<unknown>; "validation_report": Record<string, unknown>; "expires_at": string; "created_at": string; "applied_registration_run_id"?: string; "preview_registered_file_asset_id"?: string; "coverage"?: number; "reprojection_error"?: number; "previous_registration_snapshot"?: Record<string, unknown>; "runtime_task_id"?: string; "error_code"?: string; "applied_at"?: string; "undone_at"?: string; };
+
+export type CaptureRegistrationCorrectionResponse = { "correction": CaptureRegistrationCorrection; };
+
+export type CaptureBatchActionResponse = { "batch": CaptureBatchDetailItem; };
+
+export type CapturePageUpdateRequest = { "revision": number; "rotation_degrees"?: number | null; "sequence_no"?: number | null; };
+
+export type CapturePageMatchRequest = { "revision": number; "page_no": number; "reason"?: string; };
+
+export type CapturePageLifecycleRequest = { "revision": number; "reason": string; };
+
+export type CapturePageActionResponse = { "page": CaptureBatchPage; };
+
+export type CaptureBatchPage = { "id": string; "tenant_id": string; "capture_batch_id": string; "capture_file_id": string; "source_index": number; "submission_id"?: string; "submission_page_id"?: string; "assigned_page_no"?: number; "sequence_no": number; "rotation_degrees": number; "decoded_file_asset_id": string; "barcode_student_id"?: string; "barcode_template_id"?: string; "sheet_serial"?: string; "status": string; "duplicate_of_page_id"?: string; "revision": number; "page_identity": Record<string, unknown>; "match_candidates": Array<unknown>; "manual_override": Record<string, unknown>; "created_at": string; };
+
+export type CaptureBatchDetailResponse = { "batch": CaptureBatchDetailItem; "has_pending_files"?: boolean; "has_processable_files"?: boolean; "quality_counts"?: CaptureBatchQualityCounts; "files"?: Array<CaptureFile>; "pages"?: Array<CaptureBatchPage>; "processing_summaries"?: Array<ProcessingSummary>; };
+
+export type CaptureBatchDetailItem = (CaptureBatch) & ({ "purpose": string; "file_count": number; "page_count": number; "submission_count": number; "normal_count": number; "review_count": number; "failed_count": number; });
+
+export type CaptureRegistrationRun = { "id": string; "capture_page_id": string; "submission_page_id": string; "source_file_asset_id": string; "template_id": string; "template_content_hash": string; "routing_mode": string; "guard_report": Record<string, unknown>; "page_no": number; "processing_status": string; "match_status"?: string; "confidence"?: number; "method"?: string; "profile_version": string; "source_to_template_matrix": Array<unknown>; "template_to_source_matrix": Array<unknown>; "feature_count": number; "match_count": number; "inlier_count": number; "inlier_ratio"?: number; "reprojection_error"?: number; "registered_file_asset_id"?: string; "runtime_task_id"?: string; "error_code"?: string; "created_at": string; };
+
+export type CaptureRegistrationRunListResponse = { "runs": Array<CaptureRegistrationRun>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureBatchFileListResponse = { "files": Array<CaptureFile>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureBatchSubmissionListResponse = { "submissions": Array<{ "submission_id": string; "page_count": number; "ready_page_count"?: number; "grouping_blocked"?: boolean; }>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureSubmissionProcessingSummary = { "submission_id": string; "total_pages": number; "ready_pages": number; "blocked_pages": number; "pending_pages": number; "can_complete": boolean; "blockers": Array<{ "page_id": string; "page_no": number; "registration_run_id"?: string; "stage": string; "code": string; "action": string; }>; };
+
+export type CaptureBatchQualityCounts = { "all": number; "attention": number; "passed": number; "pending": number; };
+
+export type CaptureBatchUploadGroup = { "upload_group_id": string; "expected_file_count": number; "registered_file_count": number; "pages_per_student": number; "decoded_page_count": number; "failed_file_count": number; "duplicate_file_count": number; "waiting_files": boolean; "incomplete_pages": boolean; "identity_conflict": boolean; };
+
+export type CaptureBatchUploadGroupListResponse = { "groups": Array<CaptureBatchUploadGroup>; "has_more": boolean; "next_cursor": string; };
+
+export type CaptureBatchPageListResponse = { "pages": Array<CaptureBatchPage>; "next_cursor": string; "has_more": boolean; };
+
 export type SeedSamplingPolicy = { "id": string; "exam_id": string; "question_id": string; "rate": number; "min_interval": number; "max_interval": number; "active_gold_fingerprint": string; "status": "active" | "paused"; "revision": number; "created_by": string; "created_at": string; "updated_at": string; "needs_confirmation"?: boolean; "confirmation_reason"?: "gold_set_changed" | "gold_set_missing"; };
 
 export type SeedSamplingPolicyResponse = { "policy": SeedSamplingPolicy; };
@@ -1725,6 +2267,10 @@ export type PutSeedSamplingPolicyRequest = { "rate": number; "min_interval": num
 export type AccountProfile = { "id": string; "username": string; "display_name": string; "phone_masked": string; "employee_no": string; "school_id": string; "teaching_subjects": Array<string>; "roles": Array<string>; };
 
 export type AccountProfileResponse = { "profile": AccountProfile; };
+
+export type UpdateAccountProfileRequest = { "display_name": string; "employee_no": string; "phone"?: string; "expected_display_name": string; "expected_employee_no": string; "expected_phone_masked": string; };
+
+export type UpdateAccountProfileResponse = { "profile": AccountProfile; "login_identity_changed": boolean; };
 
 export type RestartQuestionAppealReviewRequest = { "expected_revision": number; "reason": string; };
 
@@ -1756,6 +2302,134 @@ export type CaptureIssuedPageBarcode = { "page_no": number; "value": string; };
 
 export interface components {
   schemas: {
+    "ModelPolicyMode": ModelPolicyMode;
+    "TenantModelPolicy": TenantModelPolicy;
+    "UpdateTenantModelPolicyInput": UpdateTenantModelPolicyInput;
+    "TenantModelPolicyResponse": TenantModelPolicyResponse;
+    "RuntimePromptComponent": RuntimePromptComponent;
+    "RuntimePrompt": RuntimePrompt;
+    "RuntimePromptResponse": RuntimePromptResponse;
+    "ModelEvaluationEvidenceClass": ModelEvaluationEvidenceClass;
+    "ModelEvaluationMetrics": ModelEvaluationMetrics;
+    "ModelEvaluationCandidate": ModelEvaluationCandidate;
+    "ModelEvaluationRun": ModelEvaluationRun;
+    "CreateModelEvaluationRunInput": CreateModelEvaluationRunInput;
+    "AddModelEvaluationCandidateInput": AddModelEvaluationCandidateInput;
+    "ModelEvaluationTransitionInput": ModelEvaluationTransitionInput;
+    "ModelEvaluationRunPage": ModelEvaluationRunPage;
+    "ModelEvaluationRunResponse": ModelEvaluationRunResponse;
+    "ModelEvaluationCandidateResponse": ModelEvaluationCandidateResponse;
+    "ModelApproval": ModelApproval;
+    "CreateModelApprovalInput": CreateModelApprovalInput;
+    "RevokeModelApprovalInput": RevokeModelApprovalInput;
+    "ModelApprovalList": ModelApprovalList;
+    "ModelApprovalResponse": ModelApprovalResponse;
+    "ReviewWorkspaceAISuggestion": ReviewWorkspaceAISuggestion;
+    "ReviewWorkspaceContext": ReviewWorkspaceContext;
+    "ReviewWorkspace": ReviewWorkspace;
+    "ReviewWorkspaceResponse": ReviewWorkspaceResponse;
+    "ReviewDraftResponse": ReviewDraftResponse;
+    "SaveReviewDraftRequest": SaveReviewDraftRequest;
+    "SaveReviewDraftResponse": SaveReviewDraftResponse;
+    "ArbitrationTaskPage": ArbitrationTaskPage;
+    "EvidenceIssue": EvidenceIssue;
+    "EvidenceResult": EvidenceResult;
+    "EvidenceJob": EvidenceJob;
+    "EvidenceJobResponse": EvidenceJobResponse;
+    "ExamAutomationResults": ExamAutomationResults;
+    "ReprocessSegmentScoreRequest": ReprocessSegmentScoreRequest;
+    "TemplateOMRReference": TemplateOMRReference;
+    "TemplateOMRProfile": TemplateOMRProfile;
+    "EditableAnswerSheetLayout": EditableAnswerSheetLayout;
+    "EditableAnswerSheetTemplate": EditableAnswerSheetTemplate;
+    "EditableAnswerSheetTemplateList": EditableAnswerSheetTemplateList;
+    "EditableAnswerSheetTemplateResponse": EditableAnswerSheetTemplateResponse;
+    "CreateAnswerSheetTemplateRequest": CreateAnswerSheetTemplateRequest;
+    "UpdateAnswerSheetTemplateRequest": UpdateAnswerSheetTemplateRequest;
+    "OMRCalibrationListResponse": OMRCalibrationListResponse;
+    "LabelOMRCalibrationCaseRequest": LabelOMRCalibrationCaseRequest;
+    "ApproveOMRCalibrationRequest": ApproveOMRCalibrationRequest;
+    "EndOMRCalibrationRequest": EndOMRCalibrationRequest;
+    "ManagedAPIProbeMode": ManagedAPIProbeMode;
+    "ManagedAPIProbeStatus": ManagedAPIProbeStatus;
+    "ManagedAPICheckResult": ManagedAPICheckResult;
+    "ManagedAPIProbeUsage": ManagedAPIProbeUsage;
+    "ManagedAPIProbeDiagnostic": ManagedAPIProbeDiagnostic;
+    "ManagedAPIConnectionDiagnostic": ManagedAPIConnectionDiagnostic;
+    "ManagedAPIProbeResult": ManagedAPIProbeResult;
+    "ManagedAPIProviderDefinition": ManagedAPIProviderDefinition;
+    "ManagedModelAPIConfigDetail": ManagedModelAPIConfigDetail;
+    "ResolveManagedModelAPIProviderInput": ResolveManagedModelAPIProviderInput;
+    "AutoManagedModelAPIConfigInput": AutoManagedModelAPIConfigInput;
+    "ManagedModelAPIConfigList": ManagedModelAPIConfigList;
+    "ManagedModelAPICreated": ManagedModelAPICreated;
+    "ResolvedManagedModelAPIProvider": ResolvedManagedModelAPIProvider;
+    "ManagedModelAPIValidation": ManagedModelAPIValidation;
+    "ManagedModelDiscoveryResult": ManagedModelDiscoveryResult;
+    "ManagedModelAPIProbeResponse": ManagedModelAPIProbeResponse;
+    "ManagedModelAPIProviderUnknown": ManagedModelAPIProviderUnknown;
+    "ManagedModelAPIValidationFailure": ManagedModelAPIValidationFailure;
+    "ExamPaperAnswerKeyInput": ExamPaperAnswerKeyInput;
+    "CreateExamQuestionRequest": CreateExamQuestionRequest;
+    "UpdateExamQuestionRequest": UpdateExamQuestionRequest;
+    "ExamPaperQuestion": ExamPaperQuestion;
+    "ExamPaperQuestionListResponse": ExamPaperQuestionListResponse;
+    "ExamPaperQuestionResponse": ExamPaperQuestionResponse;
+    "DeleteExamQuestionResponse": DeleteExamQuestionResponse;
+    "CreateExamQuestionRubricRequest": CreateExamQuestionRubricRequest;
+    "ExamPaperRubricResponse": ExamPaperRubricResponse;
+    "CreateSubmissionRequest": CreateSubmissionRequest;
+    "AddSubmissionPageRequest": AddSubmissionPageRequest;
+    "UpdateSubmissionStatusRequest": UpdateSubmissionStatusRequest;
+    "CreateSubmissionOcrTaskRequest": CreateSubmissionOcrTaskRequest;
+    "SubmissionOcrTaskResponse": SubmissionOcrTaskResponse;
+    "CaptureStudentCandidate": CaptureStudentCandidate;
+    "CaptureMatchingIdentity": CaptureMatchingIdentity;
+    "CaptureMatchingSubmission": CaptureMatchingSubmission;
+    "CaptureMatchingSubmissionSummary": CaptureMatchingSubmissionSummary;
+    "CaptureMatchingQueue": CaptureMatchingQueue;
+    "CaptureMatchingSubmissionPage": CaptureMatchingSubmissionPage;
+    "CaptureMatchingCandidatePage": CaptureMatchingCandidatePage;
+    "CaptureMatchingQueueResponse": CaptureMatchingQueueResponse;
+    "CaptureStudentMatchRequest": CaptureStudentMatchRequest;
+    "CaptureStudentUnknownRequest": CaptureStudentUnknownRequest;
+    "CaptureStudentMatchResponse": CaptureStudentMatchResponse;
+    "CaptureSubmissionSplitRequest": CaptureSubmissionSplitRequest;
+    "CaptureSubmissionsMergeRequest": CaptureSubmissionsMergeRequest;
+    "CaptureSubmissionSplitChanges": CaptureSubmissionSplitChanges;
+    "CaptureSubmissionsMergeChanges": CaptureSubmissionsMergeChanges;
+    "LegacyAppealCloseRequest": LegacyAppealCloseRequest;
+    "ScoreGradeQualityReport": ScoreGradeQualityReport;
+    "ScoreFinalizeResult": ScoreFinalizeResult;
+    "ScoreGradePage": ScoreGradePage;
+    "ScoreGradeQualityCheckResult": ScoreGradeQualityCheckResult;
+    "CreateOrganizationTenantRequest": CreateOrganizationTenantRequest;
+    "OrganizationTenantResponse": OrganizationTenantResponse;
+    "UpdateOrganizationTenantStatusRequest": UpdateOrganizationTenantStatusRequest;
+    "CreateOrganizationSchoolRequest": CreateOrganizationSchoolRequest;
+    "OrganizationSchoolResponse": OrganizationSchoolResponse;
+    "OrganizationStudentImportError": OrganizationStudentImportError;
+    "OrganizationStudentImportResult": OrganizationStudentImportResult;
+    "OrganizationStudentImportResponse": OrganizationStudentImportResponse;
+    "DeviceSession": DeviceSession;
+    "DeviceSessionListResponse": DeviceSessionListResponse;
+    "RevokeSessionResponse": RevokeSessionResponse;
+    "LogoutAllResponse": LogoutAllResponse;
+    "AssignableRole": AssignableRole;
+    "AssignableRoleListResponse": AssignableRoleListResponse;
+    "OrganizationTenant": OrganizationTenant;
+    "OrganizationTenantPage": OrganizationTenantPage;
+    "OrganizationSchool": OrganizationSchool;
+    "OrganizationSchoolListResponse": OrganizationSchoolListResponse;
+    "OrganizationAcademicYear": OrganizationAcademicYear;
+    "OrganizationAcademicYearListResponse": OrganizationAcademicYearListResponse;
+    "OrganizationGradeCohort": OrganizationGradeCohort;
+    "OrganizationGradeCohortListResponse": OrganizationGradeCohortListResponse;
+    "OrganizationStudentEnrollmentListResponse": OrganizationStudentEnrollmentListResponse;
+    "OcrAvailability": OcrAvailability;
+    "AIGradingStatusResponse": AIGradingStatusResponse;
+    "AIGradingRuntimeStatus": AIGradingRuntimeStatus;
+    "SingleExamStatusRequest": SingleExamStatusRequest;
     "ManagedModelContextPolicy": ManagedModelContextPolicy;
     "SchoolConversationContextBudget": SchoolConversationContextBudget;
     "SchoolConversationGenerationMetrics": SchoolConversationGenerationMetrics;
@@ -1765,6 +2439,23 @@ export interface components {
     "AutoManagedModelAPIInput": AutoManagedModelAPIInput;
     "ScoreRosterEntry": ScoreRosterEntry;
     "ScoreRosterSummary": ScoreRosterSummary;
+    "ReportEmptyState": ReportEmptyState;
+    "ReportMetric": ReportMetric;
+    "ScoreDistributionBucket": ScoreDistributionBucket;
+    "ScoreStats": ScoreStats;
+    "ClassComparison": ClassComparison;
+    "OptionCount": OptionCount;
+    "ErrorClue": ErrorClue;
+    "KnowledgeMastery": KnowledgeMastery;
+    "QuestionWeakness": QuestionWeakness;
+    "QuestionAnalysis": QuestionAnalysis;
+    "OverviewReport": OverviewReport;
+    "ClassReport": ClassReport;
+    "GradingQualityReport": GradingQualityReport;
+    "ReportOverviewResponse": ReportOverviewResponse;
+    "ReportClassListResponse": ReportClassListResponse;
+    "ReportQuestionListResponse": ReportQuestionListResponse;
+    "ReportGradingQualityResponse": ReportGradingQualityResponse;
     "ScoreRosterReport": ScoreRosterReport;
     "ScoreRosterResponse": ScoreRosterResponse;
     "DashboardScope": DashboardScope;
@@ -1893,6 +2584,7 @@ export interface components {
     "SecurityEventListResponse": SecurityEventListResponse;
     "CaptureUploadRecoveryResponse": CaptureUploadRecoveryResponse;
     "CaptureBatchCommandResponse": CaptureBatchCommandResponse;
+    "CaptureBatchListResponse": CaptureBatchListResponse;
     "CaptureBatchResponse": CaptureBatchResponse;
     "CaptureBatchCreateRequest": CaptureBatchCreateRequest;
     "CaptureBatch": CaptureBatch;
@@ -1903,6 +2595,30 @@ export interface components {
     "MathRubricLegacyPoint": MathRubricLegacyPoint;
     "MathRubricScoreResponse": MathRubricScoreResponse;
     "MathVerification": MathVerification;
+    "WorkerTaskFailureRequest": WorkerTaskFailureRequest;
+    "CaptureDecodeUploadRequest": CaptureDecodeUploadRequest;
+    "CaptureDecodeUploadCommitRequest": CaptureDecodeUploadCommitRequest;
+    "CaptureDecodeUploadTicket": CaptureDecodeUploadTicket;
+    "CaptureDecodeUploadVerified": CaptureDecodeUploadVerified;
+    "CaptureDecodeUploadPrepared": CaptureDecodeUploadPrepared;
+    "CaptureDecodeUploadUnavailable": CaptureDecodeUploadUnavailable;
+    "CaptureDecodeBarcodeObservation": CaptureDecodeBarcodeObservation;
+    "CaptureDecodedPageInput": CaptureDecodedPageInput;
+    "CaptureFileDecodeResultRequest": CaptureFileDecodeResultRequest;
+    "RegistrationUploadRequest": RegistrationUploadRequest;
+    "RegistrationUploadUnavailable": RegistrationUploadUnavailable;
+    "CaptureRegistrationSharedCrop": CaptureRegistrationSharedCrop;
+    "CaptureRegistrationNormalizedBBox": CaptureRegistrationNormalizedBBox;
+    "CaptureRegistrationSegmentCrop": CaptureRegistrationSegmentCrop;
+    "CaptureRegistrationResultRequest": CaptureRegistrationResultRequest;
+    "CaptureRegistrationCompletionResponse": CaptureRegistrationCompletionResponse;
+    "WorkerSourceFailureRequest": WorkerSourceFailureRequest;
+    "WorkerTaskFailureResponse": WorkerTaskFailureResponse;
+    "CaptureFileFailureResponse": CaptureFileFailureResponse;
+    "PageRegistrationFailureResponse": PageRegistrationFailureResponse;
+    "PageTemplateMatchFailureResponse": PageTemplateMatchFailureResponse;
+    "OcrTaskFailureRequest": OcrTaskFailureRequest;
+    "OcrTaskFailureResponse": OcrTaskFailureResponse;
     "FailMathVerificationRuntimeRequest": FailMathVerificationRuntimeRequest;
     "MathVerificationFailureResponse": MathVerificationFailureResponse;
     "MathVerificationRuntimeInputResponse": MathVerificationRuntimeInputResponse;
@@ -1945,7 +2661,35 @@ export interface components {
     "CandidateRefreshResult": CandidateRefreshResult;
     "CandidateRefreshResponse": CandidateRefreshResponse;
     "ExamPage": ExamPage;
+    "SubmissionDetailResponse": SubmissionDetailResponse;
+    "SubmissionDetail": SubmissionDetail;
+    "SubmissionPagesResponse": SubmissionPagesResponse;
+    "ReplaceSubmissionPageRequest": ReplaceSubmissionPageRequest;
+    "ReplaceSubmissionPageResponse": ReplaceSubmissionPageResponse;
+    "SubmissionOcrResult": SubmissionOcrResult;
+    "SubmissionOcrTask": SubmissionOcrTask;
+    "SubmissionOcrTaskListResponse": SubmissionOcrTaskListResponse;
+    "SubmissionAnswerSegment": SubmissionAnswerSegment;
+    "SubmissionAnswerSegmentListResponse": SubmissionAnswerSegmentListResponse;
+    "SubmissionDetailPage": SubmissionDetailPage;
+    "SubmissionQualityIssue": SubmissionQualityIssue;
+    "SubmissionQualityResult": SubmissionQualityResult;
+    "SubmissionQualityCheckResponse": SubmissionQualityCheckResponse;
     "SubmissionPage": SubmissionPage;
+    "ExamSubmissionRow": ExamSubmissionRow;
+    "ReviewQueueAssignRequest": ReviewQueueAssignRequest;
+    "ReviewQueueBatchAssignRequest": ReviewQueueBatchAssignRequest;
+    "ReviewQueueBatchAssignResponse": ReviewQueueBatchAssignResponse;
+    "ReviewQueueClaimRequest": ReviewQueueClaimRequest;
+    "ReviewQueueRenewResponse": ReviewQueueRenewResponse;
+    "ReviewQueueReturnRequest": ReviewQueueReturnRequest;
+    "ReviewTaskDetailResponse": ReviewTaskDetailResponse;
+    "GatewayHealthResponse": GatewayHealthResponse;
+    "SystemStatusResponse": SystemStatusResponse;
+    "SystemDependencyStatus": SystemDependencyStatus;
+    "SystemWorkerServiceStatus": SystemWorkerServiceStatus;
+    "SystemAIGradingStatus": SystemAIGradingStatus;
+    "SystemObservabilityStatus": SystemObservabilityStatus;
     "ReviewTask": ReviewTask;
     "ReviewTaskAggregate": ReviewTaskAggregate;
     "ReviewerTaskAggregate": ReviewerTaskAggregate;
@@ -1975,6 +2719,16 @@ export interface components {
     "DeleteRevisionRequest": DeleteRevisionRequest;
     "ReviewAnnotationResponse": ReviewAnnotationResponse;
     "ReviewAnnotationListResponse": ReviewAnnotationListResponse;
+    "LegacyAppealEvidence": LegacyAppealEvidence;
+    "LegacyAppealScoreAdjustment": LegacyAppealScoreAdjustment;
+    "LegacyAppealRecord": LegacyAppealRecord;
+    "LegacyAppealResponse": LegacyAppealResponse;
+    "LegacyAppealAssignRequest": LegacyAppealAssignRequest;
+    "LegacyAppealRecommendationRequest": LegacyAppealRecommendationRequest;
+    "LegacyAppealReviewRequest": LegacyAppealReviewRequest;
+    "LegacyAppealReviewResponse": LegacyAppealReviewResponse;
+    "LegacyAppealStatistics": LegacyAppealStatistics;
+    "LegacyAppealStatisticsResponse": LegacyAppealStatisticsResponse;
     "AppealPage": AppealPage;
     "BatchEnqueueResponse": BatchEnqueueResponse;
     "EducationStage": EducationStage;
@@ -2032,6 +2786,8 @@ export interface components {
     "ConfirmAnswerGroupRequest": ConfirmAnswerGroupRequest;
     "RollbackAnswerGroupRequest": RollbackAnswerGroupRequest;
     "BuildAnswerGroupsResponse": BuildAnswerGroupsResponse;
+    "AnswerGroupSummary": AnswerGroupSummary;
+    "AnswerGroupSummaryListResponse": AnswerGroupSummaryListResponse;
     "AnswerGroupListResponse": AnswerGroupListResponse;
     "AnswerGroupResponse": AnswerGroupResponse;
     "AnswerGroupMutationResponse": AnswerGroupMutationResponse;
@@ -2211,6 +2967,7 @@ export interface components {
     "GradingQualityIncidentListResponse": GradingQualityIncidentListResponse;
     "GradingQualityIncidentResponse": GradingQualityIncidentResponse;
     "BackmarkScoreBand": BackmarkScoreBand;
+    "BackmarkSchoolDateRange": BackmarkSchoolDateRange;
     "BackmarkSelector": BackmarkSelector;
     "BackmarkPolicy": BackmarkPolicy;
     "BackmarkPreviewRequest": BackmarkPreviewRequest;
@@ -2254,6 +3011,13 @@ export interface components {
     "ExamSessionBlueprintSectionRequest": ExamSessionBlueprintSectionRequest;
     "ExamSessionSubjectRequest": ExamSessionSubjectRequest;
     "CreateExamSessionRequest": CreateExamSessionRequest;
+    "ExamDetailResponse": ExamDetailResponse;
+    "SingleExamCreateRequest": SingleExamCreateRequest;
+    "SingleExamUpdateRequest": SingleExamUpdateRequest;
+    "ExamTemplateSection": ExamTemplateSection;
+    "ExamTemplateSubject": ExamTemplateSubject;
+    "ExamTemplateRecord": ExamTemplateRecord;
+    "ExamTemplateListResponse": ExamTemplateListResponse;
     "ExamSessionChild": ExamSessionChild;
     "ExamSession": ExamSession;
     "ExamSessionResponse": ExamSessionResponse;
@@ -2454,6 +3218,19 @@ export interface components {
     "StudentScorePreviewResult": StudentScorePreviewResult;
     "StudentScorePreviewResponse": StudentScorePreviewResponse;
     "CreatedManagedUserActivation": CreatedManagedUserActivation;
+    "ExamPaperFileMetadata": ExamPaperFileMetadata;
+    "ExamPaperRecord": ExamPaperRecord;
+    "ExamPaperListResponse": ExamPaperListResponse;
+    "RegisterExamPaperRequest": RegisterExamPaperRequest;
+    "RegisterExamPaperSourceMetadata": RegisterExamPaperSourceMetadata;
+    "RegisterExamPaperResponse": RegisterExamPaperResponse;
+    "ExamPaperValidationIssue": ExamPaperValidationIssue;
+    "ExamPaperValidationResponse": ExamPaperValidationResponse;
+    "ExamConfigurationReadinessReadResult": ExamConfigurationReadinessReadResult;
+    "ExamConfigurationReadinessReadResponse": ExamConfigurationReadinessReadResponse;
+    "StartExamCollectionResponse": StartExamCollectionResponse;
+    "StartExamCollectionConflictReadiness": StartExamCollectionConflictReadiness;
+    "StartExamCollectionConflict": StartExamCollectionConflict;
     "ConfirmExamReadinessRequest": ConfirmExamReadinessRequest;
     "ExamConfigurationReadinessCheck": ExamConfigurationReadinessCheck;
     "ExamConfigurationReadinessAdvisoryQuestion": ExamConfigurationReadinessAdvisoryQuestion;
@@ -2592,6 +3369,9 @@ export interface components {
     "AIEligibilityDecisionSummary": AIEligibilityDecisionSummary;
     "AIEligibilityDecisionPage": AIEligibilityDecisionPage;
     "AuditLog": AuditLog;
+    "PrintPackageRequestReceipt": PrintPackageRequestReceipt;
+    "PrintPackageJobReceipt": PrintPackageJobReceipt;
+    "AuditExportReceipt": AuditExportReceipt;
     "AuditLogPage": AuditLogPage;
     "PublicSchoolNameResponse": PublicSchoolNameResponse;
     "SubjectiveGradingSource": SubjectiveGradingSource;
@@ -2614,11 +3394,50 @@ export interface components {
     "OrganizationStudentEnrollment": OrganizationStudentEnrollment;
     "TransferOrganizationStudentRequest": TransferOrganizationStudentRequest;
     "TransferOrganizationStudentResponse": TransferOrganizationStudentResponse;
+    "SeedObservation": SeedObservation;
+    "SeedObservationListResponse": SeedObservationListResponse;
+    "CaptureBatchActionRequest": CaptureBatchActionRequest;
+    "CaptureImageQualityIssue": CaptureImageQualityIssue;
+    "CaptureImageQualityRun": CaptureImageQualityRun;
+    "CaptureImageQualityRunsResponse": CaptureImageQualityRunsResponse;
+    "CaptureQualityOverrideRequest": CaptureQualityOverrideRequest;
+    "CaptureQualityOverrideResponse": CaptureQualityOverrideResponse;
+    "CaptureRegistrationQueueResponse": CaptureRegistrationQueueResponse;
+    "CaptureRegistrationConfirmRequest": CaptureRegistrationConfirmRequest;
+    "CaptureRegistrationRunResponse": CaptureRegistrationRunResponse;
+    "CaptureNormalizedPoint": CaptureNormalizedPoint;
+    "CaptureRegistrationCorrectionCreateRequest": CaptureRegistrationCorrectionCreateRequest;
+    "CaptureRegistrationCorrectionPreviewRequest": CaptureRegistrationCorrectionPreviewRequest;
+    "CaptureRegistrationCorrectionDecisionRequest": CaptureRegistrationCorrectionDecisionRequest;
+    "CaptureRegistrationCorrectionContext": CaptureRegistrationCorrectionContext;
+    "CaptureRegistrationCorrectionContextResponse": CaptureRegistrationCorrectionContextResponse;
+    "CaptureRegistrationPreviewSegment": CaptureRegistrationPreviewSegment;
+    "CaptureRegistrationCorrection": CaptureRegistrationCorrection;
+    "CaptureRegistrationCorrectionResponse": CaptureRegistrationCorrectionResponse;
+    "CaptureBatchActionResponse": CaptureBatchActionResponse;
+    "CapturePageUpdateRequest": CapturePageUpdateRequest;
+    "CapturePageMatchRequest": CapturePageMatchRequest;
+    "CapturePageLifecycleRequest": CapturePageLifecycleRequest;
+    "CapturePageActionResponse": CapturePageActionResponse;
+    "CaptureBatchPage": CaptureBatchPage;
+    "CaptureBatchDetailResponse": CaptureBatchDetailResponse;
+    "CaptureBatchDetailItem": CaptureBatchDetailItem;
+    "CaptureRegistrationRun": CaptureRegistrationRun;
+    "CaptureRegistrationRunListResponse": CaptureRegistrationRunListResponse;
+    "CaptureBatchFileListResponse": CaptureBatchFileListResponse;
+    "CaptureBatchSubmissionListResponse": CaptureBatchSubmissionListResponse;
+    "CaptureSubmissionProcessingSummary": CaptureSubmissionProcessingSummary;
+    "CaptureBatchQualityCounts": CaptureBatchQualityCounts;
+    "CaptureBatchUploadGroup": CaptureBatchUploadGroup;
+    "CaptureBatchUploadGroupListResponse": CaptureBatchUploadGroupListResponse;
+    "CaptureBatchPageListResponse": CaptureBatchPageListResponse;
     "SeedSamplingPolicy": SeedSamplingPolicy;
     "SeedSamplingPolicyResponse": SeedSamplingPolicyResponse;
     "PutSeedSamplingPolicyRequest": PutSeedSamplingPolicyRequest;
     "AccountProfile": AccountProfile;
     "AccountProfileResponse": AccountProfileResponse;
+    "UpdateAccountProfileRequest": UpdateAccountProfileRequest;
+    "UpdateAccountProfileResponse": UpdateAccountProfileResponse;
     "RestartQuestionAppealReviewRequest": RestartQuestionAppealReviewRequest;
     "CreateOrganizationStudentRequest": CreateOrganizationStudentRequest;
     "OpenOrganizationStudentAccountRequest": OpenOrganizationStudentAccountRequest;

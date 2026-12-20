@@ -58,14 +58,14 @@ func TestBatch29MiddlewareResponsePersistenceOrder(t *testing.T) {
 	cases := []idempotencyPersistenceCase{
 		{"success-at-limit", 201, "abc", nil, 201, "complete", ""},
 		{"stable-client-error", 400, "abc", nil, 400, "complete", ""},
-		{"oversize-success", 201, "abcd", nil, 500, "abort", "idempotency_response_too_large"},
+		{"oversize-success", 201, "abcd", nil, 500, "", "idempotency_response_too_large"},
 		{"persist-failed", 201, "abc", errors.New("save unavailable"), 503, "complete", "idempotency_persist_failed"},
-		{"timeout-before-size", 408, "abcd", nil, 408, "abort", ""},
-		{"conflict-before-size", 409, "abcd", nil, 409, "abort", ""},
-		{"too-early-before-size", 425, "abcd", nil, 425, "abort", ""},
-		{"authentication-before-size", 428, "abcd", nil, 428, "abort", ""},
-		{"rate-limit-before-size", 429, "abcd", nil, 429, "abort", ""},
-		{"server-failure-before-size", 503, "abcd", nil, 503, "abort", ""},
+		{"timeout-before-size", 408, "abcd", nil, 408, "abort", "idempotency_response_unavailable"},
+		{"conflict-before-size", 409, "abcd", nil, 409, "abort", "idempotency_response_unavailable"},
+		{"too-early-before-size", 425, "abcd", nil, 425, "abort", "idempotency_response_unavailable"},
+		{"authentication-before-size", 428, "abcd", nil, 428, "abort", "idempotency_response_unavailable"},
+		{"rate-limit-before-size", 429, "abcd", nil, 429, "abort", "idempotency_response_unavailable"},
+		{"server-failure-before-size", 503, "abcd", nil, 503, "abort", "idempotency_response_unavailable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,12 +162,22 @@ func assertIdempotencyResponsePersistenceOrder(t *testing.T, tc idempotencyPersi
 	mux.Handle("POST /api/v1/exams", Middleware(store, Options{Enforce: true, MaxResponseBytes: 3})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		store.events = append(store.events, "handler")
 		w.Header().Set("ETag", "version-a")
+		if tc.status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "4")
+		}
 		w.WriteHeader(tc.status)
 		_, _ = w.Write([]byte(tc.body))
 	})))
 	got := batch29Request(mux)
-	if got.Code != tc.wantStatus || !reflect.DeepEqual(store.events, []string{"begin", "handler", tc.wantEvent}) {
+	wantEvents := []string{"begin", "handler"}
+	if tc.wantEvent != "" {
+		wantEvents = append(wantEvents, tc.wantEvent)
+	}
+	if got.Code != tc.wantStatus || !reflect.DeepEqual(store.events, wantEvents) {
 		t.Fatalf("response=%d events=%v", got.Code, store.events)
+	}
+	if tc.status == http.StatusTooManyRequests && got.Header().Get("Retry-After") != "4" {
+		t.Fatalf("bounded rate-limit response lost retry timing: %#v", got.Header())
 	}
 	if tc.wantCode != "" {
 		if !strings.Contains(got.Body.String(), tc.wantCode) || got.Header().Get("Idempotency-Replayed") != "" {
@@ -178,6 +188,13 @@ func assertIdempotencyResponsePersistenceOrder(t *testing.T, tc idempotencyPersi
 	}
 	if store.input.TenantID != "tenant-a" || store.input.ActorID != "actor-a" || store.input.Route != "POST /api/v1/exams" || store.input.AllowTakeover {
 		t.Fatalf("input identity: %#v", store.input)
+	}
+	if tc.wantCode == "idempotency_response_too_large" || tc.wantCode == "idempotency_persist_failed" {
+		// 业务可能已经提交，响应超限或收据保存失败时同一键不能立刻再次进入处理器。
+		retry := batch29Request(mux)
+		if retry.Code != http.StatusConflict || !strings.Contains(retry.Body.String(), "operation_in_progress") || !reflect.DeepEqual(store.events, append(wantEvents, "begin")) {
+			t.Fatalf("retry after unconfirmed result: status=%d body=%s events=%v", retry.Code, retry.Body.String(), store.events)
+		}
 	}
 }
 

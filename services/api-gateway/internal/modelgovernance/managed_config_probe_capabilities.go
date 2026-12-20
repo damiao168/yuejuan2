@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 )
 
 // 兼容接口先列模型确认访问权限，再发送 JSON 样例；结构化结果与访问、普通回复证据分别记录。
@@ -13,6 +15,9 @@ func (p *HTTPManagedAPIProber) probeOpenAICompatible(ctx context.Context, client
 	modelsEndpoint, err := managedModelsEndpoint(connection.Config.BaseURL)
 	if err != nil {
 		return failedManagedProbe(result, "invalid_endpoint", managedProbeInvalidEndpoint, "credential")
+	}
+	if err := modelprovider.GenerationCircuit.CheckOpen(ctx, managedProviderKey(connection.Config)); err != nil {
+		return networkManagedProbeFailure(result, err, "capability")
 	}
 	response, err := p.doReadOnlyRequest(ctx, client, modelsEndpoint, connection, &result)
 	if err != nil {

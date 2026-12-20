@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edugrade.local/contracts/grading-agent/v3/observe.request.schema.json",
+  "title": "Gateway v3 image observation request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request_id", "input_version_id", "input_mode", "student_image", "answer_text", "members", "model_policy", "managed_model"],
+  "properties": {
+    "schema_version": { "const": "grading-image-v3" },
+    "request_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+    "input_version_id": { "type": "string", "minLength": 1 },
+    "input_mode": { "const": "image" },
+    "answer_text": { "const": "" },
+    "student_image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "media_type", "sha256", "byte_size", "data"],
+      "properties": {
+        "role": { "const": "student_answer" },
+        "media_type": { "const": "image/png" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "byte_size": { "type": "integer", "minimum": 1, "maximum": 5242880 },
+        "data": { "type": "string", "contentEncoding": "base64", "minLength": 1, "maxLength": 6990508 }
+      }
+    },
+    "members": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question_id", "question_no", "question_text", "question_type"],
+        "properties": {
+          "question_id": { "type": "string", "minLength": 1 },
+          "question_no": { "type": "string" },
+          "question_text": { "type": "string" },
+          "question_type": { "type": "string" }
+        }
+      }
+    },
+    "model_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_version", "prompt_version", "min_confidence"],
+      "properties": {
+        "model_version": { "type": "string", "minLength": 1 },
+        "prompt_version": { "type": "string" },
+        "min_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "managed_model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_type", "provider_key", "base_url", "api_key", "model_name", "model_version", "config_revision"],
+      "properties": {
+        "adapter_type": { "enum": ["dashscope_native", "openai_compatible"] },
+        "provider_key": { "type": "string", "minLength": 1 },
+        "base_url": { "type": "string", "minLength": 1 },
+        "api_key": { "type": "string", "minLength": 16, "maxLength": 1024, "writeOnly": true },
+        "model_name": { "type": "string", "minLength": 1 },
+        "model_version": { "type": "string", "minLength": 1 },
+        "config_revision": { "type": "string", "minLength": 1 },
+        "capability_revision": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

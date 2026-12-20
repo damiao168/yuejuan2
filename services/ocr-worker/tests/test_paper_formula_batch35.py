@@ -2,6 +2,7 @@ import hashlib
 from types import SimpleNamespace
 
 import pytest
+from edugrade_worker_runtime import TaskLeaseContext
 from ocr_worker import paper_formula
 from ocr_worker.formula_validation import FormulaAction, FormulaValidationResult
 from ocr_worker.runner import WorkerConfig
@@ -62,6 +63,7 @@ def harness(monkeypatch):
             "pages": [{"source_id": "source-35", "page_no": 1, "document_index": 0, "download_url": "page-1"}],
         },
     }
+    state.lease = TaskLeaseContext("task-35", "lease-35", "ocr-worker", "worker-35")
 
     class Heartbeat:
         def __init__(self, **kwargs):
@@ -96,20 +98,17 @@ def harness(monkeypatch):
         record("claim", worker_id, lease_seconds)
         return [state.task]
 
-    def activate(task, worker_id):
-        record("activate", task, worker_id)
-
-    def download(url):
-        record("download", url)
+    def download(url, lease):
+        record("download", url, lease)
         return url.encode()
 
-    def fail(import_id, task_id, lease_token, error_code, retryable, *, error_detail=None, duration_ms=0):
-        args = (import_id, task_id, lease_token, error_code, retryable, error_detail or {}, duration_ms)
+    def fail(import_id, lease, error_code, retryable, *, error_detail=None, duration_ms=0):
+        args = (import_id, lease, error_code, retryable, error_detail or {}, duration_ms)
         state.failed.append(args)
         record("fail", *args)
 
-    def complete(import_id, payload):
-        args = (import_id, payload)
+    def complete(import_id, lease, payload):
+        args = (import_id, payload, lease)
         state.completed.append(args)
         record("complete", *args)
 
@@ -138,7 +137,7 @@ def harness(monkeypatch):
         return FormulaValidationResult(True, True, action is FormulaAction.ACCEPT, True, 0.9, action, reasons)
 
     state.api = SimpleNamespace(
-        claim_paper_formula_tasks=claim, activate_task=activate, download=download,
+        claim_paper_formula_tasks=claim, download=download,
         fail_paper_import=fail, complete_paper_import_formula=complete,
     )
     state.detector = SimpleNamespace(
@@ -173,8 +172,8 @@ def test_process_once_keeps_invalid_route_failure_before_heartbeat(harness, inva
         payload["pages"] = None
 
     assert harness.runner.process_once() == 1
-    assert [event[0] for event in harness.events] == ["claim", "activate", "fail"]
-    assert harness.failed == [("import-35", "task-35", "lease-35", "invalid_formula_route", False, {}, 0)]
+    assert [event[0] for event in harness.events] == ["claim", "fail"]
+    assert harness.failed == [("import-35", harness.lease, "invalid_formula_route", False, {}, 0)]
     assert harness.completed == []
 
 
@@ -189,8 +188,8 @@ def test_empty_formula_work_keeps_completion_without_recognition_models(harness,
     assert not harness.fallback.initialized
     assert harness.completed[0][0] == "import-35"
     assert harness.completed[0][1]["regions"] == []
-    assert len(harness.completed[0]) == 2
-    assert ("activate", harness.task, "worker-35") in harness.events
+    assert harness.completed[0][2] == harness.lease
+    assert harness.completed[0][2] is harness.heartbeat_kwargs["lease"]
     assert harness.task["tenant_id"] == "tenant-35"
     assert harness.progress[-1]["phase"] == "completed"
     assert harness.progress[-1]["completed"] == harness.progress[-1]["total"] == 0
@@ -248,9 +247,7 @@ def test_mixed_rois_keep_primary_then_validation_then_fallback_and_output_order(
     assert regions[4]["reason_codes"] == ["roi_incomplete_after_recrop"]
     assert regions[5]["reason_codes"] == ["primary_retry", "validator_unavailable", "fallback_validation_failed", "roi_recropped"]
     assert "tenant_id" not in harness.heartbeat_kwargs
-    assert harness.heartbeat_kwargs["runtime_task_id"] == "task-35"
-    assert harness.heartbeat_kwargs["lease_token"] == "lease-35"
-    assert harness.heartbeat_kwargs["worker_id"] == "worker-35"
+    assert harness.heartbeat_kwargs["lease"] == harness.lease
     assert harness.failed == []
 
 
@@ -263,7 +260,7 @@ def test_multiple_pages_keep_local_region_indices_and_scoped_download_order(harn
 
     assert harness.runner.process_once() == 1
     assert [event[1:] for event in harness.events if event[0] == "download"] == [
-        ("page-1",), ("page-2",),
+        ("page-1", harness.lease), ("page-2", harness.lease),
     ]
     assert [region["region_id"] for region in harness.completed[0][1]["regions"]] == [
         "formula:source-35:1:1", "formula:source-35:1:2", "formula:source-35:2:1",
@@ -271,7 +268,7 @@ def test_multiple_pages_keep_local_region_indices_and_scoped_download_order(harn
     assert [event[2] for event in harness.events if event[:2] == ("recognize", "M")] == [
         (b"crop-1", b"crop-2"), (b"crop-3",),
     ]
-    assert harness.events.index(("close_image", b"page-1")) < harness.events.index(("download", "page-2"))
+    assert harness.events.index(("close_image", b"page-1")) < harness.events.index(("download", "page-2", harness.lease))
 
 
 @pytest.mark.parametrize(
@@ -283,8 +280,8 @@ def test_policy_conversion_failure_precedes_model_initialization(harness, key):
 
     assert harness.runner.process_once() == 1
     assert not any(event[0] in {"initialize", "download"} for event in harness.events)
-    assert harness.failed[0][3] == "paper_formula_failed:ValueError"
-    assert harness.failed[0][4] is True
+    assert harness.failed[0][2] == "paper_formula_failed:ValueError"
+    assert harness.failed[0][3] is True
     assert harness.completed == []
 
 
@@ -300,10 +297,10 @@ def test_backend_failure_stops_heartbeat_before_task_failure(harness, stage):
     assert len(harness.failed) == 1
     assert harness.completed == []
     failure = harness.failed[0]
-    assert failure[:5] == ("import-35", "task-35", "lease-35", "paper_formula_failed:RuntimeError", True)
-    assert failure[5] == {"error_type": "RuntimeError", "message": stage}
-    assert isinstance(failure[6], int)
-    assert failure[6] >= 0
+    assert failure[:4] == ("import-35", harness.lease, "paper_formula_failed:RuntimeError", True)
+    assert failure[4] == {"error_type": "RuntimeError", "message": stage}
+    assert isinstance(failure[5], int)
+    assert failure[5] >= 0
     operations = [event[0] for event in harness.events]
     assert operations.index("stop") < operations.index("fail") < operations.index("exit")
 
@@ -319,7 +316,7 @@ def test_short_batch_keeps_strict_zip_failure(harness, monkeypatch, model):
 
     monkeypatch.setattr(paper_formula, "_recognize_many", recognize_many)
     assert harness.runner.process_once() == 1
-    assert harness.failed[0][3] == "paper_formula_failed:ValueError"
+    assert harness.failed[0][2] == "paper_formula_failed:ValueError"
     assert harness.completed == []
 
 
@@ -360,7 +357,7 @@ def test_first_heartbeat_failure_stays_outside_processing_catch(harness):
         harness.runner.process_once()
 
     assert caught.value is error
-    assert [event[0] for event in harness.events] == ["claim", "activate", "enter"]
+    assert [event[0] for event in harness.events] == ["claim", "enter"]
     assert harness.failed == harness.completed == []
 
 

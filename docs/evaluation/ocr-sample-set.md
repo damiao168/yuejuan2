@@ -7,7 +7,7 @@ This sample set defines the project-specific evidence required before an OCR eng
 ## Storage Rules
 
 - Store source files outside the repository unless they are fully synthetic.
-- Keep a manifest under `reports/ocr-evaluation/<run-id>/manifest.json`.
+- Keep a manifest under `output/ocr-evaluation/<run-id>/manifest.json`.
 - Every sample must include `tenant_scope`, `exam_type`, `subject`, `page_count`, `source_hash`, `ground_truth_hash`, `license_or_authorization`, and `desensitization_status`.
 - Do not include student names, candidate numbers, school identifiers, full answer text, or credentials in logs.
 - If a sample cannot be fully desensitized, it may only be used in an authorized private environment.
@@ -45,6 +45,6 @@ The first production candidate is PaddleOCR through `services/ocr-worker`. Surya
 
 1. Build or select an authorized sample bundle.
 2. Run the OCR worker in an isolated environment using the same Docker image and environment variables intended for pilot use.
-3. Save raw structured OCR output, metrics, runtime metadata, and failure codes under `reports/ocr-evaluation/<run-id>/`.
+3. Save raw structured OCR output, metrics, runtime metadata, and failure codes under `output/ocr-evaluation/<run-id>/`.
 4. Review per-category failures with a human reviewer.
 5. Promote only the categories that pass the configured gates; categories that fail remain routed to human review.

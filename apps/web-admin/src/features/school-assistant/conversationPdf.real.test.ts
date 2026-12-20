@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { readChatAttachment } from "./conversationAttachments";
 
 // Node 使用 PDF.js 的兼容入口与本地 worker；仍解析实际 PDF 字节，不替换文字提取结果。
@@ -25,6 +25,12 @@ async function pdfFile(pages: ("text" | "scan" | "blank")[]) {
 }
 
 describe("PDF attachment extraction with actual document bytes", () => {
+  beforeAll(async () => {
+    // 首次加载 PDF.js 及本地 Worker 属于夹具启动。用单页实物启动后，逐项验证各自的页处理规则。
+    const attachment = await readChatAttachment(await pdfFile(["text"]));
+    expect(attachment.content).toBe("第 1 页\nPage 1 content");
+  }, 20_000);
+
   it("accepts a multi-page PDF with extractable text", async () => {
     const attachment = await readChatAttachment(await pdfFile(["text", "text"]));
     expect(attachment.content).toBe("第 1 页\nPage 1 content\n\n第 2 页\nPage 2 content");

@@ -1,0 +1,14 @@
+{
+  "request_id": "probe-contract-1",
+  "managed_model": {
+    "adapter_type": "openai_compatible",
+    "provider_key": "probe-fixture",
+    "base_url": "https://fixture.invalid/v1//",
+    "api_key": "synthetic-probe-key",
+    "model_name": "synthetic-probe<&>视觉",
+    "model_version": "probe-model-v1",
+    "config_revision": "probe-selection-v1",
+    "capability_revision": "probe-connection-v1"
+  },
+  "status_only": false
+}

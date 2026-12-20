@@ -3,6 +3,26 @@ import { DesktopApiClient, normalizeBaseUrl } from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("登录前检查网关连通性", () => {
+  it("无需令牌即可读取服务标识，不请求受保护的系统诊断", async () => {
+    const health = { status: "ok", health: "healthy", service: "api-gateway" };
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json(health));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new DesktopApiClient({ baseUrl: "https://grading.example.edu/school/" });
+
+    await expect(client.health()).resolves.toEqual(health);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://grading.example.edu/school/health");
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
+    const headers = new Headers(init.headers);
+    expect(headers.get("Accept")).toBe("application/json");
+    expect(headers.has("Authorization")).toBe(false);
+    expect(headers.has("Idempotency-Key")).toBe(false);
+  });
+});
+
 describe("桌面服务端地址尾斜杠边界", () => {
   it.each([
     [" \t https://grading.example.edu/// \n", "https://grading.example.edu"],

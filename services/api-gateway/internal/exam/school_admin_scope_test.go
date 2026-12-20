@@ -2,6 +2,7 @@ package exam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
@@ -51,7 +52,8 @@ func TestSchoolAdministratorMemoryExamReadsIgnoreForeignAssignments(t *testing.T
 	}
 }
 
-func TestSchoolAdministratorPostgresExamReadsFilterBeforePagination(t *testing.T) {
+func examScopeTestDB(t *testing.T, extraTables ...string) *sql.DB {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("YUEJUAN_BINDING_TEST_DATABASE_URL"))
 	if dsn == "" {
 		t.Skip("YUEJUAN_BINDING_TEST_DATABASE_URL requires migrated isolated test database")
@@ -80,15 +82,22 @@ func TestSchoolAdministratorPostgresExamReadsFilterBeforePagination(t *testing.T
 		}
 		admin.Close()
 	})
+	// 随机 schema 只复制结构与索引，不复制用户记录；主键保留真实 GROUP BY 语义。
+	for _, table := range append([]string{"exam", "exam_class", "exam_session"}, extraTables...) {
+		if _, err := db.ExecContext(t.Context(), "CREATE TABLE "+table+" (LIKE public."+table+" INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)"); err != nil {
+			t.Fatalf("copy %s: %v", table, err)
+		}
+	}
+	return db
+}
+
+func TestSchoolAdministratorPostgresExamReadsFilterBeforePagination(t *testing.T) {
+	db := examScopeTestDB(t)
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// 随机 schema 只复制结构与索引，不复制用户记录；主键保留真实 GROUP BY 语义。
-	for _, table := range []string{"exam", "exam_class", "exam_session"} {
-		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)")
 	}
 	tenant, actor, own, foreign, session := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	ownOld, ownNew, foreignExam := uuid.NewString(), uuid.NewString(), uuid.NewString()

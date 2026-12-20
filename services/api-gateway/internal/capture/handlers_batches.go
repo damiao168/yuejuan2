@@ -95,9 +95,33 @@ func (h *Handler) ListBatches(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetBatch(w http.ResponseWriter, r *http.Request) {
 	user := mustUser(r)
-	batch, err := h.store.GetBatch(r.Context(), user.TenantID, r.PathValue("id"))
+	batchID, view := r.PathValue("id"), r.URL.Query().Get("view")
+	if view == "workbench" {
+		workbench, err := h.store.GetBatchWorkbench(r.Context(), user.TenantID, batchID)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, workbench)
+		return
+	}
+	if view == "scan-progress" {
+		progress, err := h.store.GetBatchScanProgress(r.Context(), user.TenantID, batchID)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, progress)
+		return
+	}
+	batch, err := h.store.GetBatch(r.Context(), user.TenantID, batchID)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if view == "summary" {
+		// 深链定位只需批次归属和状态，跳过可能有上万行的材料和处理明细。
+		httpx.JSON(w, http.StatusOK, map[string]any{"batch": batch})
 		return
 	}
 	fileItems, err := h.store.ListFiles(r.Context(), user.TenantID, batch.ID)
@@ -116,6 +140,32 @@ func (h *Handler) GetBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, BatchDetail{Batch: batch, Files: fileItems, Pages: pages, ProcessingSummaries: summaries})
+}
+
+func (h *Handler) ListFiles(w http.ResponseWriter, r *http.Request) {
+	user := mustUser(r)
+	limit, after, ok := capturePagination(w, r)
+	if !ok {
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if scope != "" && scope != "all" && scope != "failed" {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "file scope is invalid")
+		return
+	}
+	files, err := h.store.ListFilesAfter(r.Context(), user.TenantID, r.PathValue("id"), after, limit+1, scope == "failed")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	hasMore := len(files) > limit
+	nextCursor := ""
+	if hasMore {
+		files = files[:limit]
+		last := files[limit-1]
+		nextCursor = pagination.Encode(last.CreatedAt, last.ID)
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "next_cursor": nextCursor, "has_more": hasMore})
 }
 
 func (h *Handler) ProcessBatch(w http.ResponseWriter, r *http.Request) {

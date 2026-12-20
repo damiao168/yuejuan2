@@ -1,13 +1,17 @@
 package workerruntime
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/google/uuid"
+)
 
 var validTaskTypes = map[string]bool{
 	"ocr": true, "layout": true, "preprocess": true, "image_quality": true,
 	"ai_grade": true, "evidence_verify": true, "report_generate": true,
 	"export": true, "desktop_sync": true, "omr_extract": true,
 	"paper_parse": true, "paper_formula": true,
-	"page_template_match": true,
+	"page_template_match": true, RubricDraftTaskType: true,
 }
 
 func normalizeCreateInput(input CreateTaskInput) CreateTaskInput {
@@ -42,7 +46,27 @@ func validateCreateInput(input CreateTaskInput) error {
 	if containsSensitivePayloadKey(input.Payload) {
 		return ErrInvalidInput
 	}
+	if reservedRubricDraft(input.TaskType, input.QueueName, input.SourceType) && !validRubricDraftCreate(input) {
+		return ErrInvalidInput
+	}
 	return nil
+}
+
+// 任务类型、队列和来源任一字段落入保留命名空间，通用入口就不能操作该任务。
+func reservedRubricDraft(taskType, queueName, sourceType string) bool {
+	return strings.TrimSpace(taskType) == RubricDraftTaskType || strings.TrimSpace(queueName) == RubricDraftQueue || strings.TrimSpace(sourceType) == RubricDraftSourceType
+}
+
+func validRubricDraftCreate(input CreateTaskInput) bool {
+	examID, _ := input.Payload["exam_id"].(string)
+	examUUID, examErr := uuid.Parse(examID)
+	sourceUUID, sourceErr := uuid.Parse(input.SourceID)
+	// 来源内容和模型建议只保存在领域表；共享运行时仅传归档边界所需的考试标识。
+	return input.TaskType == RubricDraftTaskType && input.QueueName == RubricDraftQueue && input.SourceType == RubricDraftSourceType &&
+		input.IdempotencyKey == RubricDraftQueue+":"+input.SourceID && input.PayloadSchemaVersion == "rubric-draft.v1" &&
+		input.MaxAttempts == 3 && input.RetryBackoffSeconds == 5 && input.DedupeKey == "" && len(input.Payload) == 1 &&
+		examErr == nil && examID == examUUID.String() && examUUID != uuid.Nil &&
+		sourceErr == nil && input.SourceID == sourceUUID.String() && sourceUUID != uuid.Nil
 }
 
 func normalizeClaimInput(input ClaimInput) ClaimInput {

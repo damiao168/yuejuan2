@@ -3,7 +3,7 @@ name = "edugrade-math-verification-worker"
 version = "0.1.0"
 description = "Restricted mathematical AST parser and symbolic verification service"
 requires-python = ">=3.11,<3.13"
-dependencies = ["sympy==1.14.0"]
+dependencies = ["edugrade-worker-runtime==0.1.0", "sympy==1.14.0"]
 
 [build-system]
 requires = ["setuptools==84.1.0"]

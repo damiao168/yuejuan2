@@ -13,18 +13,18 @@ import (
 
 func examBatch49Row(id, name, status string, revision int64) []driver.Value {
 	now := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
-	return []driver.Value{id, "tenant", "school", name, "math", "midterm_exam", float64(100), status, "ai_assisted", true, "manual", "actor", revision, now, now}
+	return []driver.Value{id, "tenant", examTestSchool, name, "math", "midterm_exam", float64(100), status, "ai_assisted", true, "manual", "actor", revision, now, now}
 }
 
 func examBatch49LockedSteps(status string) []examBatch29Step {
 	return []examBatch29Step{
-		{kind: "query", fragment: "FOR UPDATE", columns: 15, args: map[int]any{0: "tenant", 5: "exam"}, rows: [][]driver.Value{examBatch49Row("exam", "before", status, 9)}},
-		{kind: "query", fragment: "SELECT class_id::text FROM exam_class", columns: 1, args: map[int]any{0: "tenant", 1: "exam"}, rows: [][]driver.Value{{"class"}}},
+		{kind: "query", fragment: "FOR UPDATE", columns: 15, args: map[int]any{0: "tenant", 5: examTestID}, rows: [][]driver.Value{examBatch49Row(examTestID, "before", status, 9)}},
+		{kind: "query", fragment: "SELECT class_id::text FROM exam_class", columns: 1, args: map[int]any{0: "tenant", 1: examTestID}, rows: [][]driver.Value{{examTestClass}}},
 	}
 }
 
 func examBatch49SchoolStep() examBatch29Step {
-	return examBatch29Step{kind: "query", fragment: "FROM school", columns: 1, args: map[int]any{0: "tenant", 1: "school"}, rows: [][]driver.Value{{"school"}}}
+	return examBatch29Step{kind: "query", fragment: "FROM school", columns: 1, args: map[int]any{0: "tenant", 1: examTestSchool}, rows: [][]driver.Value{{examTestSchool}}}
 }
 
 func TestBatch49ExamUpdateFieldsKeepsChangedColumnAndArgumentOrder(t *testing.T) {
@@ -45,16 +45,16 @@ func TestBatch49ExamUpdateFieldsKeepsChangedColumnAndArgumentOrder(t *testing.T)
 func TestBatch49PostgresUpdateKeepsEquivalentFrozenRosterWithoutRefresh(t *testing.T) {
 	steps := append(examBatch49LockedSteps("ready"), examBatch49SchoolStep(), examBatch29Step{
 		kind: "query", fragment: "SET name = $3, revision = revision + 1, updated_at = now()", columns: 15,
-		args: map[int]any{0: "tenant", 1: "exam", 2: "after", 3: int64(9)}, rows: [][]driver.Value{examBatch49Row("exam", "after", "ready", 10)},
+		args: map[int]any{0: "tenant", 1: examTestID, 2: "after", 3: int64(9)}, rows: [][]driver.Value{examBatch49Row(examTestID, "after", "ready", 10)},
 	})
 	store, script := openExamBatch29Store(t, steps)
-	name, classes := "after", []string{"class", "class"}
-	got, err := store.UpdateExam(context.Background(), auth.AccessScope{TenantID: "tenant", TenantWide: true}, "exam", UpdateInput{Name: &name, ClassIDs: &classes, ExpectedRevision: 9})
+	name, classes := "after", []string{examTestClass, examTestClass}
+	got, err := store.UpdateExam(context.Background(), auth.AccessScope{TenantID: "tenant", TenantWide: true}, examTestID, UpdateInput{Name: &name, ClassIDs: &classes, ExpectedRevision: 9})
 	if err != nil || got.Name != name || got.Revision != 10 || got.Status != "ready" || !reflect.DeepEqual(got.ClassIDs, classes) {
 		t.Fatalf("update=%+v error=%v", got, err)
 	}
 	classes[0] = "mutated"
-	if got.ClassIDs[0] != "class" {
+	if got.ClassIDs[0] != examTestClass {
 		t.Fatal("returned class slice aliases caller input")
 	}
 	assertExamBatch29Script(t, script, "commit")
@@ -70,19 +70,23 @@ func TestBatch49PostgresUpdateRejectsBeforeRosterWrites(t *testing.T) {
 		late     bool
 		want     error
 	}{
-		{"stale before update", "draft", 8, []string{"class"}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, false, ErrRevisionConflict},
-		{"frozen roster", "ready", 9, []string{"other"}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, false, ErrCandidatesFrozen},
-		{"merged classes outside scope", "draft", 9, []string{"other"}, auth.AccessScope{TenantID: "tenant", ClassIDs: []string{"class"}}, false, ErrScopeForbidden},
-		{"stale update result", "draft", 9, []string{"class"}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, true, ErrRevisionConflict},
+		{"stale before update", "draft", 8, []string{examTestClass}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, false, ErrRevisionConflict},
+		{"frozen roster", "ready", 9, []string{examTestSubjectClass}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, false, ErrCandidatesFrozen},
+		{"merged classes outside scope", "draft", 9, []string{examTestSubjectClass}, auth.AccessScope{TenantID: "tenant", ClassIDs: []string{examTestClass}}, false, ErrScopeForbidden},
+		{"stale update result", "draft", 9, []string{examTestClass}, auth.AccessScope{TenantID: "tenant", TenantWide: true}, true, ErrRevisionConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := examBatch49LockedSteps(tc.status)
+			if !tc.scope.TenantWide {
+				// 授权班级必须确实传给锁定查询，脚本才能模拟命中原考试。
+				steps[0].args[4] = []string{examTestClass}
+			}
 			if tc.late {
-				steps = append(steps, examBatch49SchoolStep(), examBatch29Step{kind: "query", fragment: "UPDATE exam", columns: 15, args: map[int]any{0: "tenant", 1: "exam", 2: "after", 3: int64(9)}})
+				steps = append(steps, examBatch49SchoolStep(), examBatch29Step{kind: "query", fragment: "UPDATE exam", columns: 15, args: map[int]any{0: "tenant", 1: examTestID, 2: "after", 3: int64(9)}})
 			}
 			store, script := openExamBatch29Store(t, steps)
 			name := "after"
-			_, err := store.UpdateExam(context.Background(), tc.scope, "exam", UpdateInput{Name: &name, ClassIDs: &tc.classes, ExpectedRevision: tc.revision})
+			_, err := store.UpdateExam(context.Background(), tc.scope, examTestID, UpdateInput{Name: &name, ClassIDs: &tc.classes, ExpectedRevision: tc.revision})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("update error=%v, want %v", err, tc.want)
 			}

@@ -43,10 +43,11 @@ manual_override, created_at`
 
 type scanner interface{ Scan(...any) error }
 
-func scanBatch(r scanner) (Batch, error) {
+func scanBatch(r scanner, extra ...any) (Batch, error) {
 	var x Batch
 	var a, b sql.NullTime
-	err := r.Scan(&x.ID, &x.TenantID, &x.ExamID, &x.Name, &x.SourceType, &x.Status, &x.Revision, &x.OperatorID, &x.ScannerDevice, &x.FileCount, &x.PageCount, &x.SubmissionCount, &x.NormalCount, &x.ReviewCount, &x.FailedCount, &a, &b, &x.CreatedAt, &x.Purpose)
+	fields := []any{&x.ID, &x.TenantID, &x.ExamID, &x.Name, &x.SourceType, &x.Status, &x.Revision, &x.OperatorID, &x.ScannerDevice, &x.FileCount, &x.PageCount, &x.SubmissionCount, &x.NormalCount, &x.ReviewCount, &x.FailedCount, &a, &b, &x.CreatedAt, &x.Purpose}
+	err := r.Scan(append(fields, extra...)...)
 	if err != nil {
 		return Batch{}, mapNotFound(err)
 	}

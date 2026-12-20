@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
@@ -117,7 +118,8 @@ func e2eRunMathVerificationActivationScenario(t *testing.T, ctx context.Context,
 		}
 	}
 	check := mathunderstanding.MathVerification{ID: "solve-f1", FormulaID: "f1", StepID: "s1", Kind: "constraint", Status: "verified", ReasonCode: "solution_set_computed", Domain: "real", Engine: "sympy", EngineVersion: "1.14.0", RulesetVersion: "v1", Confidence: 1}
-	body := encode(map[string]any{"lease_token": lease, "duration_ms": 1, "artifact_id": parentID, "artifact_version": 1, "correction_revision": 0, "verifications": []mathunderstanding.MathVerification{check}})
+	callback := map[string]any{"lease_token": lease, "duration_ms": 1, "artifact_id": parentID, "artifact_version": 1, "correction_revision": 0, "verifications": []mathunderstanding.MathVerification{check}}
+	body := encode(callback)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/math-verification/tasks/"+task.ID+"/complete", bytes.NewReader(body))
 	req.SetPathValue("taskId", task.ID)
 	req = req.WithContext(auth.WithUser(req.Context(), auth.User{ID: actorID, TenantID: tenantID}))
@@ -131,7 +133,85 @@ func e2eRunMathVerificationActivationScenario(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatal(err)
 	}
-	e2eAssertMathVerificationActivationOutcome(t, ctx, fixture, state, mathVerificationRuntimeOutcome{Current: current, Task: storedTask, Recorder: rec}, scenario)
+	outcome := mathVerificationRuntimeOutcome{Current: current, Task: storedTask, Recorder: rec}
+	e2eAssertMathVerificationActivationOutcome(t, ctx, fixture, state, outcome, scenario)
+	if scenario != "invalid_lease" {
+		e2eAssertMathVerificationReplay(t, ctx, fixture, state, outcome, callback, encode)
+	}
+}
+
+func e2eAssertMathVerificationReplay(t *testing.T, ctx context.Context, fixture mathVerificationRuntimeFixture, state mathVerificationActivationScenario, outcome mathVerificationRuntimeOutcome, callback map[string]any, encode func(any) []byte) {
+	t.Helper()
+	db, task := fixture.DB, outcome.Task
+	// 模拟回调响应丢失，并让新的裁切清除当前指针。历史产物仍在，重试须返回第一次的 is_current。
+	if _, err := db.ExecContext(ctx, `UPDATE answer_segment SET crop_sha256='sha256:replacement-crop' WHERE id=$1`, state.SegmentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE math_understanding_artifact SET is_current=false WHERE id=$1`, outcome.Current.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE agent_worker_task SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 重建路由处理器，从持久任务和来源表取回结果，生产租约中间件只对完成路由承认历史租约。
+	runtime := workerruntime.NewPostgresStore(db)
+	artifacts := mathunderstanding.NewPostgresStore(db)
+	handler := mathunderstanding.NewHandler(artifacts, mathunderstanding.NewPostgresCorrectionStore(db, artifacts), nil, nil, nil).WithRuntime(runtime)
+	mux := http.NewServeMux()
+	mathunderstanding.RegisterRuntimeRoutes(mux, handler, func(next http.HandlerFunc) http.Handler {
+		return auth.RequireServiceUser(workerruntime.TaskScope(runtime)(next))
+	}, func(next http.HandlerFunc) http.Handler {
+		return auth.RequireServiceUser(workerruntime.TaskCompletionScope(runtime)(next))
+	})
+	request := func(method, operation, instance string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/internal/math-verification/tasks/"+task.ID+"/"+operation, bytes.NewReader(body))
+		req.Header.Set(workerruntime.TaskIDHeader, task.ID)
+		req.Header.Set(workerruntime.TaskLeaseHeader, task.LeaseToken)
+		req.Header.Set(workerruntime.WorkerServiceHeader, task.WorkerService)
+		req.Header.Set(workerruntime.WorkerInstanceIDHeader, instance)
+		req = req.WithContext(auth.WithUser(req.Context(), auth.User{ID: state.ActorID, TenantID: state.TenantID, Roles: []string{auth.RoleOCRWorker}}))
+		replay := httptest.NewRecorder()
+		mux.ServeHTTP(replay, req)
+		return replay
+	}
+	callback["duration_ms"] = 99
+	replay := request(http.MethodPost, "complete", task.WorkerInstanceID, encode(callback))
+	if replay.Code != http.StatusOK || replay.Body.String() != outcome.Recorder.Body.String() {
+		t.Fatalf("completion did not return original response: status=%d body=%s want=%s", replay.Code, replay.Body.String(), outcome.Recorder.Body.String())
+	}
+	for _, attempt := range []struct {
+		method, operation, instance string
+	}{
+		{http.MethodPost, "complete", "other-instance"},
+		{http.MethodGet, "input", task.WorkerInstanceID},
+		{http.MethodPost, "failure", task.WorkerInstanceID},
+		{http.MethodPost, "fail", task.WorkerInstanceID},
+	} {
+		denied := request(attempt.method, attempt.operation, attempt.instance, encode(callback))
+		if denied.Code != http.StatusForbidden {
+			t.Errorf("%s with historical lease returned %d: %s", attempt.operation, denied.Code, denied.Body.String())
+		}
+	}
+	callback["lease_token"] = "wrong-body-lease"
+	if denied := request(http.MethodPost, "complete", task.WorkerInstanceID, encode(callback)); denied.Code != http.StatusForbidden {
+		t.Errorf("completion with mismatched body lease returned %d: %s", denied.Code, denied.Body.String())
+	}
+	callback["lease_token"] = task.LeaseToken
+	check := callback["verifications"].([]mathunderstanding.MathVerification)[0]
+	check.ReasonCode = "different_result"
+	callback["verifications"] = []mathunderstanding.MathVerification{check}
+	if denied := request(http.MethodPost, "complete", task.WorkerInstanceID, encode(callback)); denied.Code != http.StatusConflict {
+		t.Errorf("different result returned %d: %s", denied.Code, denied.Body.String())
+	}
+	historical, err := artifacts.GetArtifact(ctx, task.TenantID, outcome.Current.ID)
+	if err != nil || historical.IsCurrent {
+		t.Fatalf("completion replay reactivated evidence: %#v %v", historical, err)
+	}
+	stored, err := runtime.Get(ctx, task.TenantID, task.ID)
+	task.LeaseExpiresAt = stored.LeaseExpiresAt
+	if err != nil || !reflect.DeepEqual(stored, task) {
+		t.Fatalf("completion replay changed accepted task: %#v %v", stored, err)
+	}
 }
 
 // 同一场景先建立租户、答案和不可变识别产物；原 JSON 编码闭包继续用于随后的完成回调。

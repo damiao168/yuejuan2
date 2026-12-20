@@ -1,53 +1,26 @@
-export interface AuthUser {
-  id: string;
-  tenant_id: string;
-  tenant_code: string;
-  username: string;
-  display_name: string;
-  status: string;
-  roles: string[];
-  permissions: string[];
-  data_scope: Record<string, unknown>;
-}
+import type {
+  AuthTokenResponse, AuthUser as ApiAuthUser, ExamSessionChild, ObjectiveGradePoint,
+  ReviewCommandRubricSelection, ReviewTask as ApiReviewTask,
+} from "@edugrade/sdk";
 
-export interface LoginResult {
+export type AuthUser = Pick<ApiAuthUser,
+  "id" | "tenant_id" | "tenant_code" | "username" | "display_name" | "status" | "roles" | "permissions" | "data_scope"
+>;
+
+export type LoginResult = Pick<AuthTokenResponse, "access_token" | "expires_at"> & {
   token_type: string;
-  access_token: string;
-  expires_at: string;
   user: AuthUser;
-}
+};
 
-export interface ReviewTask {
-  id: string;
-  revision: number;
-  exam_id: string;
-  question_id: string;
-  question_no: string;
-  answer_segment_id: string;
-  submission_id: string;
-  anonymous_code: string;
-  source: string;
-  status: string;
-  priority: number;
-  assigned_to?: string;
-  grade_round?: string;
-  due_at?: string;
-  created_at: string;
-  updated_at?: string;
-}
+// 旧离线包可能缺少轮次和更新时间，读取时沿用原有可选字段。
+export type ReviewTask = Pick<ApiReviewTask,
+  "id" | "revision" | "exam_id" | "question_id" | "question_no" | "answer_segment_id" | "submission_id"
+  | "anonymous_code" | "source" | "status" | "priority" | "assigned_to" | "due_at" | "created_at"
+> & Partial<Pick<ApiReviewTask, "grade_round" | "updated_at">>;
 
-export interface Exam {
-  id: string;
-  tenant_id: string;
-  school_id: string;
-  name: string;
-  subject: string;
-  exam_type: string;
-  total_score: number;
-  status: string;
-  grading_mode: string;
-  created_at?: string;
-}
+export type Exam = Pick<ExamSessionChild,
+  "id" | "tenant_id" | "school_id" | "name" | "subject" | "exam_type" | "total_score" | "status" | "grading_mode"
+> & Partial<Pick<ExamSessionChild, "created_at">>;
 
 export interface FileAsset {
   id: string;
@@ -90,32 +63,6 @@ export interface AnswerSegment {
   created_at: string;
 }
 
-export interface OcrResult {
-  id: string;
-  tenant_id: string;
-  ocr_task_id: string;
-  submission_id: string;
-  submission_page_id: string;
-  text: string;
-  bbox: number[];
-  confidence: number;
-  ocr_engine: string;
-  ocr_version: string;
-  created_at: string;
-}
-
-export interface OcrTask {
-  id: string;
-  tenant_id: string;
-  submission_id: string;
-  status: string;
-  engine: string;
-  engine_version: string;
-  result_count: number;
-  results?: OcrResult[];
-  created_at: string;
-}
-
 export interface RubricPoint {
   id: string;
   description: string;
@@ -146,11 +93,7 @@ export interface Question {
   rubric?: Rubric;
 }
 
-export interface PointResult {
-  code: string;
-  label: string;
-  score: number;
-}
+export type PointResult = Pick<ObjectiveGradePoint, "code" | "label" | "score">;
 
 export interface AiGrade {
   id: string;
@@ -169,26 +112,7 @@ export interface AiGrade {
   created_at: string;
 }
 
-export interface RubricSelection {
-  point_id: string;
-  score: number;
-}
-
-export interface HumanGrade {
-  id: string;
-  tenant_id: string;
-  review_task_id: string;
-  answer_segment_id: string;
-  reviewer_id: string;
-  score: number;
-  max_score: number;
-  rubric_selections: RubricSelection[];
-  comments?: string;
-  private_note?: string;
-  student_feedback?: string;
-  reason?: string;
-  created_at: string;
-}
+export type RubricSelection = ReviewCommandRubricSelection;
 
 export interface OfflineTaskPackage {
   task: ReviewTask;
@@ -253,15 +177,7 @@ export interface OfflineGradeCommand {
   payload: import("./api/review").SubmitHumanGradePayload;
 }
 
-export interface SubmissionQualityIssue {
-  code: string;
-  message: string;
-}
-
-export interface SubmissionQualityResult {
-  valid: boolean;
-  issues: SubmissionQualityIssue[];
-}
+export type { SubmissionQualityIssue, SubmissionQualityResult } from "@edugrade/sdk";
 
 export type WorkspaceKey = "connect" | "tasks" | "scan" | "offline" | "sync" | "diagnostics" | "logs";
 
@@ -345,35 +261,7 @@ export interface LocalCacheSecurityStatus {
   issues: LocalCacheSecurityIssue[];
 }
 
-export interface DependencyStatus {
-  name: string;
-  status: "ok" | "error" | "not_configured";
-  error?: string;
-  detail?: string;
-  duration_ms: number;
-  checked_at: string;
-}
-
-export interface SystemStatus {
-  status: "healthy" | "degraded";
-  service: string;
-  environment: string;
-  version: string;
-  started_at: string;
-  generated_at: string;
-  uptime_sec: number;
-  dependencies: DependencyStatus[];
-  observability: {
-    log_format: string;
-    system_log_stream: string;
-    audit_log_stream: string;
-    request_id_header: string;
-    trace_id_header: string;
-    slow_request_threshold_ms: number;
-    slow_query_log: string;
-    sensitive_log_policy: string;
-  };
-}
+export type { SystemDependencyStatus as DependencyStatus, SystemStatusResponse as SystemStatus } from "@edugrade/sdk";
 
 export interface LocalLogEntry {
   id: string;

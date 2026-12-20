@@ -1,12 +1,15 @@
-//! 本机离线授权只保存最近一次在线确认的身份和有限有效期。
+//! 本机离线授权按账号保存在线确认的身份和有限有效期。
 //! 授权与账号密钥均留在当前 Windows 用户的凭据库；解锁不会恢复网络访问令牌。
+use super::paths::scope_path_component;
+#[cfg(windows)]
 use super::paths::{
-    active_scope_path_component, bind_scope_with_expiry, scope_path_component, with_session,
+    active_scope_path_component, bind_offline_scope, clear_scope_with_cleanup, with_online_session,
+    with_operation, with_session,
 };
+use crate::desktop_accounts::DesktopAccountScope;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
-use zeroize::Zeroize;
+use tauri::AppHandle;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +25,16 @@ pub struct OfflineAccess {
 }
 
 impl OfflineAccess {
-    fn validate_identity(
+    #[cfg(windows)]
+    pub(crate) fn scope(&self) -> DesktopAccountScope {
+        DesktopAccountScope {
+            server: self.server.clone(),
+            tenant_id: self.tenant_id.clone(),
+            actor_id: self.actor_id.clone(),
+        }
+    }
+
+    pub(crate) fn validate_identity(
         &self,
         server: &str,
         tenant_id: &str,
@@ -35,7 +47,7 @@ impl OfflineAccess {
         }
         Ok(())
     }
-    fn validate_at(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+    pub(crate) fn validate_at(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
         scope_path_component(&self.server, &self.tenant_id, &self.actor_id)?;
         crate::validate_server_url(&self.server)?;
         for value in [&self.tenant_code, &self.username, &self.display_name] {
@@ -63,7 +75,11 @@ impl OfflineAccess {
     }
 }
 
-pub fn authorize(session_id: &str, mut access: OfflineAccess) -> Result<OfflineAccess, String> {
+pub(crate) fn authorize(
+    app: AppHandle,
+    session_id: &str,
+    mut access: OfflineAccess,
+) -> Result<OfflineAccess, String> {
     let now = Utc::now();
     let requested = DateTime::parse_from_rfc3339(&access.expires_at)
         .map_err(|_| "登录有效期无效。")?
@@ -72,98 +88,83 @@ pub fn authorize(session_id: &str, mut access: OfflineAccess) -> Result<OfflineA
     // 本机授权不超过这次在线登录的服务端有效期，并另设七天上限；不能因离线解锁而续期。
     access.expires_at = requested.min(now + Duration::days(7)).to_rfc3339();
     access.validate_at(now)?;
-    with_session(session_id, || {
-        if active_scope_path_component()?
-            != scope_path_component(&access.server, &access.tenant_id, &access.actor_id)?
-        {
-            return Err("登录身份已变化，未建立本机离线授权。".into());
-        }
-        write_access(&access)
-    })?;
-    Ok(access)
-}
-
-pub fn read_access() -> Result<Option<OfflineAccess>, String> {
-    let access = read_stored_access()?;
-    if let Some(value) = &access {
-        value.validate_at(Utc::now())?;
-    }
-    Ok(access)
-}
-
-pub fn unlock(
-    server: &str,
-    tenant_id: &str,
-    actor_id: &str,
-) -> Result<(String, OfflineAccess), String> {
-    let access =
-        read_access()?.ok_or("当前 Windows 用户没有有效本机离线授权，请先联网登录并启用。")?;
-    access.validate_identity(server, tenant_id, actor_id)?;
-    let until = access.validate_at(Utc::now())?;
-    let lease = bind_scope_with_expiry(
-        &access.server,
-        &access.tenant_id,
-        &access.actor_id,
-        Some(until),
-    )?;
-    Ok((lease, access))
-}
-
-#[cfg(windows)]
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(
-        "com.edugrade.enterprise.desktop",
-        "desktop-local-offline-access-v1",
-    )
-    .map_err(|error| error.to_string())
-}
-#[cfg(windows)]
-fn write_access(access: &OfflineAccess) -> Result<(), String> {
-    write_access_at(&entry()?, access)
-}
-#[cfg(windows)]
-fn write_access_at(entry: &keyring::Entry, access: &OfflineAccess) -> Result<(), String> {
-    let mut json = serde_json::to_string(access).map_err(|error| error.to_string())?;
-    let result = entry.set_password(&json).map_err(|error| error.to_string());
-    json.zeroize();
-    result
-}
-#[cfg(not(windows))]
-fn write_access(_access: &OfflineAccess) -> Result<(), String> {
-    Err("本机离线授权仅支持 Windows 系统凭据库。".into())
-}
-#[cfg(windows)]
-fn read_stored_access() -> Result<Option<OfflineAccess>, String> {
-    read_access_at(&entry()?)
-}
-#[cfg(windows)]
-fn read_access_at(entry: &keyring::Entry) -> Result<Option<OfflineAccess>, String> {
-    let mut json = match entry.get_password() {
-        Ok(value) => value,
-        Err(keyring::Error::NoEntry) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let result = serde_json::from_str(&json)
-        .map(Some)
-        .map_err(|_| "本机离线授权损坏，请联网登录后重建。".into());
-    json.zeroize();
-    result
-}
-#[cfg(not(windows))]
-fn read_stored_access() -> Result<Option<OfflineAccess>, String> {
-    Err("本机离线授权仅支持 Windows 系统凭据库。".into())
-}
-pub fn revoke() -> Result<(), String> {
     #[cfg(windows)]
     {
-        match entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        with_online_session(session_id, || {
+            if active_scope_path_component()? != access.scope().key()? {
+                return Err("登录身份已变化，未建立本机离线授权。".into());
+            }
+            crate::desktop_accounts::open(&app)?.write_grant(&access)
+        })?;
+        return Ok(access);
     }
     #[cfg(not(windows))]
     {
-        Err("本机离线授权仅支持 Windows 系统凭据库。".into())
+        let _ = (app, session_id);
+        Err(crate::desktop_accounts::UNAVAILABLE.into())
+    }
+}
+
+pub(crate) fn unlock(
+    app: AppHandle,
+    scope: DesktopAccountScope,
+) -> Result<(String, OfflineAccess), String> {
+    #[cfg(windows)]
+    {
+        return bind_offline_scope(scope.key()?, || {
+            let access = crate::desktop_accounts::open(&app)?
+                .read_grant(&scope)?
+                .ok_or("所选账号没有有效本机离线授权，请先联网登录并启用。")?;
+            Ok((access.validate_at(Utc::now())?, access))
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, scope);
+        Err(crate::desktop_accounts::UNAVAILABLE.into())
+    }
+}
+
+pub(crate) fn revoke(
+    app: AppHandle,
+    scope: DesktopAccountScope,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let delete = || crate::desktop_accounts::open(&app)?.delete_grant(&scope);
+        return match session_id {
+            Some(id) => with_session(&id, || {
+                if active_scope_path_component()? != scope.key()? {
+                    return Err("登录身份已变化，未撤销本机离线授权。".into());
+                }
+                delete()
+            }),
+            None => with_operation(delete),
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, scope, session_id);
+        Err(crate::desktop_accounts::UNAVAILABLE.into())
+    }
+}
+
+pub(crate) fn clear_for_logout(
+    app: AppHandle,
+    scope: DesktopAccountScope,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        clear_scope_with_cleanup(session_id.as_deref(), &scope.key()?, || {
+            crate::desktop_accounts::open(&app)?.delete_grant(&scope)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, scope, session_id);
+        super::clear_session()
     }
 }
 
@@ -225,35 +226,5 @@ mod tests {
                 "33333333-3333-3333-3333-333333333333"
             )
             .is_err());
-    }
-    #[cfg(windows)]
-    #[test]
-    fn windows_credentials_recover_valid_identity_after_memory_is_dropped() {
-        // 使用独立临时凭据条目，验证真实 Windows 读回；不接触教师已有授权或密码。
-        struct Fixture(keyring::Entry);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = self.0.delete_credential();
-            }
-        }
-        let fixture = Fixture(
-            keyring::Entry::new(
-                "com.edugrade.enterprise.desktop.tests",
-                &uuid::Uuid::new_v4().to_string(),
-            )
-            .expect("test entry"),
-        );
-        let value = access(Utc::now());
-        let actor = value.actor_id.clone();
-        write_access_at(&fixture.0, &value).expect("write isolated Windows credential");
-        drop(value);
-        let recovered = read_access_at(&fixture.0)
-            .expect("read isolated credential")
-            .expect("authorized identity");
-        assert_eq!(recovered.actor_id, actor);
-        assert!(recovered.validate_at(Utc::now()).is_ok());
-        assert!(!serde_json::to_string(&recovered)
-            .expect("identity JSON")
-            .contains("access_token"));
     }
 }

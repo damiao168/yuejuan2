@@ -16,8 +16,8 @@ export function buildAnswerGroups(examId: string, questionId: string) {
   return answerGroupApi.buildAnswerGroups({ path: { examId, questionId }, body: {} });
 }
 
-export function listAnswerGroups(examId: string, questionId: string) {
-  return answerGroupApi.listAnswerGroups({ path: { examId, questionId } });
+export function listAnswerGroupSummaries(examId: string, questionId: string, cursor = "") {
+  return answerGroupApi.listAnswerGroupSummaries({ path: { examId, questionId }, query: { cursor: cursor || undefined } });
 }
 
 export function getAnswerGroupMetrics(examId: string, questionId: string) {

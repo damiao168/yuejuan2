@@ -326,7 +326,7 @@ func TestManagedTextProbeNeverFallsBackToStructuredRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	handler := NewHandler(store, nil, nil, testBaseline()).WithManagedAPIProber(generatedOnlyManagedProber{calls: &calls})
+	handler := NewHandler(store, nil, nil).WithManagedAPIProber(generatedOnlyManagedProber{calls: &calls})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/platform/model-api-configs/"+item.ID+"/probe?tenant_id="+tenant+"&mode=text", nil)
 	request.SetPathValue("id", item.ID)
 	request = request.WithContext(auth.WithUser(request.Context(), auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}))
@@ -371,7 +371,7 @@ func TestManagedProbeHandlerDispatchesIndependentModesAndLegacyAlias(t *testing.
 				t.Fatal(err)
 			}
 			prober := &independentManagedModeProber{}
-			handler := NewHandler(store, nil, nil, testBaseline()).WithManagedAPIProber(prober)
+			handler := NewHandler(store, nil, nil).WithManagedAPIProber(prober)
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/platform/model-api-configs/"+item.ID+"/probe?tenant_id="+tenant+"&mode="+mode+"&force=true", nil)
 			request.SetPathValue("id", item.ID)
 			request = request.WithContext(auth.WithUser(request.Context(), auth.User{ID: "actor", TenantID: auth.PlatformTenantID, Permissions: []string{"model:provider:manage"}}))

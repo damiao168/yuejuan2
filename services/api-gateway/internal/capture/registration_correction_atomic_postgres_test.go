@@ -84,6 +84,16 @@ END $$`)
 		}
 	}
 
+	// 历史 BBox 是 JSONB，库允许坐标数组，但应用的恢复结构要求对象。
+	const setOriginalBBox = `UPDATE answer_segment SET bbox=$3::jsonb WHERE tenant_id=$1 AND question_id=$2`
+	exec(setOriginalBBox, tenant, question, `[0.1,0.2,0.3,0.4]`)
+	damaged := readFacts()
+	_, err = store.ApplyRegistrationCorrection(ctx, tenant, correction, actor, RegistrationCorrectionDecisionInput{Revision: 1, Reason: "reviewed corrected page"})
+	var typeError *json.UnmarshalTypeError
+	if !errors.As(err, &typeError) || readFacts() != damaged {
+		t.Fatalf("expected an unreadable rollback snapshot to stop apply with original facts intact, got %v", err)
+	}
+	exec(setOriginalBBox, tenant, question, `{"x":0.1,"y":0.2,"width":0.3,"height":0.4}`)
 	before := readFacts()
 	setAuditFailure()
 	_, err = store.ApplyRegistrationCorrection(ctx, tenant, correction, actor, RegistrationCorrectionDecisionInput{Revision: 1, Reason: "reviewed corrected page"})
@@ -108,6 +118,18 @@ WHERE s.tenant_id=$1 AND s.question_id=$2`, tenant, question, baseRun).Scan(&cur
 	if _, err := store.UndoRegistrationCorrection(ctx, tenant, correction, actor, RegistrationCorrectionDecisionInput{Revision: 1, Reason: "undo reviewed correction"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale undo revision accepted: %v", err)
 	}
+	var savedSnapshot string
+	if err := db.QueryRowContext(ctx, `SELECT previous_registration_snapshot::text FROM page_registration_correction WHERE tenant_id=$1 AND id=$2`, tenant, correction).Scan(&savedSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	const setRollbackSnapshot = `UPDATE page_registration_correction SET previous_registration_snapshot=$3::jsonb WHERE tenant_id=$1 AND id=$2`
+	exec(setRollbackSnapshot, tenant, correction, `{"page_status":"needs_review","base_processing_status":"completed"}`)
+	damaged = readFacts()
+	_, err = store.UndoRegistrationCorrection(ctx, tenant, correction, actor, RegistrationCorrectionDecisionInput{Revision: 2, Reason: "undo reviewed correction"})
+	if !errors.Is(err, ErrInvalidInput) || readFacts() != damaged {
+		t.Fatalf("expected a missing rollback snapshot field to stop undo with applied facts intact, got %v", err)
+	}
+	exec(setRollbackSnapshot, tenant, correction, savedSnapshot)
 	setAuditFailure()
 	_, err = store.UndoRegistrationCorrection(ctx, tenant, correction, actor, RegistrationCorrectionDecisionInput{Revision: 2, Reason: "undo reviewed correction"})
 	assertAuditFailure(err)

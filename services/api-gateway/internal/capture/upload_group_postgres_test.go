@@ -202,4 +202,37 @@ func TestPostgresCaptureUploadGrouping(t *testing.T) {
 			t.Fatalf("group settings changed: %v", err)
 		}
 	})
+	t.Run("file registration replay keeps nullable group identity", func(t *testing.T) {
+		batch, group := newBatch(), uuid.NewString()
+		for _, initialGroup := range []string{"", group} {
+			asset := FileAssetSnapshot{ID: uuid.NewString(), SizeBytes: 100, SHA256: uuid.NewString(), OriginalName: "scan.png", ContentType: "image/png"}
+			input := RegisterFileInput{FileAssetID: asset.ID, IdempotencyKey: uuid.NewString(), UploadGroupID: initialGroup}
+			if initialGroup != "" {
+				input.UploadGroupFileCount, input.UploadGroupFileIndex, input.PagesPerStudent = 1, 1, 1
+			}
+			first, err := store.RegisterFile(ctx, tenant, batch, actor, input, asset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay := input
+			if initialGroup != "" {
+				replay.UploadGroupID = "{" + initialGroup + "}"
+			}
+			if got, err := store.RegisterFile(ctx, tenant, batch, actor, replay, asset); err != nil || got.ID != first.ID || got.UploadGroupID != initialGroup {
+				t.Fatalf("registration replay returned file=%+v error=%v, want file %s with group %q", got, err, first.ID, initialGroup)
+			}
+			// 同一个命令改为有组或无组时，空值和真实 UUID 必须判为不同。
+			changed := input
+			if initialGroup == "" {
+				changed.UploadGroupID = uuid.NewString()
+				changed.UploadGroupFileCount, changed.UploadGroupFileIndex, changed.PagesPerStudent = 1, 1, 1
+			} else {
+				changed.UploadGroupID = ""
+				changed.UploadGroupFileCount, changed.UploadGroupFileIndex, changed.PagesPerStudent = 0, 0, 0
+			}
+			if _, err := store.RegisterFile(ctx, tenant, batch, actor, changed, asset); err != ErrConflict {
+				t.Fatalf("registration changed group from %q to %q, error=%v want ErrConflict", initialGroup, changed.UploadGroupID, err)
+			}
+		}
+	})
 }

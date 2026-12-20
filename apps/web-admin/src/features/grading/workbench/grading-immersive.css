@@ -11,6 +11,11 @@
   background: #eef1f5;
 }
 
+/* 答卷缺页时，标题和处理提示都必须在阅卷面板的浅灰背景上可读。 */
+.immersive-workspace .answer-panel [data-page-state="empty"] :is(.ant-empty-description, .muted) {
+  color: #475467;
+}
+
 .immersive-workspace .grading-overview {
   gap: 8px;
   padding: 8px 12px;

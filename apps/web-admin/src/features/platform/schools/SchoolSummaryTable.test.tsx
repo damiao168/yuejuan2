@@ -6,7 +6,7 @@ import type { PlatformSchoolSummary } from "../../../api/platformSchools";
 import { SchoolSummaryTable } from "./SchoolSummaryTable";
 
 vi.mock("antd", () => ({ App: { useApp: () => ({ modal: { confirm: vi.fn() } }) } }));
-vi.mock("../../../components/ResponsiveTable", () => ({
+vi.mock("../../../components/common/ResponsiveTable", () => ({
   ResponsiveTable: ({ dataSource, onRow }: {
     dataSource: PlatformSchoolSummary[];
     onRow: (record: PlatformSchoolSummary) => { onClick: MouseEventHandler<HTMLElement> };

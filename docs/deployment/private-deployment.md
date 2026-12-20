@@ -1,24 +1,21 @@
 # 私有化部署说明
 
-当前可执行的 Compose 预生产操作以 [预生产部署 Runbook](preproduction-runbook.md) 为准；本文只保留目标拓扑和产品边界。
+本文说明私有化部署的默认拓扑和可选组件。启动、升级及恢复步骤见[预生产部署手册](preproduction-runbook.md)。
 
-## 推荐拓扑
+## 默认 Compose 拓扑
 
 ```text
-Web Admin / Desktop Client
- -> API Gateway
- -> Auth / Tenant / Exam / Paper / Submission / Grading / Report / Appeal / Audit Services
- -> PostgreSQL / Redis / MinIO / Qdrant / OpenSearch / ClickHouse
- -> FastAPI AI Services
+浏览器 / 桌面客户端 -> nginx -> web-admin / api-gateway
+api-gateway -> PostgreSQL / Redis / MinIO
+edugrade-worker -> PostgreSQL / MinIO / 内网 grading-agent
 ```
 
-## 起步依赖
+## 服务职责
 
-- PostgreSQL：核心业务数据。
-- Redis：缓存、锁、任务状态。
-- MinIO：答卷图片、PDF、附件。
-- Qdrant：样例库、相似答案检索。
-- OpenSearch 或 Loki：日志查询。
+- PostgreSQL 保存核心业务数据、登录会话、后台任务及其租约。
+- Redis 为登录尝试、微信入口和公开学校名称查询提供跨实例限流，网关就绪检查报告 Redis 可用性。
+- MinIO 保存答卷图片、PDF 和附件。
+- Qdrant 通过 `vector-search` profile 显式启用。网关仅在配置 URL 后检查其健康，向量业务读写仍待接入。配置见 [Compose 可选向量服务](../../infra/docker-compose/README.md#可选向量服务)。
 
 ## 企业要求
 

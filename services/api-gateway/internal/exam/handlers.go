@@ -59,25 +59,14 @@ func (h *Handler) CreateExamSession(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	// HTTP 重放缓存与业务恢复回执必须使用同一命令键，避免产生两套操作身份。
-	headerCommandID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if input.CommandID == "" {
-		input.CommandID = headerCommandID
-	} else if headerCommandID != "" && input.CommandID != headerCommandID {
-		httpx.Error(w, r, http.StatusBadRequest, "invalid_exam_session", "command_id 必须与 Idempotency-Key 一致")
+	if err := input.bindCommandID(strings.TrimSpace(r.Header.Get("Idempotency-Key"))); err != nil {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_exam_session", err.Error())
 		return
 	}
 	if input.CommandID != "" {
 		w.Header().Set(httpx.CommandIDHeader, input.CommandID)
 	}
-	// 资料模式只建立考试信息；即使浏览器留有旧模板草稿，也不能生成预设占位题。
-	if input.CreationMode == "materials" || input.CreationMode == "quick" {
-		input.TemplateID = ""
-		for i := range input.Subjects {
-			input.Subjects[i].Sections = nil
-		}
-	}
-	if err := validateCreateSession(input); err != nil {
+	if err := input.normalizeAndValidate(); err != nil {
 		httpx.Error(w, r, http.StatusBadRequest, "invalid_exam_session", err.Error())
 		return
 	}
@@ -88,6 +77,85 @@ func (h *Handler) CreateExamSession(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditAction(r, "exam_session.created", "exam_session", out.ID, "create multi-subject exam session")
 	httpx.JSON(w, http.StatusCreated, map[string]any{"exam_session": out})
+}
+
+// ExamSessionCommandRequestHash 用与创建入口相同的规则从已保存的 JSON 重建业务指纹。
+// 传输指纹还绑定路由和授权，不能直接与场次的业务指纹比较。
+func ExamSessionCommandRequestHash(commandID string, body []byte) (string, error) {
+	var input CreateSessionInput
+	if err := json.Unmarshal(body, &input); err != nil {
+		return "", err
+	}
+	if err := input.bindCommandID(commandID); err != nil {
+		return "", err
+	}
+	if err := input.normalizeAndValidate(); err != nil {
+		return "", err
+	}
+	return examSessionCommandHash(input)
+}
+
+// HTTP 重放缓存与业务恢复回执必须使用同一命令键，避免产生两套操作身份。
+func (input *CreateSessionInput) bindCommandID(headerCommandID string) error {
+	if input.CommandID == "" {
+		input.CommandID = headerCommandID
+	} else if headerCommandID != "" && input.CommandID != headerCommandID {
+		return errors.New("command_id 必须与 Idempotency-Key 一致")
+	}
+	return nil
+}
+
+func (input *CreateSessionInput) normalizeAndValidate() error {
+	// 资料模式只建立考试信息；即使浏览器留有旧模板草稿，也不能生成预设占位题。
+	if input.CreationMode == "materials" || input.CreationMode == "quick" {
+		input.TemplateID = ""
+		for i := range input.Subjects {
+			input.Subjects[i].Sections = nil
+		}
+	}
+	return validateCreateSession(*input)
+}
+
+// AuthorizeSessionReplay 在传输层返回既有成功结果前，独立核对当前场次和旧回执中的全部班级。
+// 场次可能改班或转入复核，已匹配的请求指纹不能证明旧结果仍可交付。
+func (h *Handler) AuthorizeSessionReplay(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	if r.Pattern != ExamSessionCommandRoute || status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	scope, ok := mustAccessScope(w, r)
+	if !ok {
+		return false
+	}
+	user := mustUser(r)
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	var cached struct {
+		Session ExamSession `json:"exam_session"`
+	}
+	var input CreateSessionInput
+	if json.Unmarshal(body, &cached) != nil || cached.Session.ID == "" || cached.Session.CreatedBy != user.ID ||
+		r.Body == nil || json.NewDecoder(r.Body).Decode(&input) != nil || input.bindCommandID(key) != nil {
+		writeStoreError(w, r, ErrCommandConflict)
+		return false
+	}
+	if !canCreateSession(scope, input) || !canRecoverSession(scope, cached.Session) {
+		writeStoreError(w, r, ErrScopeForbidden)
+		return false
+	}
+	store, ok := h.store.(SessionCommandStore)
+	if !ok {
+		httpx.Error(w, r, http.StatusServiceUnavailable, "exam_session_command_recovery_unavailable", "考试创建命令恢复服务未配置")
+		return false
+	}
+	current, err := store.RecoverExamSessionCommand(r.Context(), scope, user.ID, key)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return false
+	}
+	if current.Status != "succeeded" || current.Session == nil || current.Session.ID != cached.Session.ID {
+		writeStoreError(w, r, ErrCommandConflict)
+		return false
+	}
+	return true
 }
 
 func (h *Handler) RecoverExamSessionCommand(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,15 @@ func TestGradeSettlementPipelineSubjectivePolicies(t *testing.T) {
 		assertSubjectiveInvalidOutputSettlement(t, input)
 	})
 
+	t.Run("mock cannot award more after deriving score", func(t *testing.T) {
+		output := validServiceOutput()
+		output.MatchedPoints[0].Score = input.Context.Question.Score + 0.01
+		err := NewGradeSettlementPipeline(nil, nil).Settle(t.Context(), input, &output)
+		if !errors.Is(err, ErrGradeOutputValidation) || !errors.Is(err, ErrInvalidModelOutput) {
+			t.Fatalf("mock score exceeded the frozen question maximum: %#v, err=%v", output, err)
+		}
+	})
+
 	t.Run("prompt injection", func(t *testing.T) {
 		assertSubjectivePromptInjectionSettlement(t, input)
 	})

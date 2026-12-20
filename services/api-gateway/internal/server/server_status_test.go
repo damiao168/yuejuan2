@@ -82,7 +82,7 @@ func TestSystemStatusIncludesDependencyAndObservabilityState(t *testing.T) {
 }
 
 func TestSystemStatusReportsIdleOCRWorkerAsOnline(t *testing.T) {
-	router := NewRouter(testConfig(), logger.New(io.Discard, "error"), nil, testWorkerAuthStore(t, []string{"system:read", "ocr:manage"}), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
+	router := NewRouter(testConfig(), logger.New(io.Discard, "error"), nil, testWorkerAuthStore(t, []string{"system:read", "worker:execute"}), org.NewMemoryStore(), exam.NewMemoryStore(), paper.NewMemoryStore())
 	token := serverWorkerLogin(t, router)
 
 	claimReq := httptest.NewRequest(http.MethodPost, "/api/v1/internal/worker/tasks/claim", strings.NewReader(`{"queue_name":"ocr","worker_service":"ocr-worker","worker_instance_id":"ocr-idle-1","limit":1,"lease_seconds":300}`))

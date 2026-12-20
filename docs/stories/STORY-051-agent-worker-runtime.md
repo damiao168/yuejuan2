@@ -413,8 +413,12 @@ complete 必须：
 ### 失败任务
 
 ```text
-POST /api/v1/internal/worker/tasks/{taskId}/fail
+POST /api/v1/internal/worker/tasks/{taskId}/failure
 ```
+
+通用运行时、采集文件、页面配准、模板匹配、OCR 和数学验证的 Worker 失败回调均使用 `/failure`。
+其旧 `/fail` 路由仍供升级期间使用，并已在 OpenAPI 中标记弃用。各入口保留相同的 Worker 权限和租约约束。
+生产和预发的通用运行时失败回调要求 `Idempotency-Key`。两种路径拼写使用同一份收据，重试时保留幂等键和请求内容。
 
 请求字段：
 

@@ -3,11 +3,15 @@ package modelgovernance
 import (
 	"context"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
+	"edugrade-enterprise/services/api-gateway/internal/modelprovider"
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // ManagedAPIProbeObserver 只接收类别和耗时；实现不得将模型名、端点 URL 或凭据值作为指标标签。
@@ -43,7 +47,8 @@ func (h *Handler) recordManagedProbeUsage(ctx context.Context, tenantID string, 
 	if usageRequestID == "" {
 		usageRequestID = httpRequestID
 	}
-	h.recordUsage(ctx, ModelUsageEvent{
+	// 用量归授权的目标学校，审计仍归发起探测的操作者。
+	h.recordUsage(db.WithTenant(ctx, tenantID), ModelUsageEvent{
 		TenantID: tenantID, RequestID: usageRequestID, Feature: "model_probe",
 		ProviderKey: connection.Config.ProviderKey, ModelName: connection.Config.ModelName,
 		InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
@@ -85,7 +90,7 @@ func managedProbeErrorCategory(value string, ok bool) string {
 		return "none"
 	}
 	switch value {
-	case "provider_timeout", "provider_unavailable", "provider_rate_limited", "provider_error",
+	case "provider_timeout", "provider_unavailable", "provider_rate_limited", "provider_error", modelprovider.CircuitOpenCode,
 		"provider_invalid_response", "credential_invalid", "model_permission_denied", "model_not_found",
 		"invalid_endpoint", "invalid_json", "no_choices", "empty_content", "output_truncated", "content_filtered",
 		"schema_mismatch", "semantic_mismatch", "response_format_unsupported", "text_probe_unsupported",
@@ -136,6 +141,38 @@ func managedSchoolTenant(w http.ResponseWriter, r *http.Request, tenantID string
 	return true
 }
 
+// 先校验请求指定的目标，再统一学校 UUID。RLS 按数据库的小写文本比较，
+// 新密文的认证数据也必须使用相同写法，供后台任务按数据库中的租户 ID 解密。
+func (h *Handler) managedConfigTarget(w http.ResponseWriter, r *http.Request, store ManagedAPIConfigStore, requested, permission string) (ManagedAPIConfigStore, string, bool) {
+	tenantID, ok := h.targetManagedTenant(w, r, requested, permission)
+	if !ok {
+		return nil, "", false
+	}
+	if id, err := uuid.Parse(tenantID); err == nil && len(tenantID) == 36 && id.String() != tenantID {
+		store = managedLegacyCredentialReader{ManagedAPIConfigStore: store, originalTenant: tenantID}
+		tenantID = id.String()
+	}
+	if !managedSchoolTenant(w, r, tenantID) {
+		return nil, "", false
+	}
+	return store, tenantID, true
+}
+
+type managedLegacyCredentialReader struct {
+	ManagedAPIConfigStore
+	originalTenant string
+}
+
+// GetManagedAPIConnection 兼容旧版本按请求原文加密的凭据。只在同一已授权学校内重试原写法，
+// 不切换数据库作用域，不改写旧密文。用户重新提交密钥后按规范 UUID 加密。
+func (s managedLegacyCredentialReader) GetManagedAPIConnection(ctx context.Context, tenantID, id string) (ManagedAPIConnection, error) {
+	connection, err := s.ManagedAPIConfigStore.GetManagedAPIConnection(ctx, tenantID, id)
+	if errors.Is(err, ErrManagedConfigUnavailable) && strings.EqualFold(s.originalTenant, tenantID) {
+		return s.ManagedAPIConfigStore.GetManagedAPIConnection(ctx, s.originalTenant, id)
+	}
+	return connection, err
+}
+
 func (h *Handler) managedAPIStore(w http.ResponseWriter, r *http.Request) (ManagedAPIConfigStore, bool) {
 	store, ok := h.store.(ManagedAPIConfigStore)
 	if !ok {
@@ -150,7 +187,7 @@ func (h *Handler) writeManagedAPIError(w http.ResponseWriter, r *http.Request, e
 	case errors.Is(err, ErrManagedProviderUnknown):
 		httpx.Error(w, r, http.StatusUnprocessableEntity, "provider_unknown", "暂时无法识别模型供应商")
 	case errors.Is(err, ErrManagedDefaultMutation):
-		httpx.Error(w, r, http.StatusConflict, "managed_model_current_active_required", "当前使用的模型必须保持启用，请先切换模型或切回本地模型")
+		httpx.Error(w, r, http.StatusConflict, "managed_model_current_active_required", "请先清除默认设置或切换默认模型，然后删除此配置")
 	case errors.Is(err, ErrManagedConfigInUse):
 		httpx.Error(w, r, http.StatusConflict, "managed_model_in_use", "该模型正在被阅卷角色、试卷解析或治理配置引用，请先调整用途后删除")
 	case errors.Is(err, ErrManagedCapabilityRequired):

@@ -1,9 +1,9 @@
 import type { LayoutRegion } from "../../../api/configuration";
-import type { SheetFrame } from "./answerSheetRegionMatching";
+import type { AnswerSheetFrame } from "./answerSheetImageRegions";
 
 export type UnassignedRegions = Map<number, LayoutRegion[]>;
 
-function intersection(left: LayoutRegion | SheetFrame, right: LayoutRegion | SheetFrame) {
+function intersection(left: LayoutRegion | AnswerSheetFrame, right: LayoutRegion | AnswerSheetFrame) {
   const x = Math.max(left.x, right.x), y = Math.max(left.y, right.y);
   return { x, y, width: Math.max(0, Math.min(left.x + left.width, right.x + right.width) - x),
     height: Math.max(0, Math.min(left.y + left.height, right.y + right.height) - y) };
@@ -15,7 +15,7 @@ function sameFrame(left: LayoutRegion, right: LayoutRegion) {
   return area / (left.width * left.height + right.width * right.height - area) >= .94;
 }
 
-function coveredByRegions(frame: LayoutRegion | SheetFrame, regions: LayoutRegion[]) {
+function coveredByRegions(frame: LayoutRegion | AnswerSheetFrame, regions: LayoutRegion[]) {
   const overlaps = regions.map(region => intersection(frame, region)).filter(rect => rect.width > 0 && rect.height > 0);
   const edges = [...new Set(overlaps.flatMap(rect => [rect.x, rect.x + rect.width]))].sort((a, b) => a - b);
   let area = 0;
@@ -33,8 +33,10 @@ function coveredByRegions(frame: LayoutRegion | SheetFrame, regions: LayoutRegio
   return area >= frame.width * frame.height * .9;
 }
 
-/** 未配对框独立于服务端 layout：关联题目以前不能保存为 question_regions。 */
-export function collectUnassignedFrames(frames: SheetFrame[], regions: LayoutRegion[]): LayoutRegion[] {
+/** 未配对框先供人工核对，关联题目后才能保存为 question_regions。
+ * 旧草稿用 ocr_layout 标记边框候选，沿用该字段值以兼容已保存的模板。
+ */
+export function collectUnassignedFrames(frames: AnswerSheetFrame[], regions: LayoutRegion[]): LayoutRegion[] {
   return frames.filter(frame => !coveredByRegions(frame, regions)).map(frame => ({
     id: crypto.randomUUID(), label: "待关联题目", x: frame.x, y: frame.y,
     width: frame.width, height: frame.height, option_regions: [],

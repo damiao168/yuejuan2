@@ -1,0 +1,35 @@
+{
+  "subject_codes": [
+    "chinese", "mathematics", "english", "physics", "chemistry", "biology", "history", "ethics_politics", "geography"
+  ],
+  "gateway_subject_aliases": {
+    "math": "mathematics",
+    "politics": "ethics_politics",
+    "civics": "ethics_politics"
+  },
+  "lab_subject_aliases": {
+    "mathematics": "math",
+    "ethics_politics": "politics"
+  },
+  "lab_only_subject_codes": ["computer_science"],
+  "risk_flags": {
+    "v1": [
+      "ocr_low_confidence",
+      "ocr_text_empty_review_required",
+      "ambiguous_answer",
+      "insufficient_evidence",
+      "possible_off_topic",
+      "score_needs_review",
+      "schema_repaired",
+      "prompt_injection_suspected",
+      "human_review_required"
+    ],
+    "v2": [
+      "alternative_solution_candidate",
+      "schema_repaired",
+      "prompt_injection_suspected",
+      "human_review_required"
+    ]
+  },
+  "lab_only_risk_flags": ["MOCK_OUTPUT"]
+}

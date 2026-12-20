@@ -62,7 +62,7 @@ func authStoreWithPermissions(t *testing.T, permissions []string) *auth.MemorySt
 	store.AddUser(auth.UserWithPassword{User: auth.User{
 		ID: "00000000-0000-0000-0000-000000000402", TenantID: tenantID, TenantCode: "demo",
 		Username: "ocr_worker", DisplayName: "Synthetic OCR Worker", Status: "active",
-		Roles: []string{"page_processing_worker"}, Permissions: []string{"ocr:manage"},
+		Roles: []string{auth.RoleOCRWorker}, Permissions: []string{auth.PermissionWorkerExecute},
 		DataScope: map[string]any{"scope": "service", "synthetic": true},
 	}, PasswordHash: hash})
 	return store
@@ -70,7 +70,7 @@ func authStoreWithPermissions(t *testing.T, permissions []string) *auth.MemorySt
 
 func login(t *testing.T, router http.Handler) string {
 	t.Helper()
-	return loginOCRAccount(t, router, "ocr_admin", "")
+	return loginOCRAccount(t, router, "ocr_admin", "desktop")
 }
 
 func loginOCRAccount(t *testing.T, router http.Handler, username, clientType string) string {

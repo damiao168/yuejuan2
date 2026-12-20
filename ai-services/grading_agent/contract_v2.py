@@ -1,9 +1,10 @@
 import base64
 import hashlib
-import io
 import json
 import math
 import re
+
+from edugrade_worker_runtime.images import open_image_header, open_safe_image
 
 from .contract import (
     _exact_fields,
@@ -11,19 +12,21 @@ from .contract import (
     _fail_evidence,
     _fail_model,
     _is_number,
-    _number_model,
-    _string,
-    validate_request,
+    _request_id,
+    _validate_response_fields,
+    validate_rubric_binding,
 )
 from .contract_v2_math import (
     _BBOX_FIELDS,
     validate_math_evidence,
 )
 from .errors import AgentError
+from .grading_schemas import bundled_schemas
 
 SCHEMA_VERSION = "grading-agent-v2"
 MAX_MEDIA_BYTES = 5 * 1024 * 1024
 MAX_MEDIA_PIXELS = 12_000_000
+MAX_REFERENCE_MEDIA_PIXELS = 4_000_000
 MAX_MEDIA_BASE64_LENGTH = 4 * ((MAX_MEDIA_BYTES + 2) // 3)
 MAX_BBOX_AREA = 0.9
 BBOX_SCALE = 1_000_000
@@ -31,35 +34,6 @@ BBOX_SCALE = 1_000_000
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 _INTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_REQUEST_FIELDS = {
-    "schema_version",
-    "request_id",
-    "subject",
-    "grade_level",
-    "agent_role",
-    "question_id",
-    "answer_segment_id",
-    "question_type",
-    "question_text",
-    "max_score",
-    "answer_text",
-    "ocr_confidence",
-    "rubric_version",
-    "prompt_version",
-    "rubric",
-    "model_policy",
-    "prompt_guard",
-    "output_constraint",
-    "media_evidence",
-    "math_evidence",
-    # 参考图扩展必须连同冻结身份和一次性许可完整提交，旧请求仍保持严格旧形状。
-    "required_features",
-    "reference_manifest",
-    "reference_media",
-    "math_wrapper_hash",
-    "execution_permit",
-    "request_binding_hash",
-}
 _MEDIA_FIELDS = {
     "kind",
     "encoding",
@@ -71,25 +45,6 @@ _MEDIA_FIELDS = {
     "normalized_bbox",
     "binding_hash",
     "data_base64",
-}
-_RESPONSE_FIELDS = {
-    "schema_version",
-    "request_id",
-    "status",
-    "delivery",
-    "criterion_candidates",
-    "alternative_solution_candidate",
-    "risk_flags",
-    "needs_human_review",
-    "model_version",
-    "prompt_version",
-    "rubric_version",
-    "capability_profile",
-    "mock",
-    "telemetry",
-    "accepted_features",
-    "manifest_hash",
-    "request_binding_hash",
 }
 _FORBIDDEN_FIELDS = {
     "tenant_id",
@@ -175,15 +130,6 @@ def compute_request_binding_hash(request):
     return hashlib.sha256(material).hexdigest()
 
 
-def validate_media_evidence(media, request):
-    request_id = request.get("request_id", "")
-    _validate_media_metadata(media, request_id)
-    _validate_media_dimensions(media, request_id)
-    _bbox_units(media["normalized_bbox"], request_id)
-    _validate_media_content(media, request)
-    return media
-
-
 def _validate_media_metadata(media, request_id):
     _exact_fields(media, _MEDIA_FIELDS, "media_evidence", request_id)
     if media["kind"] != "answer_segment_crop":
@@ -235,7 +181,8 @@ def _validate_media_content(media, request):
         ) from exc
     if len(decoded) != media["byte_size"]:
         _fail("media_evidence.byte_size does not match decoded content", request_id)
-    if len(decoded) < 24 or not decoded.startswith(_PNG_SIGNATURE) or decoded[12:16] != b"IHDR":
+    if (len(decoded) < 24 or not decoded.startswith(_PNG_SIGNATURE)
+            or decoded[8:12] != b"\x00\x00\x00\x0d" or decoded[12:16] != b"IHDR"):
         _fail("media_evidence content is not a PNG", request_id)
     decoded_width = int.from_bytes(decoded[16:20], "big")
     decoded_height = int.from_bytes(decoded[20:24], "big")
@@ -269,7 +216,7 @@ def validate_reference_media(media, request, index):
         _fail("reference_media.byte_size is outside the approved limit", request_id)
     if any(isinstance(media[key], bool) or not isinstance(media[key], int) or media[key] <= 0 for key in ("width_pixels", "height_pixels")):
         _fail("reference_media dimensions are invalid", request_id)
-    if media["width_pixels"] * media["height_pixels"] > 4_000_000 or media["byte_size"] > 1024 * 1024:
+    if media["width_pixels"] * media["height_pixels"] > MAX_REFERENCE_MEDIA_PIXELS or media["byte_size"] > 1024 * 1024:
         _fail("reference_media dimensions are too large", request_id)
     data = media["data_base64"]
     if not isinstance(data, str) or not data or len(data) > MAX_MEDIA_BASE64_LENGTH:
@@ -290,12 +237,11 @@ def validate_reference_media(media, request, index):
     if not decoded.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"):
         _fail("reference_media PNG is damaged", request_id)
     try:
-        from PIL import Image
-        with Image.open(io.BytesIO(decoded)) as img:
-            # load 解码像素，verify 另查块校验和；只读 IHDR 或只调用 load 都可能放过坏 PNG。
+        # verify 核对块校验和后，另开输入流解码像素，因为 verify 会使原输入流不可再解码。
+        with open_image_header(decoded, max_pixels=MAX_REFERENCE_MEDIA_PIXELS) as img:
             img.verify()
-        with Image.open(io.BytesIO(decoded)) as img:
-            img.load()
+        with open_safe_image(decoded, max_pixels=MAX_REFERENCE_MEDIA_PIXELS):
+            pass
     except (OSError, ValueError, SyntaxError) as exc:
         raise AgentError("invalid_request", "reference_media PNG is damaged", status=400, request_id=request_id) from exc
     if hashlib.sha256(decoded).hexdigest() != media["sha256"]:
@@ -361,86 +307,56 @@ def validate_reference_materials(request, request_id):
     return True
 
 
-def validate_request_v2(payload):
+def validate_request_v2(payload, *, schemas=None):
     if not isinstance(payload, dict):
         _fail("request body must be an object")
-    request_id = payload.get("request_id") if isinstance(payload.get("request_id"), str) else ""
-    leaked = sorted(set(payload) & _FORBIDDEN_FIELDS)
-    if leaked:
-        _fail(f"request contains forbidden identity, storage, or final-grade fields: {leaked}", request_id)
-    # 旧 v2 请求和 material-input-v1 请求各自保持严格字段集合；不能把新增
-    # 字段当作可忽略的未知字段，否则旧实例可能静默丢掉参考图。
-    optional = {"reference_context"} if "reference_context" in payload else set()
-    material_fields = {"required_features", "reference_manifest", "reference_media", "request_binding_hash", "math_wrapper_hash", "execution_permit"}
-    expected = (_REQUEST_FIELDS - material_fields) | optional
-    if material_fields & set(payload):
-        expected |= material_fields
-    _exact_fields(payload, expected, "request", request_id)
-    if payload["schema_version"] != SCHEMA_VERSION:
-        _fail("schema_version is unsupported", request_id)
+    request_id = _request_id(payload)
+    if _FORBIDDEN_FIELDS.intersection(payload):
+        _fail("request contains forbidden identity, storage, or final-grade fields", request_id)
+
+    # 图像先核对大小和来源页范围。即使 Base64 同时损坏，也先报尺寸或整页违规。
+    media = payload.get("media_evidence")
+    _validate_media_metadata(media, request_id)
+    _validate_media_dimensions(media, request_id)
+    _bbox_units(media["normalized_bbox"], request_id)
+    validator = (schemas if schemas is not None else bundled_schemas())["v2/request"]
+    problem = next(validator.iter_errors(payload), None)
+    if problem is not None:
+        # 只返回固定诊断。JSON Schema 的错误原文可能包含图片、作答或一次性许可。
+        path = tuple(problem.absolute_path)
+        if path == ("media_evidence", "data_base64"):
+            _fail("media_evidence.data_base64 is not valid base64", request_id)
+        if path[:2] == ("reference_context", "solution_steps") and path[-1] == "step_no":
+            _fail("reference_context.solution_steps.step_no is invalid", request_id)
+        _fail("request fields are invalid", request_id)
     for field in ("request_id", "question_id", "answer_segment_id"):
-        if not isinstance(payload[field], str) or not _INTERNAL_ID.fullmatch(payload[field]):
+        if not _INTERNAL_ID.fullmatch(payload[field]):
             _fail(f"{field} must be a bounded internal identifier", request_id)
 
-    # 复用已解析的值，避免重复复制长度受限的 Base64
-    # 字符串。v1 校验器只读取数据，因此浅层继承请求信封
-    # 就足够，也能让未来 v2 接入时的内存峰值保持可预测。
-    inherited = {key: value for key, value in payload.items() if key not in {"media_evidence", "math_evidence", "reference_context", "required_features", "reference_manifest", "reference_media", "request_binding_hash", "math_wrapper_hash", "execution_permit"}}
-    inherited["schema_version"] = "grading-agent-v1"
-    validate_request(inherited)
-    validate_media_evidence(payload["media_evidence"], payload)
+    validate_rubric_binding(payload, request_id)
+    _validate_media_content(media, payload)
     validate_math_evidence(payload["math_evidence"], request_id)
-    has_materials = validate_reference_materials(payload, request_id)
+    validate_reference_materials(payload, request_id)
     if "reference_context" in payload:
         validate_reference_context(payload["reference_context"], request_id)
-    if has_materials and payload["reference_manifest"]["mode"] != "reference_images":
-        _fail("reference material request mode is invalid", request_id)
     return payload
 
 
 def validate_reference_context(reference, request_id):
-    fields = {"source", "snapshot_hash", "standard_answer", "equivalent_answers", "solution_text", "solution_steps"}
-    if isinstance(reference, dict) and "answer_parts" in reference:
-        fields.add("answer_parts")
-    _exact_fields(reference, fields, "reference_context", request_id)
-    if reference["source"] != "confirmed_exam_import_snapshot":
-        _fail("reference_context.source is unsupported", request_id)
-    if not isinstance(reference["snapshot_hash"], str) or not _SHA256.fullmatch(reference["snapshot_hash"]):
+    # 答案字段允许不同的 JSON 类型，还要限制序列化长度并核对是否确有教师提供的内容。
+    if not _SHA256.fullmatch(reference["snapshot_hash"]):
         _fail("reference_context.snapshot_hash must be a lowercase SHA-256", request_id)
     if len(json.dumps(reference["standard_answer"], ensure_ascii=False)) > 20_000:
         _fail("reference_context.standard_answer is too long", request_id)
-    answers = reference["equivalent_answers"]
-    if not isinstance(answers, list) or len(answers) > 100 or any(len(json.dumps(item, ensure_ascii=False)) > 4_000 for item in answers):
+    if any(len(json.dumps(item, ensure_ascii=False)) > 4_000 for item in reference["equivalent_answers"]):
         _fail("reference_context.equivalent_answers is invalid", request_id)
-    if not isinstance(reference["solution_text"], str) or len(reference["solution_text"]) > 20_000:
-        _fail("reference_context.solution_text is invalid", request_id)
-    steps = reference["solution_steps"]
-    if not isinstance(steps, list) or len(steps) > 100:
-        _fail("reference_context.solution_steps is invalid", request_id)
-    _validate_reference_steps(steps, request_id)
-    if reference["standard_answer"] is None and not reference["solution_text"].strip() and not steps:
+    if reference["standard_answer"] is None and not reference["solution_text"].strip() and not reference["solution_steps"]:
         _fail("reference_context has no authored answer or solution", request_id)
-    _validate_reference_parts(reference.get("answer_parts", []), request_id)
-
-
-def _validate_reference_steps(steps, request_id):
-    for index, step in enumerate(steps):
-        _exact_fields(step, {"step_no", "content"}, f"reference_context.solution_steps[{index}]", request_id)
-        if isinstance(step["step_no"], bool) or not isinstance(step["step_no"], int) or step["step_no"] <= 0:
-            _fail("reference_context.solution_steps.step_no is invalid", request_id)
-        if not isinstance(step["content"], str) or len(step["content"]) > 4_000:
-            _fail("reference_context.solution_steps.content is invalid", request_id)
-
-
-def _validate_reference_parts(parts, request_id):
-    # 子题答案是已冻结原文的拆分结果；编号连续才接受，不能用它补造缺失的子题。
-    if not isinstance(parts, list) or len(parts) > 100:
-        _fail("reference_context.answer_parts is invalid", request_id)
-    for index, part in enumerate(parts):
-        _exact_fields(part, {"part_no", "answer_text"}, f"reference_context.answer_parts[{index}]", request_id)
-        if isinstance(part["part_no"], bool) or not isinstance(part["part_no"], int) or part["part_no"] != index + 1:
+    # 子题答案是已冻结原文的拆分结果。编号连续才接受，不能用它补造缺失的子题。
+    for index, part in enumerate(reference.get("answer_parts", [])):
+        if part["part_no"] != index + 1:
             _fail("reference_context.answer_parts.part_no is invalid", request_id)
-        if not isinstance(part["answer_text"], str) or not part["answer_text"].strip() or len(part["answer_text"]) > 20_000:
+        if not part["answer_text"].strip():
             _fail("reference_context.answer_parts.answer_text is invalid", request_id)
 
 
@@ -454,6 +370,7 @@ def _validate_crop_bbox(bbox, request_id):
         _fail_evidence("answer_crop bbox must stay within the crop", request_id)
 
 
+# 历史参考图许可把这个入口的源文本纳入摘要。字段校验放在绑定检查中，入口保持原字节。
 def validate_response_v2(suggestion, request):
     """Validate a score-free semantic mapping returned by the model."""
 
@@ -464,22 +381,28 @@ def validate_response_v2(suggestion, request):
     return suggestion
 
 
+def _validate_v2_fields(suggestion, request_id, schemas):
+    _validate_response_fields(
+        schemas["v2/response"], suggestion, request_id,
+        {"criterion_candidates", "alternative_solution_candidate", "risk_flags"},
+    )
+
+
+def validate_runtime_response_v2(suggestion, request, schemas):
+    # 独立部署可以指定更严格的契约。写入成功回执前就要检查，不能等到 HTTP 返回时才发现不兼容。
+    if schemas is not bundled_schemas():
+        _validate_v2_fields(suggestion, request["request_id"], schemas)
+    return validate_response_v2(suggestion, request)
+
+
 def _validate_response_binding(suggestion, request):
     request_id = request["request_id"]
-    if not isinstance(suggestion, dict):
-        _fail_model("suggestion must be an object", request_id)
-    material_fields = {"accepted_features", "manifest_hash", "request_binding_hash"}
-    expected = _RESPONSE_FIELDS - material_fields
+    _validate_v2_fields(suggestion, request_id, bundled_schemas())
     has_materials = "required_features" in request
-    if has_materials:
-        expected |= material_fields
-    _exact_fields(suggestion, expected, "suggestion", request_id)
-    if suggestion["schema_version"] != SCHEMA_VERSION or suggestion["request_id"] != request_id:
+    if any((field in suggestion) != has_materials for field in ("accepted_features", "manifest_hash", "request_binding_hash")):
+        _fail_model("suggestion material fields do not match request", request_id)
+    if suggestion["request_id"] != request_id:
         _fail_model("suggestion contract binding mismatch", request_id)
-    if suggestion["status"] != "candidate_mapping" or suggestion["delivery"] != "teacher_suggestion":
-        _fail_model("suggestion route is invalid", request_id)
-    if suggestion["needs_human_review"] is not True or suggestion["mock"] is not False:
-        _fail_model("suggestion governance flags are invalid", request_id)
     if suggestion["rubric_version"] != request["rubric_version"] or suggestion["prompt_version"] != request["prompt_version"]:
         _fail_model("suggestion version mismatch", request_id)
     if has_materials:
@@ -489,16 +412,10 @@ def _validate_response_binding(suggestion, request):
             _fail_model("suggestion manifest hash mismatch", request_id)
         if suggestion["request_binding_hash"] != compute_request_binding_hash(request):
             _fail_model("suggestion request binding hash is invalid", request_id)
-    if not isinstance(suggestion["alternative_solution_candidate"], bool):
-        _fail_model("alternative solution candidate flag is invalid", request_id)
 
 
 def _validate_response_risks(suggestion, request_id):
-    allowed_risks = {"alternative_solution_candidate", "schema_repaired", "prompt_injection_suspected", "human_review_required"}
-    risks = suggestion["risk_flags"]
-    if not isinstance(risks, list) or len(risks) > 20 or len(risks) != len(set(risks)) or not set(risks).issubset(allowed_risks):
-        _fail_model("suggestion contains an unsupported risk flag", request_id)
-    if suggestion["alternative_solution_candidate"] and "alternative_solution_candidate" not in risks:
+    if suggestion["alternative_solution_candidate"] and "alternative_solution_candidate" not in suggestion["risk_flags"]:
         _fail_model("alternative solution candidate must carry its risk flag", request_id)
 
 
@@ -506,27 +423,16 @@ def _validate_criterion_candidates(candidates, request):
     request_id = request["request_id"]
     rubric_points = {point["id"] for point in request["rubric"]["points"]}
     known_evidence = {step["id"] for step in request["math_evidence"]["steps"]} | {formula["id"] for formula in request["math_evidence"]["formulas"]}
-    if not isinstance(candidates, list) or len(candidates) > 100:
-        _fail_model("criterion_candidates must be a bounded array", request_id)
     seen = set()
-    for index, candidate in enumerate(candidates):
-        _validate_criterion_candidate(candidate, index, rubric_points, known_evidence, seen, request_id)
-
-
-def _validate_criterion_candidate(candidate, index, rubric_points, known_evidence, seen, request_id):
-    expected = {"rubric_point_id", "status", "evidence_ids", "confidence", "reason_code"}
-    if not isinstance(candidate, dict) or set(candidate) != expected:
-        _fail_model(f"criterion_candidates[{index}] is invalid", request_id)
-    point_id = candidate["rubric_point_id"]
-    if point_id not in rubric_points or point_id in seen:
-        _fail_model("criterion candidate is unknown or duplicated", request_id)
-    seen.add(point_id)
-    if candidate["status"] not in {"supported", "contradicted", "uncertain"}:
-        _fail_model("criterion candidate status is invalid", request_id)
-    _number_model(candidate["confidence"], "criterion candidate confidence", request_id, 0, 1)
-    _string(candidate["reason_code"], "criterion candidate reason", request_id, 1, 256)
-    ids = candidate["evidence_ids"]
-    if not isinstance(ids, list) or len(ids) > 100 or len(ids) != len(set(ids)) or any(item not in known_evidence for item in ids):
-        _fail_evidence("criterion candidate evidence link is invalid", request_id)
-    if candidate["status"] in {"supported", "contradicted"} and not ids:
-        _fail_evidence("supported or contradicted candidate requires evidence", request_id)
+    for candidate in candidates:
+        point_id = candidate["rubric_point_id"]
+        if point_id not in rubric_points or point_id in seen:
+            _fail_model("criterion candidate is unknown or duplicated", request_id)
+        seen.add(point_id)
+        if not candidate["reason_code"].strip():
+            _fail_model("criterion candidate reason is empty", request_id)
+        ids = candidate["evidence_ids"]
+        if len(ids) != len(set(ids)) or not set(ids).issubset(known_evidence):
+            _fail_evidence("criterion candidate evidence link is invalid", request_id)
+        if candidate["status"] in {"supported", "contradicted"} and not ids:
+            _fail_evidence("supported or contradicted candidate requires evidence", request_id)

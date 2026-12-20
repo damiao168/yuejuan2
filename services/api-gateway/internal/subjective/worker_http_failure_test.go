@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
@@ -95,53 +94,45 @@ func TestFailWorkerHTTPPreservesTaskAndRunOnRejectedCallback(t *testing.T) {
 	}
 }
 
-func TestExecuteWorkerHTTPRecordsProviderFailureBeforeReply(t *testing.T) {
+func TestSubjectiveCallbacksHTTPRejectExpiredLease(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		err        error
-		status     int
-		code       string
-		taskStatus string
-		runStatus  string
-		retryable  bool
+		name    string
+		handler func(*Handler, http.ResponseWriter, *http.Request)
+		input   func(workerServiceFixture) any
+		code    string
 	}{
-		{"unconfigured", &GradingAgentError{Code: "adapter_not_configured"}, http.StatusServiceUnavailable, "ai_service_not_configured", workerruntime.StatusFailed, RunFailed, false},
-		{"temporarily unavailable", &GradingAgentError{Code: "provider_unavailable", Retryable: true}, http.StatusServiceUnavailable, "ai_service_unavailable", workerruntime.StatusQueued, RunQueued, true},
-		{"truncated", &GradingAgentError{Code: "synthetic-private-provider-code", Retryable: true, ExecutionDiagnostics: truncatedDiagnostics()}, http.StatusBadGateway, "ai_output_incomplete", workerruntime.StatusFailed, RunFailed, false},
+		{
+			name: "result", handler: (*Handler).CompleteWorker, code: "subjective_task_lease_mismatch",
+			input: func(f workerServiceFixture) any { return workerBoundaryResult(f) },
+		},
+		{
+			name: "failure", handler: (*Handler).FailWorker, code: "subjective_task_failure_rejected",
+			input: func(f workerServiceFixture) any {
+				return WorkerFailureInput{TaskID: f.task.ID, LeaseToken: f.task.LeaseToken, ErrorCode: "provider_timeout", Retryable: true}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newWorkerServiceFixture(t, CreateRunInput{}, "")
-			adapter := &failingSubjectiveAdapter{err: tc.err}
-			handler := NewHandler(fixture.store, adapter, nil).WithWorkerRuntimeStore(fixture.runtime)
+			// 已过期但尚未被重新领取的旧租约也必须失效。直接设置到期时间避免等待。
+			fixture.runtime.ForceExpireLeaseForTest(fixture.task.ID)
+			audits := auth.NewMemoryStore()
+			handler := NewHandler(fixture.store, NewMockLLMAdapter(), audits).WithWorkerRuntimeStore(fixture.runtime)
 			request := subjectiveTestRequest(t, http.MethodPost, auth.User{ID: "worker-1", TenantID: workerServiceTenant},
-				map[string]string{"task_id": fixture.task.ID, "lease_token": fixture.task.LeaseToken}, map[string]string{"runId": fixture.run.ID})
+				tc.input(fixture), map[string]string{"runId": fixture.run.ID})
 			response := httptest.NewRecorder()
-			handler.ExecuteWorker(response, request)
-			var payload struct {
-				TaskFailureRecorded bool                  `json:"task_failure_recorded"`
-				Retryable           bool                  `json:"retryable"`
-				Diagnostics         *ExecutionDiagnostics `json:"execution_diagnostics"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if response.Code != tc.status || response.Header().Get(httpx.ErrorCodeHeader) != tc.code ||
-				!payload.TaskFailureRecorded || payload.Retryable != tc.retryable || adapter.calls != 1 {
-				t.Fatalf("unexpected provider failure response: %d %s", response.Code, response.Body)
-			}
-			if tc.code == "ai_output_incomplete" && (payload.Diagnostics == nil || payload.Diagnostics.FailureKind != "output_truncated" ||
-				strings.Contains(response.Body.String(), "synthetic-private-provider-code")) {
-				t.Fatalf("incomplete result lost public diagnostics or exposed the provider code: %s", response.Body)
+			tc.handler(handler, response, request)
+			if response.Code != http.StatusConflict || response.Header().Get(httpx.ErrorCodeHeader) != tc.code {
+				t.Fatalf("expired callback must fail before settlement: %d %s", response.Code, response.Body)
 			}
 			task, taskErr := fixture.runtime.Get(t.Context(), workerServiceTenant, fixture.task.ID)
 			run, runErr := fixture.store.GetRun(t.Context(), workerServiceTenant, fixture.run.ID)
-			if taskErr != nil || runErr != nil || task.Status != tc.taskStatus || run.Status != tc.runStatus ||
-				task.ErrorCode != tc.code || run.ErrorCode != tc.code {
-				t.Fatalf("provider failure was not persisted before reply: task=%s/%s run=%s/%s errors=%v/%v",
-					task.Status, task.ErrorCode, run.Status, run.ErrorCode, taskErr, runErr)
+			if taskErr != nil || runErr != nil || task.Status != fixture.task.Status || task.LeaseToken != fixture.task.LeaseToken ||
+				task.ResultPayloadHash != "" || run.Status != fixture.run.Status || run.GradeID != "" || len(audits.Audits()) != 0 {
+				t.Fatalf("expired callback changed the attempt or audit: task=%s run=%s errors=%v/%v", task.Status, run.Status, taskErr, runErr)
 			}
 			if _, err := fixture.store.GetGradeByAdapterRequestID(t.Context(), workerServiceTenant, fixture.run.RequestID); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("provider failure left a grade: %v", err)
+				t.Fatalf("expired callback left a grade: %v", err)
 			}
 		})
 	}

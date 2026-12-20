@@ -1,6 +1,6 @@
 import { Input, Modal, Select, Tabs } from "antd";
 import type { PaperImportRole } from "../../api/papers";
-import { MathMarkdown } from "../../components/MathMarkdown";
+import { MathMarkdown } from "../../components/common/MathMarkdown";
 import { MAX_PASTED_MATERIAL_CHARS } from "./materials";
 import { importRoleOptions } from "./paperImportPresentation";
 

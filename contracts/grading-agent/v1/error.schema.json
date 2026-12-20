@@ -34,6 +34,7 @@
             "idempotency_conflict",
             "capability_not_supported",
             "model_unavailable",
+            "model_provider_circuit_open",
             "model_timeout",
             "model_output_invalid",
             "evidence_verification_failed",

@@ -5,14 +5,9 @@
 完整且无冲突时可自动关联，缺失或矛盾时保留待核对状态。
 """
 
-import csv
 import hashlib
-import io
 import math
-import os
 import re
-import shutil
-import subprocess
 import time
 from collections import defaultdict
 from itertools import pairwise
@@ -361,46 +356,6 @@ def _header_bottom(tokens, section):
     return max(headers) if headers else None
 
 
-def _read_section(image, *, timeout):
-    executable = shutil.which("tesseract")
-    if executable is None:
-        return [], "LOCAL_FILL_RECOVERY_OCR_UNAVAILABLE"
-    deadline = time.monotonic() + timeout
-    height, width = image.shape[:2]
-    # 整数倍率减少小印刷字二次插值的笔画差异；目标约 1400 像素，最多四倍且不降低原有分辨率。
-    scale = min(4, max(1, round(1400 / max(height, width))))
-    crop = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    data = cv2.imencode(".png", cv2.cvtColor(crop, cv2.COLOR_RGB2BGR))[1].tobytes()
-    remaining = deadline - time.monotonic()
-    if remaining <= .01:
-        return [], "LOCAL_FILL_RECOVERY_OCR_TIMEOUT"
-    try:
-        run = subprocess.run([executable, "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "tsv"],
-                             input=data, capture_output=True, timeout=remaining, check=False,
-                             env={**os.environ, "OMP_THREAD_LIMIT": "1"})
-    except subprocess.TimeoutExpired:
-        return [], "LOCAL_FILL_RECOVERY_OCR_TIMEOUT"
-    if run.returncode or len(run.stdout) > 2 * 1024 * 1024:
-        return [], "LOCAL_FILL_RECOVERY_OCR_FAILED"
-    tokens = []
-    try:
-        reader = csv.DictReader(io.StringIO(run.stdout.decode("utf8", errors="replace")), delimiter="\t", quoting=csv.QUOTE_NONE)
-        required = {"level", "page_num", "block_num", "par_num", "line_num", "left", "top", "width", "height", "conf", "text"}
-        if not required <= set(reader.fieldnames or []):
-            return [], "LOCAL_FILL_RECOVERY_OCR_FAILED"
-        for row in reader:
-            # Tesseract 异常退出前也可能留下半行 TSV。缺列属于本次局部失败，不能让解析异常拖垮整页分析。
-            if None in row or any(row.get(key) is None for key in required):
-                return [], "LOCAL_FILL_RECOVERY_OCR_FAILED"
-            if row["level"] != "5" or not row["text"].strip():
-                continue
-            token = {"text": row["text"].strip(), "confidence": float(row["conf"]),
-                     "line": tuple(row[key] for key in ("page_num", "block_num", "par_num", "line_num")),
-                     **{key: int(row[column]) / scale for key, column in (
-                         ("x", "left"), ("y", "top"), ("width", "width"), ("height", "height"))}}
-            if (0 <= token["x"] < width and 0 <= token["y"] < height
-                    and token["width"] > 0 and token["height"] > 0 and math.isfinite(token["confidence"])):
-                tokens.append(token)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return [], "LOCAL_FILL_RECOVERY_OCR_FAILED"
-    return tokens, None
+def _read_section(_image, *, timeout):
+    # 未提供文字证据读取器时，只能保留现有区域，不能从实测横线推断题号。
+    return [], "LOCAL_FILL_RECOVERY_OCR_UNAVAILABLE"

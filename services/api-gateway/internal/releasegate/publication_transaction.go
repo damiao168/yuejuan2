@@ -38,7 +38,10 @@ func (s *Service) finalPublishCheck(ctx context.Context, tx *sql.Tx, release sco
 		return Evidence{}, err
 	}
 	evidence := Evidence{TenantID: release.TenantID, ExamID: release.ExamID, ReleaseID: release.ID, Phase: EvidencePublish, Evaluation: evaluation, CreatedBy: actorID, CreatedAt: s.now().UTC()}
-	evidence.Hash = evidenceHash(evidence)
+	evidence.Hash, err = evidenceHash(evidence)
+	if err != nil {
+		return Evidence{}, err
+	}
 	if tx != nil {
 		evidence, err = s.store.(transactionalGateStore).AppendEvidenceTx(ctx, tx, evidence)
 	} else {

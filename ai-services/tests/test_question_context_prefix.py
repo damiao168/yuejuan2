@@ -25,8 +25,7 @@ from grading_agent.contract_v2 import (
     compute_request_binding_hash,
     validate_request_v2,
 )
-from grading_agent.errors import AgentError
-from grading_agent.material_runtime import MaterialDispatch, math_wrapper_hash
+from grading_agent.material_runtime import math_wrapper_hash
 from grading_agent.model import PromptRegistry
 from grading_agent.question_context import (
     QUESTION_CONTEXT_MANIFEST,
@@ -92,6 +91,7 @@ class QuestionContextPrefixTests(unittest.TestCase):
         prompt_root = Path(settings().prompt_root)
         old = json.loads((prompt_root / "manifest.json").read_text(encoding="utf-8"))
         new = json.loads((prompt_root / QUESTION_CONTEXT_MANIFEST).read_text(encoding="utf-8"))
+        # 主清单和前缀清单核对同一组提示词内容，部署版本用于区分各自的请求布局。
         self.assertEqual(new, {**old, "prompt_version": QUESTION_CONTEXT_PROMPT_VERSION})
         old_snapshot, new_snapshot = self.registry(LEGACY_VERSION).snapshot(), self.registry().snapshot()
         self.assertEqual(old_snapshot["components"], new_snapshot["components"])
@@ -212,7 +212,7 @@ class QuestionContextPrefixTests(unittest.TestCase):
                 self.assertEqual(old.call_count, int(not prefix))
                 self.assertEqual(new.call_count, int(prefix))
 
-    def test_new_wrapper_tracks_selected_source_and_rejects_legacy_approval(self):
+    def test_wrapper_fingerprint_tracks_the_source_of_the_selected_version(self):
         new_hash = math_wrapper_hash(QUESTION_CONTEXT_PROMPT_VERSION)
         self.assertNotEqual(new_hash, LEGACY_MATH_WRAPPER_HASH)
         original_getsource = inspect.getsource
@@ -224,19 +224,11 @@ class QuestionContextPrefixTests(unittest.TestCase):
         with patch("grading_agent.material_runtime.inspect.getsource", side_effect=changed_source):
             self.assertEqual(math_wrapper_hash(LEGACY_VERSION), LEGACY_MATH_WRAPPER_HASH)
             self.assertNotEqual(math_wrapper_hash(QUESTION_CONTEXT_PROMPT_VERSION), new_hash)
-        configured = settings(prompt_version=QUESTION_CONTEXT_PROMPT_VERSION,
-                              material_callback_base_url="http://127.0.0.1:9999")
-        request = material_request()
-        with self.assertRaises(AgentError) as raised:
-            MaterialDispatch(configured, request)
-        self.assertEqual(raised.exception.code, "reference_material_capability_unavailable")
-        request["math_wrapper_hash"] = new_hash
-        self.assertFalse(MaterialDispatch(configured, request).consumed)
 
     def test_capabilities_report_wrapper_for_the_selected_deployment(self):
         for version in (LEGACY_VERSION, QUESTION_CONTEXT_PROMPT_VERSION):
             with self.subTest(version=version):
-                configured = settings(prompt_version=version, material_callback_base_url="http://127.0.0.1:9999")
+                configured = settings(prompt_version=version)
                 app = GradingAgentApplication(configured, model=FakeModel())
                 server = GradingAgentHTTPServer(("127.0.0.1", 0), app)
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -246,7 +238,7 @@ class QuestionContextPrefixTests(unittest.TestCase):
                                                  headers={"Authorization": f"Bearer {configured.service_token}"})
                     with urlrequest.urlopen(request, timeout=2) as response:
                         capabilities = json.loads(response.read())
-                    self.assertEqual(capabilities["features"], ["material-input-v1"])
+                    self.assertEqual(capabilities["features"], [])
                     self.assertEqual(capabilities["math_wrapper_hash"], math_wrapper_hash(version))
                 finally:
                     server.shutdown()

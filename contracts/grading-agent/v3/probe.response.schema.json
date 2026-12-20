@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edugrade.local/contracts/grading-agent/v3/probe.response.schema.json",
+  "title": "Gateway v3 image model probe success or status response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request_id", "vision_probe_status", "cache_hit", "capability"],
+  "properties": {
+    "schema_version": { "const": "grading-image-v3" },
+    "request_id": { "$ref": "observe.request.schema.json#/properties/request_id" },
+    "vision_probe_status": { "enum": ["passed", "failed", "not_checked"] },
+    "vision_probe_reason": { "type": "string" },
+    "cache_hit": { "type": "boolean" },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_binding", "config_revision", "visual_supported"],
+      "properties": {
+        "model_binding": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "config_revision": { "type": "string", "minLength": 1 },
+        "visual_supported": { "type": "boolean" },
+        "model_version": { "type": "string", "minLength": 1 },
+        "prompt_version": { "const": "visual-transport-probe-v3-20261021" }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempts", "usage", "execution_diagnostics"],
+      "properties": {
+        "attempts": { "const": 1 },
+        "usage": { "$ref": "../v2/response.schema.json#/properties/telemetry/properties/usage" },
+        "execution_diagnostics": { "$ref": "../v2/response.schema.json#/$defs/execution_diagnostics" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["telemetry"] },
+      "then": {
+        "properties": {
+          "vision_probe_status": { "const": "passed" },
+          "capability": { "required": ["model_version", "prompt_version"] }
+        },
+        "anyOf": [{ "properties": { "cache_hit": { "const": true } } }, { "required": ["vision_probe_reason"] }]
+      },
+      "else": {
+        "required": ["vision_probe_reason"],
+        "properties": {
+          "capability": { "not": { "anyOf": [{ "required": ["model_version"] }, { "required": ["prompt_version"] }] } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "vision_probe_status": { "const": "passed" } } },
+      "then": {
+        "properties": {
+          "vision_probe_reason": { "const": "" },
+          "capability": { "properties": { "visual_supported": { "const": true } } }
+        },
+        "anyOf": [{ "required": ["telemetry"] }, { "properties": { "cache_hit": { "const": true } } }]
+      },
+      "else": { "properties": { "capability": { "properties": { "visual_supported": { "const": false } } } } }
+    },
+    {
+      "if": { "properties": { "vision_probe_status": { "const": "failed" } } },
+      "then": {
+        "properties": {
+          "vision_probe_reason": { "const": "visual_model_unavailable" },
+          "cache_hit": { "const": true }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "vision_probe_status": { "const": "not_checked" } } },
+      "then": {
+        "properties": {
+          "vision_probe_reason": { "const": "visual_model_probe_required" },
+          "cache_hit": { "const": false }
+        }
+      }
+    }
+  ]
+}

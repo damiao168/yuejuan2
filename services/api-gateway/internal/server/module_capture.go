@@ -12,6 +12,7 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/orchestrator"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
 	"edugrade-enterprise/services/api-gateway/internal/processing"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 	"edugrade-enterprise/services/api-gateway/internal/submission"
 	"edugrade-enterprise/services/api-gateway/internal/workerruntime"
 	"fmt"
@@ -38,12 +39,14 @@ type CaptureProcessingModule struct {
 	OCRHandler           *ocrpkg.Handler
 	ImageQualityHandler  *imagequality.Handler
 	WorkerRuntimeHandler *workerruntime.Handler
+	WorkerOCRVision      *workerOCRVision
 	CaptureHandler       *capture.Handler
 	CaptureUploadHandler *captureupload.Handler
 	ProcessingHandler    *processing.Handler
 }
 
 type CaptureProcessingDependencies struct {
+	ReportPanic safego.Reporter
 	Auth        auth.Store
 	Exams       exam.Store
 	Files       files.Store
@@ -51,6 +54,8 @@ type CaptureProcessingDependencies struct {
 	Submissions submission.Store
 	Processing  *processing.Service
 	Paper       paper.Store
+
+	LegacyMatchingObserver func(operation string, success bool)
 }
 
 func NewCaptureProcessingModule(cfg config.Config, stores CaptureProcessingStores, dependencies CaptureProcessingDependencies) *CaptureProcessingModule {
@@ -91,20 +96,29 @@ func newCaptureProcessingModule(cfg config.Config, stores CaptureProcessingStore
 			return nil, err
 		}
 	}
+	imageQualityHandler.WithWorkerUpload(dependencies.Objects, cfg.Files)
+	captureHandler := capture.NewHandler(stores.Capture, dependencies.Files, dependencies.Exams, stores.WorkerRuntime, dependencies.Auth).
+		WithScanTemplates(dependencies.Paper).WithLegacyMatchingObserver(dependencies.LegacyMatchingObserver)
+	if storage, ok := dependencies.Objects.(files.WorkerUploadStorage); ok && !isNilCapability(storage) && !isNilCapability(stores.Capture) {
+		captureHandler.WithDecodeWorkerUpload(storage, cfg.Files).WithRegistrationWorkerUpload(storage, cfg.Files)
+	}
 	module := &CaptureProcessingModule{
-		WorkerRuntimeStore:   stores.WorkerRuntime,
-		CaptureStore:         stores.Capture,
-		ProcessingService:    processingService,
-		OrchestratorHandler:  orchestrator.NewHandler(stores.Orchestrator, dependencies.Auth),
-		OCRHandler:           ocrpkg.NewHandler(stores.OCR, stores.OCRQueue, dependencies.Submissions, dependencies.Auth, stores.WorkerRuntime),
-		ImageQualityHandler:  imageQualityHandler,
-		WorkerRuntimeHandler: workerruntime.NewHandler(stores.WorkerRuntime, dependencies.Auth, workerSourceLeaseRenewer{imageQuality: stores.ImageQuality}),
-		CaptureHandler:       capture.NewHandler(stores.Capture, dependencies.Files, dependencies.Exams, stores.WorkerRuntime, dependencies.Auth).WithScanTemplates(dependencies.Paper),
-		ProcessingHandler:    processing.NewHandler(processingService, dependencies.Auth).WithFileDownload(files.NewDownloadService(dependencies.Files, dependencies.Objects)),
+		WorkerRuntimeStore:  stores.WorkerRuntime,
+		CaptureStore:        stores.Capture,
+		ProcessingService:   processingService,
+		OrchestratorHandler: orchestrator.NewHandler(stores.Orchestrator, dependencies.Auth),
+		OCRHandler:          ocrpkg.NewHandler(stores.OCR, stores.OCRQueue, dependencies.Submissions, dependencies.Auth, stores.WorkerRuntime),
+		ImageQualityHandler: imageQualityHandler,
+		WorkerRuntimeHandler: workerruntime.NewHandler(stores.WorkerRuntime, dependencies.Auth, workerSourceLeaseRenewer{imageQuality: stores.ImageQuality}).
+			WithImageQualityClaim(imageQualityHandler.ClaimRuntimeTasks),
+		CaptureHandler:    captureHandler,
+		ProcessingHandler: processing.NewHandler(processingService, dependencies.Auth).WithFileDownload(files.NewDownloadService(dependencies.Files, dependencies.Objects)),
 	}
 	if lifecycleFiles, ok := dependencies.Files.(files.LifecycleStore); ok {
 		module.CaptureUploadHandler = captureupload.NewHandler(
-			captureupload.NewService(stores.CaptureUpload, stores.Capture, lifecycleFiles, dependencies.Objects, cfg.Files),
+			captureupload.NewService(stores.CaptureUpload, stores.Capture, lifecycleFiles, dependencies.Objects, cfg.Files).
+				WithNativeMultipart(cfg.Files.CaptureNativeMultipart).
+				WithPanicReporter(dependencies.ReportPanic),
 			dependencies.Auth,
 		)
 	}

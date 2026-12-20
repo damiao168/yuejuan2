@@ -63,7 +63,7 @@ func TestStudentHighScorePapersPreserveFrozenScoresWithoutSourceIdentity(t *test
 		}},
 		{fragment: "SELECT DISTINCT ON(q.submission_id,q.question_id)", args: scope, columns: 7, rows: [][]driver.Value{
 			{"private-submission-a", "q1", "01", 17.0, 20.0, int64(1), []byte(`{}`)},
-			{"private-submission-b", "q2", "02", 9.0, 10.0, int64(2), []byte(`{"width":0.1,"height":0}`)},
+			{"private-submission-b", "q2", "02", 9.0, 10.0, int64(2), []byte(`{"x":"invalid","y":0.2,"width":0.1,"height":0.4}`)},
 			{"private-submission-b", "q1", "01", 10.0, 10.0, int64(1), []byte(`{"x":0.1,"y":0.2,"width":0.3,"height":0.4}`)},
 		}},
 	})

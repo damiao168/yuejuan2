@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 )
 
 func TestHTTPDocumentParserResponses(t *testing.T) {
@@ -30,7 +32,11 @@ func TestHTTPDocumentParserResponses(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			const requestID = "018f47ad-9d77-7c71-b1f6-7d5d171ac342"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				if got := request.Header.Get("X-Request-ID"); got != requestID {
+					t.Errorf("paper parser request ID = %q, want %q", got, requestID)
+				}
 				w.Header().Set("Content-Type", test.contentType)
 				w.WriteHeader(test.status)
 				_, _ = w.Write([]byte(test.body))
@@ -38,7 +44,7 @@ func TestHTTPDocumentParserResponses(t *testing.T) {
 			defer server.Close()
 			parser := NewHTTPDocumentParser(server.URL, strings.Repeat("t", 32), time.Second)
 			events := 0
-			_, err := parser.Parse(context.Background(), DocumentParseRequest{}, func(map[string]any) error {
+			_, err := parser.Parse(logger.WithRequestID(t.Context(), requestID), DocumentParseRequest{}, func(map[string]any) error {
 				events++
 				return nil
 			})

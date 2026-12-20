@@ -182,6 +182,11 @@ type ExportResult struct {
 	ReportID    string
 }
 
+// ExportSnapshot 记录排队时的发布版本。空值表示当时没有新式发布，导出使用旧式已锁定成绩。
+type ExportSnapshot struct {
+	ReleaseID string `json:"release_id,omitempty"`
+}
+
 type Store interface {
 	RecoverCommand(context.Context, string, string, string) (commandreceipt.Receipt, error)
 	StudentReport(ctx context.Context, tenantID string, examID string, studentID string) (StudentReport, error)

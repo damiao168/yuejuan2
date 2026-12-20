@@ -1,20 +1,38 @@
 package schoolassistant
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/modelgovernance"
+	"edugrade-enterprise/services/api-gateway/internal/safego"
 )
+
+// TenantClockReader 按认证租户的时区表示同一时点，供公开问答换算相对日期。
+type TenantClockReader interface {
+	TenantLocalTime(ctx context.Context, tenantID string, instant time.Time) (time.Time, error)
+}
+
+// ConversationRequestQuota 按认证租户占用一次学校助手模型派发的分钟额度。
+type ConversationRequestQuota interface {
+	Acquire(ctx context.Context, tenantID string, limit int64) (bool, error)
+}
 
 // ConversationDependencies 接入当前租户的模型和公开搜索，不暴露配置修改或校内写入能力。
 type ConversationDependencies struct {
-	Models modelgovernance.ManagedAPIConfigStore
-	Model  modelgovernance.AgentModel
-	Usage  modelgovernance.UsageLedger
-	Search SearchProvider
-	Reader WebPageReader
+	Models       modelgovernance.ManagedAPIConfigStore
+	Model        modelgovernance.AgentModel
+	Usage        modelgovernance.UsageLedger
+	Search       SearchProvider
+	Reader       WebPageReader
+	TenantClock  TenantClockReader
+	ReportPanic  safego.Reporter
+	Limiter      ConversationLimiter
+	RequestQuota ConversationRequestQuota
+	// RequestsPerMinute 为零时关闭分钟限制；正数要求共享额度服务可用。
+	RequestsPerMinute int64
 	// 实验回答路径默认关闭；关闭记忆或请求合并可单独退回保守路径。
 	DirectAnswerEnabled    bool
 	DisableMemory          bool
@@ -81,7 +99,6 @@ type ConversationService struct {
 	tools         *Service
 	deps          ConversationDependencies
 	mu            sync.Mutex
-	active        map[string]int
 	verifiedTools map[string]time.Time
 }
 
@@ -89,5 +106,8 @@ func NewConversationService(tools *Service, deps ConversationDependencies) *Conv
 	if deps.Model == nil {
 		deps.Model = modelgovernance.NewHTTPAgentModel(0)
 	}
-	return &ConversationService{tools: tools, deps: deps, active: make(map[string]int), verifiedTools: make(map[string]time.Time)}
+	if deps.Limiter == nil {
+		deps.Limiter = newMemoryConversationLimiter()
+	}
+	return &ConversationService{tools: tools, deps: deps, verifiedTools: make(map[string]time.Time)}
 }

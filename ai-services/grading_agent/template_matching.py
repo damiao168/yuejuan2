@@ -6,12 +6,11 @@
 
 import base64
 import hashlib
-import io
-import warnings
 from contextlib import ExitStack
 
 import numpy as np
 import pypdfium2 as pdfium
+from edugrade_worker_runtime.images import open_image_header
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from PIL import Image, ImageOps
@@ -141,23 +140,23 @@ class _Document:
     def __init__(self, raw, media_type):
         self._pdf = None
         self._image = None
+        self._resources = ExitStack()
         try:
             if media_type == "application/pdf":
                 self._pdf = pdfium.PdfDocument(raw)
+                self._resources.callback(self._pdf.close)
                 self.page_count = len(self._pdf)
             else:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    self._image = Image.open(io.BytesIO(raw))
+                # 先核对图像格式和页数。进入几何匹配时才解码像素。
+                self._image = self._resources.enter_context(open_image_header(raw, max_pixels=MAX_PIXELS))
                 expected = {"image/png": "PNG", "image/jpeg": "JPEG"}
                 if (self._image.format != expected[media_type]
-                        or self._image.width * self._image.height > MAX_PIXELS
                         or getattr(self._image, "n_frames", 1) != 1):
                     raise _UnsupportedDocument()
                 self.page_count = 1
             if not 1 <= self.page_count <= MAX_PAGES:
                 raise _UnsupportedDocument()
-        except (OSError, ValueError, pdfium.PdfiumError, Image.DecompressionBombWarning) as exc:
+        except (OSError, ValueError, pdfium.PdfiumError) as exc:
             self.close()
             raise _UnsupportedDocument() from exc
 
@@ -168,10 +167,8 @@ class _Document:
         self.close()
 
     def close(self):
-        if self._pdf is not None:
-            self._pdf.close()
-        if self._image is not None:
-            self._image.close()
+        self._resources.close()
+        self._image = None
 
     def page(self, index):
         try:

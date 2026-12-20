@@ -2,7 +2,7 @@ import { Button, Empty, List, Space, Tabs, Tooltip } from "antd";
 import { BadgeCheck } from "lucide-react";
 import { getSafeUserText } from "../../../../api/client";
 import type { AiGrade } from "../../../../api/review";
-import { StatusTag } from "../../../../components/StatusTag";
+import { StatusTag } from "../../../../components/common/StatusTag";
 import { MathEvidenceInspector } from "../MathEvidenceInspector";
 import { MathRubricMatrix } from "./MathRubricMatrix";
 import type { useMathWorkbenchEvidence } from "../hooks/useMathWorkbenchEvidence";

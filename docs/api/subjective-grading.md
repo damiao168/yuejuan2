@@ -42,7 +42,7 @@ POST /api/v1/answer-segments/{id}/subjective-ai-grade
     "status": "succeeded",
     "grader_type": "llm_subjective",
     "answer_version": "answer-uuid",
-    "model_version": "Qwen/Qwen3-4B-GGUF:Q4_K_M",
+    "model_version": "school-api-model-v1",
     "prompt_version": "subjective-governed-cn-subject-routing-v6",
     "rubric_version": "rubric-v3",
     "delivery_mode": "teacher_suggestion",
@@ -52,7 +52,7 @@ POST /api/v1/answer-segments/{id}/subjective-ai-grade
     "risk_flags": ["score_needs_review", "human_review_required", "low_model_confidence"],
     "needs_human_review": true,
     "mock": false,
-    "adapter_name": "local_llama_cpp",
+    "adapter_name": "openai_compatible",
     "adapter_attempts": 1,
     "adapter_latency_ms": 106000,
     "adapter_repair_attempted": false

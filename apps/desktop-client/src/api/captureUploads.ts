@@ -1,6 +1,11 @@
+import {
+  EduGradeApi,
+  type CaptureUploadInitRequest,
+  type CaptureUploadInitResponse as GeneratedCaptureUploadInitResponse,
+  type CaptureUploadSession
+} from "@edugrade/sdk";
 import { ApiClientError, apiClientErrorFromResponse, type DesktopApiClient } from "./client";
 import { IncrementalSha256 } from "../lib/incrementalSha256";
-import type { CaptureUploadInitRequest, CaptureUploadInitResponse as GeneratedCaptureUploadInitResponse, CaptureUploadSession, CaptureUploadRecoveryResponse } from "@edugrade/sdk";
 
 export type CaptureUploadInitInput = CaptureUploadInitRequest;
 
@@ -20,11 +25,8 @@ export async function sha256ForFile(file: Blob, chunkSize = 4 * 1024 * 1024) {
 }
 
 export function initCaptureUpload(client: DesktopApiClient, input: CaptureUploadInitInput, signal?: AbortSignal) {
-  return client.request<CaptureUploadInitResponse>("/api/v1/capture/uploads:init", {
-    method: "POST",
-    signal,
-    body: JSON.stringify(input)
-  });
+  // 请求体使用本地持久化的上传命令键；传输层仍按单次 HTTP 请求生成幂等头。
+  return new EduGradeApi(client).initCaptureUpload({ body: input, signal });
 }
 
 // 服务端原子推进 confirmed_offset，重试同一分块是安全的；
@@ -43,24 +45,24 @@ export async function putCaptureUploadChunk(client: DesktopApiClient, uploadId: 
   if (authorization) {
     headers.set("Authorization", authorization);
   }
-  const response = await fetch(client.url(`/api/v1/capture/uploads/${encodeURIComponent(uploadId)}/chunks`), {
+  const path = `/api/v1/capture/uploads/${encodeURIComponent(uploadId)}/chunks`;
+  const checkSessionExpiry = client.watchSessionExpiry(path, authorization);
+  const response = await fetch(client.url(path), {
     method: "PUT",
     signal,
     headers,
     body: bytes
   });
   if (!response.ok) {
-    throw await apiClientErrorFromResponse(response);
+    const error = await apiClientErrorFromResponse(response);
+    checkSessionExpiry(error);
+    throw error;
   }
   return (await response.json()) as Pick<CaptureUploadInitResponse, "remote_upload_id" | "confirmed_offset" | "status">;
 }
 
-export function completeCaptureUpload(client: DesktopApiClient, uploadId: string, sha256: string, signal?: AbortSignal) {
-  return client.request<CaptureUploadCompleteResponse>(`/api/v1/capture/uploads/${encodeURIComponent(uploadId)}/complete`, {
-    method: "POST",
-    signal,
-    body: JSON.stringify({ sha256 })
-  });
+export function completeCaptureUpload(client: DesktopApiClient, uploadId: string, sha256: string, signal?: AbortSignal): Promise<CaptureUploadCompleteResponse> {
+  return new EduGradeApi(client).completeCaptureUpload({ path: { id: uploadId }, body: { sha256 }, signal });
 }
 
 export interface ResumeCaptureUploadInput extends Omit<CaptureUploadInitInput, "sha256" | "size" | "mime" | "filename"> {
@@ -69,7 +71,7 @@ export interface ResumeCaptureUploadInput extends Omit<CaptureUploadInitInput, "
 }
 
 export function recoverCaptureUpload(client: DesktopApiClient, uploadId: string, signal?: AbortSignal) {
-  return client.request<CaptureUploadRecoveryResponse>(`/api/v1/capture/uploads/${encodeURIComponent(uploadId)}`, { signal });
+  return new EduGradeApi(client).recoverCaptureUpload({ path: { id: uploadId }, signal });
 }
 
 export interface CaptureUploadProgress {

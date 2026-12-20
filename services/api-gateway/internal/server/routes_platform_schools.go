@@ -9,7 +9,9 @@ import (
 func registerPlatformSchoolRoutes(mux *http.ServeMux, ctx routerContext) {
 	handler := ctx.modules.PlatformSchools
 	// 公开入口仅按已知代码返回名称，不复用平台汇总的任何响应字段。
-	mux.Handle("GET /api/v1/public/schools/{code}", platformschools.LimitPublicSchoolRead(handler.PublicSchool))
+	mux.Handle("GET /api/v1/public/schools/{code}", platformschools.LimitPublicSchoolRead(
+		handler.PublicSchool, ctx.modules.PublicSchoolLimiter, ctx.cfg.Auth.LoginLimiterFailClosed,
+	))
 	mux.Handle("GET /api/v1/platform/schools", ctx.guards.requirePlatformSchoolRead(handler.List))
 	mux.Handle("GET /api/v1/platform/schools/{tenant_id}", ctx.guards.requirePlatformSchoolRead(handler.Get))
 	mux.Handle("GET /api/v1/platform/schools/{tenant_id}/members", ctx.guards.requirePlatformSchoolRead(handler.Members))

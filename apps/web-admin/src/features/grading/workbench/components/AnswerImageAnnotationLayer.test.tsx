@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReviewAnnotation } from "@edugrade/sdk";
-import type { ReviewAnnotationCanvasControls } from "../../../../components/features/review-annotation";
+import type { ReviewAnnotationCanvasControls } from "../../../review-annotation";
 import { AnswerImageAnnotationLayer } from "./AnswerImageAnnotationLayer";
 
 interface Matrix {

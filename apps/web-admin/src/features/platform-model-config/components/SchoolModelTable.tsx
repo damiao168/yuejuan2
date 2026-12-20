@@ -1,7 +1,7 @@
 import { Empty, type TableColumnsType } from "antd";
 import { Unplug } from "lucide-react";
 import type { ManagedModelAPIConfig } from "../../../api/modelApiConfig";
-import { ResponsiveTable } from "../../../components/ResponsiveTable";
+import { ResponsiveTable } from "../../../components/common/ResponsiveTable";
 
 export function SchoolModelTable({ tenantID, loading, columns, configs }: Readonly<{
   tenantID: string;

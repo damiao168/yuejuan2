@@ -21,8 +21,7 @@ func TestStory056OMRAutoGradeConfirmationFailureFallsBackToReviewE2E(t *testing.
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping OMR confirmation fallback PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -94,8 +93,7 @@ func TestStory056DefaultOMRProfileUsesServerEligibilityE2E(t *testing.T) {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 manual-only OMR gate test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -144,8 +142,7 @@ func TestStory056RejectsMismatchedOMRProfileBeforeCompletingTaskE2E(t *testing.T
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 OMR profile mismatch test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -202,8 +199,7 @@ func TestStory056TemplateDifferenceReferenceSnapshotE2E(t *testing.T) {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping STORY-056 template-difference reference test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -334,8 +330,7 @@ func TestStory056OMRSameVersionChangedMeasurementsIsConflictE2E(t *testing.T) {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping OMR semantic replay PostgreSQL test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
@@ -472,8 +467,7 @@ func TestStory056ExpiredOMRLeaseLeavesScoringFactsUntouchedE2E(t *testing.T) {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping OMR stale-lease PostgreSQL acceptance test")
 	}
 
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenStory056Database(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	router := e2ePostgresRouter(db)
 	suffix := time.Now().UTC().Format("20060102150405.000000000")

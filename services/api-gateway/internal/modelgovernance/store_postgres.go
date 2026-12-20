@@ -21,6 +21,7 @@ func NewPostgresStore(db *sql.DB, credentialCiphers ...*CredentialCipher) *Postg
 	return &PostgresStore{db: db, credentialCipher: credentialCipher}
 }
 
+// ValidateProductionReadiness 检查所有租户的部署清单。启用 RLS 时，调用方需使用维护连接和显式维护作用域。
 func (s *PostgresStore) ValidateProductionReadiness(ctx context.Context, secrets SecretReferenceResolver) error {
 	providers, deployments, err := s.productionInventory(ctx)
 	if err != nil {
@@ -29,6 +30,7 @@ func (s *PostgresStore) ValidateProductionReadiness(ctx context.Context, secrets
 	return ValidateProductionInventory(providers, deployments, secrets)
 }
 
+// EnsureLocalBaseline 在同一事务中登记供应商和部署。空租户表示全量登记，启用 RLS 时需使用显式维护作用域。
 func (s *PostgresStore) EnsureLocalBaseline(ctx context.Context, tenantID string, baseline LocalBaseline) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -115,6 +117,7 @@ ORDER BY tenant_id, provider_key
 	if err != nil {
 		return nil, nil, err
 	}
+	defer rows.Close()
 	providers := []Provider{}
 	for rows.Next() {
 		var item Provider
@@ -124,17 +127,14 @@ ORDER BY tenant_id, provider_key
 			&item.AdapterType, &item.CredentialRef, &item.Region, &dataPolicy,
 			&item.Status, &item.CreatedAt, &item.UpdatedAt,
 		); err != nil {
-			rows.Close()
 			return nil, nil, err
 		}
 		if err := json.Unmarshal(dataPolicy, &item.DataPolicy); err != nil {
-			rows.Close()
 			return nil, nil, err
 		}
 		providers = append(providers, item)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, nil, err
 	}
 	rows.Close()

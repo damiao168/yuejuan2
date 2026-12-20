@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,13 +38,58 @@ func validateProductionConfig(cfg Config) error {
 	return validateModelSecrets(cfg)
 }
 
-func validateModelSecrets(cfg Config) error {
-	// 本地持久化同样存储真实模型凭据，不能因环境名放行公开默认密钥。
-	if len(cfg.ModelSecrets.MasterKey) < 32 || cfg.ModelSecrets.MasterKey == localModelCredentialMasterKey || strings.Contains(cfg.ModelSecrets.MasterKey, "change_me") || strings.Contains(cfg.ModelSecrets.MasterKey, "replace_with") {
-		return fmt.Errorf("EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY must be a unique secret with at least 32 characters")
+func validateWorkerConfig(cfg Config) error {
+	if cfg.EnableEmbeddedWorkers {
+		return fmt.Errorf("edugrade-worker requires EDUGRADE_ENABLE_EMBEDDED_WORKERS=false")
 	}
-	if len(cfg.ModelSecrets.ReviewEvidenceKey) < 32 || cfg.ModelSecrets.ReviewEvidenceKey == cfg.ModelSecrets.MasterKey || strings.Contains(cfg.ModelSecrets.ReviewEvidenceKey, "change_me") || strings.Contains(cfg.ModelSecrets.ReviewEvidenceKey, "replace_with") {
+	if cfg.WorkerAttemptRetentionEnabled && !cfg.Postgres.TenantRLSEnabled {
+		return fmt.Errorf("EDUGRADE_WORKER_ATTEMPT_RETENTION_ENABLED requires EDUGRADE_POSTGRES_TENANT_RLS=true")
+	}
+	if err := validatePostgresCapacity(cfg.Postgres); err != nil {
+		return err
+	}
+	if err := validateListenerProxyConfig(cfg.Service, cfg.Security); err != nil {
+		return err
+	}
+	if err := validateAIServiceConfig(cfg.AIService, cfg.Service.Environment); err != nil {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Service.Environment), "demo") {
+		if cfg.AIService.Enabled && strings.TrimSpace(cfg.AIService.URL) == "" && !cfg.AIService.AllowMock {
+			return fmt.Errorf("AI grading is enabled in demo but neither EDUGRADE_AI_SERVICE_URL nor EDUGRADE_ALLOW_MOCK_AI=true is configured")
+		}
+		return validateModelSecrets(cfg)
+	}
+	if isProductionLike(cfg.Service.Environment) {
+		problems := productionWorkerStorageProblems(cfg.Postgres, cfg.MinIO, cfg.Barcode)
+		if cfg.AIService.AllowMock || (cfg.AIService.Enabled && strings.TrimSpace(cfg.AIService.URL) == "") {
+			problems = append(problems, "production background workers require a real AI service when AI grading is enabled")
+		}
+		if cfg.AIService.Enabled && cfg.AIService.URL != "" {
+			if err := validateServiceURL("EDUGRADE_AI_SERVICE_URL", cfg.AIService.URL, cfg.Service.Environment); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("unsafe worker configuration: %s", strings.Join(problems, "; "))
+		}
+	}
+	return validateModelSecrets(cfg)
+}
+
+func validateModelSecrets(cfg Config) error {
+	_, keys, err := cfg.ModelSecrets.CredentialKeyRing()
+	if err != nil {
+		return err
+	}
+	reviewKey := cfg.ModelSecrets.ReviewEvidenceKey
+	if len(reviewKey) < 32 || strings.Contains(reviewKey, "change_me") || strings.Contains(reviewKey, "replace_with") {
 		return fmt.Errorf("EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY must be an independent secret with at least 32 characters")
+	}
+	for _, secret := range keys {
+		if reviewKey == secret {
+			return fmt.Errorf("EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY must be independent of every model credential key")
+		}
 	}
 	return nil
 }
@@ -64,7 +110,21 @@ func validateInitialConfig(cfg Config) error {
 	if err := validateListenerProxyConfig(cfg.Service, cfg.Security); err != nil {
 		return err
 	}
-	return validateAIServiceConfig(cfg.AIService, cfg.Service)
+	// 网关必须保留普通请求的有限写期限。长调用由已登记的路由单独延长。
+	if cfg.Service.WriteTimeout <= 0 {
+		return fmt.Errorf("EDUGRADE_HTTP_WRITE_TIMEOUT must be positive")
+	}
+	// 主观题任务只能由独立进程领取。启用 AI 阅卷时禁止切到没有主观题消费者的内嵌回退。
+	if cfg.EnableEmbeddedWorkers && cfg.AIService.Enabled {
+		return fmt.Errorf("EDUGRADE_AI_GRADING_ENABLED requires EDUGRADE_ENABLE_EMBEDDED_WORKERS=false")
+	}
+	if err := validateAIServiceConfig(cfg.AIService, cfg.Service.Environment); err != nil {
+		return err
+	}
+	if cfg.Files.CaptureNativeMultipart && !cfg.MinIO.UseSSL {
+		return fmt.Errorf("EDUGRADE_CAPTURE_NATIVE_MULTIPART requires EDUGRADE_MINIO_USE_SSL=true")
+	}
+	return nil
 }
 
 func validateWechatConfig(auth AuthConfig) error {
@@ -101,6 +161,14 @@ func validateListenerProxyConfig(service ServiceConfig, security SecurityConfig)
 	if service.InternalTLSPort < 0 || service.InternalTLSPort > 65535 || service.InternalTLSPort == service.Port {
 		return fmt.Errorf("EDUGRADE_INTERNAL_TLS_PORT must be 0 or a distinct port between 1 and 65535")
 	}
+	if service.MetricsPort < 0 || service.MetricsPort > 65535 ||
+		(service.MetricsPort > 0 && (service.MetricsPort == service.Port || service.MetricsPort == service.InternalTLSPort)) {
+		return fmt.Errorf("EDUGRADE_METRICS_PORT must be 0 or a distinct port between 1 and 65535")
+	}
+	// 显式启用时不接受空地址隐式绑定所有网卡；容器部署须明确选择内部网络地址。
+	if service.MetricsPort > 0 && net.ParseIP(service.MetricsHost) == nil {
+		return fmt.Errorf("EDUGRADE_METRICS_HOST must be an explicit IP address when metrics are enabled")
+	}
 	for _, cidr := range security.TrustedProxyCIDRs {
 		if _, _, err := net.ParseCIDR(cidr); err != nil {
 			return fmt.Errorf("invalid EDUGRADE_TRUSTED_PROXY_CIDRS entry %q", cidr)
@@ -109,9 +177,21 @@ func validateListenerProxyConfig(service ServiceConfig, security SecurityConfig)
 	return nil
 }
 
-func validateAIServiceConfig(ai AIServiceConfig, service ServiceConfig) error {
+func validateAIServiceConfig(ai AIServiceConfig, environment string) error {
 	if ai.MathGradingV2 && !ai.Enabled {
 		return fmt.Errorf("EDUGRADE_MATH_GRADING_V2_ENABLED requires EDUGRADE_AI_GRADING_ENABLED")
+	}
+	// 文档服务可在关闭 AI 阅卷时运行，仍使用受保护的内部地址和服务令牌。
+	if ai.DocumentURL != "" {
+		if err := validateServiceURL("EDUGRADE_DOCUMENT_AI_SERVICE_URL", ai.DocumentURL, environment); err != nil {
+			return err
+		}
+		if len(ai.Token) < 32 {
+			return fmt.Errorf("EDUGRADE_DOCUMENT_AI_SERVICE_URL requires EDUGRADE_GRADING_AGENT_TOKEN with at least 32 characters")
+		}
+		if ai.Timeout <= 0 {
+			return fmt.Errorf("EDUGRADE_DOCUMENT_AI_SERVICE_URL requires a positive EDUGRADE_AI_SERVICE_TIMEOUT")
+		}
 	}
 	if ai.Enabled && strings.TrimSpace(ai.URL) != "" {
 		if len(ai.Token) < 32 {
@@ -120,15 +200,17 @@ func validateAIServiceConfig(ai AIServiceConfig, service ServiceConfig) error {
 		if ai.Timeout <= 0 || ai.MaxRetries < 0 || ai.MaxRetries > 1 || ai.MinConfidence < 0 || ai.MinConfidence > 1 {
 			return fmt.Errorf("invalid AI service timeout, retry, or confidence configuration")
 		}
-		if service.WriteTimeout <= ai.Timeout {
-			return fmt.Errorf("EDUGRADE_HTTP_WRITE_TIMEOUT must exceed EDUGRADE_AI_SERVICE_TIMEOUT")
-		}
 		return validateAIServiceIdentity(ai)
 	}
 	return nil
 }
 
 func validateAIServiceIdentity(ai AIServiceConfig) error {
+	switch ai.AdapterType {
+	case "openai_compatible", "dashscope_native":
+	default:
+		return fmt.Errorf("invalid AI service identity: EDUGRADE_AI_ADAPTER_TYPE must select a supported external API adapter")
+	}
 	identity := map[string]string{
 		"EDUGRADE_AI_PROVIDER_KEY":       ai.ProviderKey,
 		"EDUGRADE_AI_DEPLOYMENT_KEY":     ai.DeploymentKey,
@@ -170,13 +252,7 @@ func productionServiceProblems(service ServiceConfig, auth AuthConfig, ai AIServ
 }
 
 func productionStorageProblems(postgres PostgresConfig, redis RedisConfig, minio MinIOConfig, barcode BarcodeConfig) []string {
-	var problems []string
-	if strings.Contains(postgres.DSN, "edugrade_dev") || strings.Contains(postgres.DSN, "sslmode=disable") {
-		problems = append(problems, "EDUGRADE_POSTGRES_DSN must not use development credentials or disabled TLS")
-	}
-	if !postgres.TenantRLSEnabled {
-		problems = append(problems, "EDUGRADE_POSTGRES_TENANT_RLS must be true")
-	}
+	problems := productionWorkerStorageProblems(postgres, minio, barcode)
 	if strings.TrimSpace(redis.Username) == "" {
 		problems = append(problems, "EDUGRADE_REDIS_USERNAME must be configured")
 	}
@@ -185,6 +261,17 @@ func productionStorageProblems(postgres PostgresConfig, redis RedisConfig, minio
 	}
 	if !redis.TLSEnabled {
 		problems = append(problems, "EDUGRADE_REDIS_TLS_ENABLED must be true")
+	}
+	return problems
+}
+
+func productionWorkerStorageProblems(postgres PostgresConfig, minio MinIOConfig, barcode BarcodeConfig) []string {
+	var problems []string
+	if strings.Contains(postgres.DSN, "edugrade_dev") || strings.Contains(postgres.DSN, "sslmode=disable") {
+		problems = append(problems, "EDUGRADE_POSTGRES_DSN must not use development credentials or disabled TLS")
+	}
+	if !postgres.TenantRLSEnabled {
+		problems = append(problems, "EDUGRADE_POSTGRES_TENANT_RLS must be true")
 	}
 	if minio.AccessKey == "edugrade-app" || minio.SecretKey == "edugrade_app_dev_secret" {
 		problems = append(problems, "MinIO application development credentials must be replaced")
@@ -231,8 +318,14 @@ func isProductionLike(environment string) bool {
 
 func validateServiceURL(name, value, environment string) error {
 	parsed, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(value, "#") || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return fmt.Errorf("%s must be a valid HTTP(S) URL", name)
+	}
+	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return fmt.Errorf("%s must use a port between 1 and 65535", name)
+		}
 	}
 	if !isProductionLike(environment) || parsed.Scheme == "https" {
 		return nil

@@ -7,7 +7,7 @@ import { PaperRubricAssistant } from "./PaperRubricAssistant";
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../api/papers", async (original) => ({ ...await original<typeof import("../../api/papers")>(), generateQuestionRubricDraft: mocks.generate }));
 vi.mock("antd", async (original) => ({ ...await original<typeof import("antd")>(), App: { useApp: () => ({ modal: { confirm: mocks.confirm } }) } }));
-vi.mock("../../components/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("../../components/common/MathMarkdown", () => ({ MathMarkdown: ({ children }: { children: string }) => <div>{children}</div> }));
 
 const question: Question = { id: "q1", tenant_id: "tenant", exam_id: "exam", question_no: "1", question_type: "calculation", score: 6,
   options: [], knowledge_points: [], sort_order: 1, status: "draft", stem: "解方程",

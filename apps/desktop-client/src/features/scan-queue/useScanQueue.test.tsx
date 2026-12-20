@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   listDurableScanQueue: vi.fn(), persistDurableScanQueueItem: vi.fn(),
   archiveDurableScanQueueItems: vi.fn(), spoolScanAsset: vi.fn(),
   removeUnstartedScanQueueItem: vi.fn(),
-  readOfflineDraftEnvelopes: vi.fn(() => []),
   listOfflineDraftEnvelopes: vi.fn(), readPersistedScanQueue: vi.fn(() => [] as SyncQueueItem[]),
   persistScanQueue: vi.fn(), inspectScanFile: vi.fn(),
   previewUrlForFile: vi.fn(() => "blob:preview"),
@@ -26,7 +25,6 @@ vi.mock("../../lib/durableStore", () => ({
   removeUnstartedScanQueueItem: mocks.removeUnstartedScanQueueItem
 }));
 vi.mock("../../lib/offlineStore", () => ({
-  readOfflineDraftEnvelopes: mocks.readOfflineDraftEnvelopes,
   listOfflineDraftEnvelopes: mocks.listOfflineDraftEnvelopes
 }));
 vi.mock("../../lib/scanFiles", () => ({
@@ -77,7 +75,6 @@ describe("scan queue file admission and replacement", () => {
     mocks.inspectScannerSample.mockResolvedValue([]);
     mocks.isTauriRuntime.mockReturnValue(false);
     mocks.readPersistedScanQueue.mockReturnValue([]);
-    mocks.readOfflineDraftEnvelopes.mockReturnValue([]);
     mocks.previewUrlForFile.mockReturnValue("blob:preview");
     mocks.getCaptureScanContext.mockResolvedValue(scanContext());
     URL.revokeObjectURL = vi.fn();

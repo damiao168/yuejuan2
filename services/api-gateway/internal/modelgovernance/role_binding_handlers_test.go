@@ -25,7 +25,7 @@ func TestPlatformPanelBindingsAreSchoolScopedAndSeparateFromChatDefault(t *testi
 	} {
 		store.managedConfigs[item.ID] = item
 	}
-	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	user := auth.User{ID: "00000000-0000-0000-0000-000000000010", TenantID: auth.PlatformTenantID,
 		Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
 	input := savePlatformPanelRoleInput{TenantID: school, SaveModelRoleBindingInput: SaveModelRoleBindingInput{
@@ -73,7 +73,7 @@ func TestPanelBindingAdminCanDisableUnverifiedModelButCannotActivateIt(t *testin
 		LastCapabilityStatus: "success", LastCapabilityVersion: ManagedCapabilityProbeVersion}
 	user := auth.User{ID: "00000000-0000-0000-0000-000000000010", TenantID: auth.PlatformTenantID,
 		Roles: []string{"platform_admin"}, Permissions: []string{"model:provider:manage"}}
-	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()), testBaseline())
+	handler := NewHandler(store, auth.NewMemoryStore(), NewEnvironmentSecretResolver(t.TempDir()))
 	input := savePlatformPanelRoleInput{TenantID: school, SaveModelRoleBindingInput: SaveModelRoleBindingInput{
 		ExpectedRevision: ModelRoleBindingAbsent,
 		EducationStage:   "senior", SubjectCode: "physics", ArchetypeCode: "*", AgentRole: ModelRoleArbiter,

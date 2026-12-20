@@ -13,6 +13,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/httpx"
+	"edugrade-enterprise/services/api-gateway/internal/logger"
 )
 
 func TestAgentSuccessResponseStillRequiresExactScoringContract(t *testing.T) {
@@ -31,6 +32,8 @@ func TestAgentSuccessResponseStillRequiresExactScoringContract(t *testing.T) {
 		{name: "essay in teacher suggestion mode", questionType: "essay", errorCode: "agent_delivery_invalid"},
 		{name: "deduction outside frozen rubric", changes: map[string]any{"deductions": []any{map[string]any{"score": 1}}}, errorCode: "agent_deductions_not_allowed"},
 		{name: "score above question maximum", changes: map[string]any{"suggested_score": 4.01}, errorCode: "agent_score_invalid"},
+		{name: "sub-cent suggested score", changes: map[string]any{"suggested_score": 3.9999999}, errorCode: "agent_score_invalid"},
+		{name: "sub-cent reported maximum", changes: map[string]any{"max_score": 3.9999999}, errorCode: "agent_score_invalid"},
 		{name: "unauthorized confidence", changes: map[string]any{"confidence": .99}, errorCode: "agent_score_invalid"},
 		{name: "unrecognized risk flag", changes: map[string]any{"risk_flags": []string{"auto_confirm"}}, errorCode: "agent_risk_flag_invalid"},
 		{name: "second JSON object", appendSecondJSON: true, errorCode: "agent_response_invalid"},
@@ -140,9 +143,10 @@ func TestMathAgentRetryPreservesFrozenEvidenceRequest(t *testing.T) {
 	input.ActiveCrop = ptrResolvedActiveCrop(validResolvedActiveCrop(t))
 	success := httptest.NewRecorder()
 	writeMathAgentV2Success(t, success, nil)
-	type attempt struct{ path, idempotencyKey, body string }
+	type attempt struct{ path, idempotencyKey, requestHeader, body string }
 	requests := make(chan attempt, 2)
 	requestID := input.RequestID
+	const gatewayRequestID = "018f47ad-9d77-7c71-b1f6-7d5d171ac341"
 	var calls atomic.Int32
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -151,7 +155,7 @@ func TestMathAgentRetryPreservesFrozenEvidenceRequest(t *testing.T) {
 			return
 		}
 		select {
-		case requests <- attempt{r.URL.Path, r.Header.Get("Idempotency-Key"), string(body)}:
+		case requests <- attempt{r.URL.Path, r.Header.Get("Idempotency-Key"), r.Header.Get("X-Request-ID"), string(body)}:
 		default:
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -165,12 +169,12 @@ func TestMathAgentRetryPreservesFrozenEvidenceRequest(t *testing.T) {
 	defer agent.Close()
 
 	adapter := &HTTPAdapterV2{base: testHTTPAdapter(agent.URL, 1)}
-	output, err := adapter.Grade(t.Context(), input)
+	output, err := adapter.Grade(logger.WithRequestID(t.Context(), gatewayRequestID), input)
 	if err != nil || calls.Load() != 2 {
 		t.Fatalf("retryable outage did not recover: calls=%d err=%v", calls.Load(), err)
 	}
 	first, second := <-requests, <-requests
-	if first != second || first.path != "/grading/grade-v2" || first.idempotencyKey != requestID ||
+	if first != second || first.path != "/grading/grade-v2" || first.idempotencyKey != requestID || first.requestHeader != gatewayRequestID ||
 		!strings.Contains(first.body, `"math_evidence"`) {
 		t.Fatalf("retry did not preserve the frozen evidence request: path=%q key=%q", first.path, first.idempotencyKey)
 	}

@@ -141,7 +141,7 @@ VEP 论文的完整 PDF 在本次检索工具中因体积超限未载入，已�
 
 ## 9. v7 源码实施与验证边界
 
-`EDUGRADE_TEMPLATE_ANALYSIS_PROMPT_VARIANT` 由部署环境选择 `v6/v7-text/v7-evidence`，页面资料不能覆盖它。源码默认 v7-evidence；v6 保留兼容及对照，原 system 提示词的 UTF-8 SHA-256 为 `088644693ed68bc951f1dfdee34351a8b55ef73f61cc99341be846873262a5ee`。两组 v7 的正式版本和 hash 使用独立[登记文件](../../ai-services/prompts/template-analysis/manifest.v7.json)，由[登记工具](../../scripts/evals/check_template_analysis_prompt_manifest.py)生成及检查，不修改评分提示词 manifest。
+`EDUGRADE_TEMPLATE_ANALYSIS_PROMPT_VARIANT` 由部署环境选择 `v6/v7-text/v7-evidence`，页面资料不能覆盖它。源码默认 v7-evidence；v6 保留兼容及对照，原 system 提示词的 UTF-8 SHA-256 为 `088644693ed68bc951f1dfdee34351a8b55ef73f61cc99341be846873262a5ee`。两组 v7 的正式版本和 hash 使用独立[登记文件](../../ai-services/prompts/template-analysis/manifest.v7.json)，由[登记工具](../../lab/evals/template_analysis/check_template_analysis_prompt_manifest.py)生成及检查，不修改评分提示词 manifest。
 
 两组 v7 都明确正式填空清单不代表本页存在该题，并补充逐栏检查、无闭合外框填空、完整选择区、混合作答/警示框、静态贴码区与右下留白边界规则。v7-text 保持旧 schema，不要求新字段。v7-evidence 增加 `observed_question_labels`、六项有界 `visual_evidence` 和 `objective_items`；后者包含大区内每题实际题号及带标签的选项坐标，不按顺序猜测。它不增加未校准的置信度字段。
 
@@ -151,7 +151,7 @@ VEP 论文的完整 PDF 在本次检索工具中因体积超限未载入，已�
 
 诊断分别记录调用方契约 hash 和最终传输准备模式。兼容路由的 `json_object` 与原生路由的 `schema_in_prompt` 如实记录，不能误称 strict 已生效；发送失败仍可能留有 `transport_prepared`，它不是送达凭证。普通日志不存请求正文、图片、观察原文或凭据。
 
-本轮加入[固定响应回放工具](../../scripts/evals/README.template-analysis-v7.md)。合成矛盾回放只验证分类冲突会被代码保留并降级；它不测真实页召回、模型分类准确率或边界质量。真实 A/B、按需局部复核/漏检恢复、分辨率实验和上线切换仍待分别验收，不能把源码测试数量换算成识别准确率或完成比例。
+本轮加入[固定响应回放工具](../../lab/evals/template_analysis/README.template-analysis-v7.md)。合成矛盾回放只验证分类冲突会被代码保留并降级；它不测真实页召回、模型分类准确率或边界质量。真实 A/B、按需局部复核/漏检恢复、分辨率实验和上线切换仍待分别验收，不能把源码测试数量换算成识别准确率或完成比例。
 
 ## 10. 当前页主识别提示词覆盖清单
 

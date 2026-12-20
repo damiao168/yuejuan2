@@ -28,7 +28,7 @@ vi.mock("./ManagementExamDetails", () => ({
     return <div data-details>{props.exam.name}<button onClick={() => props.onOpenSubject(props.exam.exams[0])}>进入学科</button></div>;
   }
 }));
-vi.mock("../../../components/PageState", () => ({
+vi.mock("../../../components/common/PageState", () => ({
   LoadingState: ({ label }: { label: string }) => <div data-loading>{label}</div>,
   ErrorState: ({ message, onRetry }: { message: string; onRetry: () => void }) => <div role="alert">{message}<button onClick={onRetry}>重试</button></div>
 }));

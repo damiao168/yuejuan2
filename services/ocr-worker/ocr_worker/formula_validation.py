@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from edugrade_worker_runtime.images import open_safe_image
+
 
 class FormulaAction(StrEnum):
     ACCEPT = "accept"
@@ -344,7 +346,7 @@ def formula_image_similarity(source: bytes, rendered: bytes) -> float:
     from PIL import Image, ImageFilter, ImageOps
 
     def vector(data: bytes) -> tuple[list[float], list[float], float]:
-        with Image.open(io.BytesIO(data)) as image:
+        with open_safe_image(data) as image:
             if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
                 rgba = image.convert("RGBA")
                 white = Image.new("RGBA", rgba.size, "white")

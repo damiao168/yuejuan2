@@ -126,8 +126,9 @@ func newAppealSubjectFixture(t *testing.T) *appealSubjectFixture {
 	})
 	f := &appealSubjectFixture{t: t, db: db, tenant: uuid.NewString(), school: uuid.NewString(), exam: uuid.NewString(), manager: uuid.NewString(), submissionGrade: uuid.NewString(), roles: map[string]string{}}
 	// 保留正式列、默认值、检查与唯一约束；不复制跨模块外键及业务触发器，专门验证这两个真实分派事务。
+	// 复制身份列，让终评夹具和正式表一样自动分配 grade_sequence。
 	for _, table := range []string{"app_user", "exam", "role", "user_role", "role_permission", "permission", "appeal", "question_appeal", "submission_grade", "score_adjustment", "final_grade", "human_grade", "score_release", "score_release_question", "question_appeal_event"} {
-		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)")
+		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING DEFAULTS INCLUDING IDENTITY INCLUDING CONSTRAINTS INCLUDING INDEXES)")
 	}
 	permissionID := uuid.NewString()
 	f.exec(`INSERT INTO permission(id,tenant_id,code,name,resource,action) VALUES($1,$2,'appeal:work','Appeal review','appeal','work')`, permissionID, f.tenant)

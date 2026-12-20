@@ -62,7 +62,7 @@ func TestPlatformReadinessRequiresFirstSchoolButNotAI(t *testing.T) {
 	service := NewService(Dependencies{
 		Tenants:      fakeTenantReader{},
 		Organization: fakeOrganizationReader{}, Users: fakeUserReader{}, Exams: fakeExamReader{},
-		System:     fakeSystemReader{summary: SystemReadinessSummary{CoreReady: true, AIMode: "local", AIConfigured: true, AIAvailable: false}},
+		System:     fakeSystemReader{summary: SystemReadinessSummary{CoreReady: true, AIMode: "external", AIConfigured: true, AIAvailable: false}},
 		Governance: fakeGovernanceReader{summary: DataPolicySummary{FallbackMode: "manual_only"}},
 	})
 	result, err := service.Readiness(context.Background(), Actor{TenantID: "platform", Status: "active", Roles: []string{"platform_admin"}})
@@ -76,6 +76,14 @@ func TestPlatformReadinessRequiresFirstSchoolButNotAI(t *testing.T) {
 	assertCheck(t, result, "ai_mode", CheckWarning, SeverityRecommended)
 	if result.CompletedCount != 2 || result.TotalRequired != 3 {
 		t.Fatalf("unexpected blocking progress: %d/%d", result.CompletedCount, result.TotalRequired)
+	}
+}
+
+func TestAIReadinessTreatsRetiredLocalModeAsManual(t *testing.T) {
+	check := aiCheck(SystemReadinessSummary{AIMode: "local", AIConfigured: true, AIAvailable: true, AIModel: "retired-model"})
+	if check.State != CheckAction || check.Severity != SeverityRecommended || check.Metadata["mode"] != "manual" ||
+		check.Metadata["configured"] != false || check.Metadata["available"] != false || check.Metadata["model"] != nil {
+		t.Fatalf("retired local model shown as available: %#v", check)
 	}
 }
 

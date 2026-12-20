@@ -6,11 +6,13 @@ import type { ObjectiveGridAnalysis } from "../../../api/answerSheetObjectiveGri
 import type { AnswerSheetTemplate, TemplateLayout } from "../../../api/configuration";
 import type { PaperVersion, Question } from "../../../api/papers";
 import { useObjectiveGrid } from "./useObjectiveGrid";
+import type { RemotePageAnalyzer } from "./analyzeTemplatePage";
 import { templateLayoutReducer, type TemplateLayoutAction } from "./templateLayoutReducer";
 
-const mocks = vi.hoisted(() => ({ analyze: vi.fn(), image: vi.fn(), dispatch: vi.fn(), applied: vi.fn(), confirm: vi.fn(), warning: vi.fn(), success: vi.fn() }));
+const mocks = vi.hoisted(() => ({ analyze: vi.fn(), model: vi.fn<RemotePageAnalyzer>(), render: vi.fn(), image: vi.fn(), dispatch: vi.fn(), applied: vi.fn(), confirm: vi.fn(), warning: vi.fn(), success: vi.fn() }));
 vi.mock("../../../api/answerSheetObjectiveGrid", () => ({ analyzeAnswerSheetObjectiveGrid: mocks.analyze }));
 vi.mock("./objectiveGridPageImage", () => ({ objectiveGridPageImage: mocks.image }));
+vi.mock("./renderAnswerSheetPage", () => ({ renderAnswerSheetPage: mocks.render }));
 vi.mock("antd", () => ({ App: { useApp: () => ({ message: { warning: mocks.warning, success: mocks.success }, modal: { confirm: mocks.confirm } }) } }));
 const block = { x: .05, y: .1, width: .9, height: .8 };
 const question = { id: "q1", question_no: "1", question_type: "single_choice", options: ["A", "B", "C", "D"] } as Question;
@@ -65,6 +67,43 @@ describe("objective grid review state", () => {
     await mount({ layout: next });
     expect(mocks.applied).toHaveBeenCalledWith(block, 1);
     expect(current.open).toBe(false);
+  });
+
+  it("shows only model numbers inside the current block without assigning questions", async () => {
+    const canvas = {} as HTMLCanvasElement;
+    mocks.render.mockResolvedValue(canvas);
+    mocks.model.mockResolvedValue({ regions: [], unassigned: [], objectiveNumberHints: [
+      { questionNo: "1", box: { x: .2, y: .2, width: .3, height: .15 } },
+      { questionNo: "2", box: { x: .01, y: .01, width: .05, height: .05 } }
+    ] });
+    await mount({ analyzePage: mocks.model });
+    await act(async () => current.openGrid(block));
+    await act(async () => current.recognizeNumberHints());
+    expect(mocks.render).toHaveBeenCalledWith(undefined, "blob:page");
+    expect(mocks.model).toHaveBeenCalledWith({ canvas, pageNo: 1, frames: [block], signal: expect.any(AbortSignal) });
+    expect(current.numberHints).toBe("多模态识别题号：1。请对照原图核对。");
+    expect(current.assignments).toEqual({});
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("ignores model number hints from a closed grid even if the request resolves after cancellation", async () => {
+    const delayed = deferred<Awaited<ReturnType<RemotePageAnalyzer>>>();
+    mocks.render.mockResolvedValue({} as HTMLCanvasElement);
+    mocks.model.mockReturnValue(delayed.promise);
+    await mount({ analyzePage: mocks.model });
+    await act(async () => current.openGrid(block));
+    let pending!: Promise<void>;
+    await act(async () => { pending = current.recognizeNumberHints(); });
+    await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledOnce());
+    await act(async () => current.closeGrid());
+    expect(mocks.model.mock.calls[0][0].signal.aborted).toBe(true);
+    await act(async () => {
+      delayed.resolve({ regions: [], unassigned: [], objectiveNumberHints: [{ questionNo: "1", box: block }] });
+      await pending;
+    });
+    expect(current.numberHints).toBeUndefined();
+    expect(current.ocrBusy).toBe(false);
   });
 
   it.each(["page", "source", "version", "readonly"] as const)("aborts and discards old results after %s changes", async boundary => {
