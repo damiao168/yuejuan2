@@ -42,6 +42,9 @@ func TestStudentResultHTTPKeepsRequiredEmptyQuestionsWithoutReopeningHiddenEvide
 	if recorder.Code != http.StatusOK || string(response.Result["questions"]) != "[]" {
 		t.Fatalf("required array missing: %d %s", recorder.Code, recorder.Body.String())
 	}
+	if _, exists := response.Result["submission_id"]; exists || strings.Contains(recorder.Body.String(), "submission-1") {
+		t.Fatalf("legacy submission binding leaked into student result: %s", recorder.Body.String())
+	}
 	if _, err = service.StudentQuestion(t.Context(), tenant, exam, "student-1", "question-1"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("hidden evidence reopened: %v", err)
 	}

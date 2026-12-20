@@ -28,30 +28,32 @@ func (s *Service) studentPublicationPreview(ctx context.Context, tenantID, relea
 // 预览与学生内存读取共用投影；PostgreSQL 学生读取也通过 studentQuestionView 应用相同字段策略。
 // 只能加入学生公开字段，不能直接序列化带有评分来源和内部身份的 ReleaseQuestion。
 func frozenStudentResult(detail Detail, studentID string, now time.Time) (StudentResult, error) {
-	for _, item := range detail.Items {
-		if item.StudentID != studentID {
-			continue
-		}
-		policy := detail.Release.VisibilityPolicy
-		result := StudentResult{ExamID: detail.Release.ExamID, ReleaseID: detail.Release.ID, ReleaseVersion: detail.Release.Version,
-			TotalScore: item.TotalScore, MaxScore: item.MaxScore, OverallTotalScore: item.TotalScore, OverallMaxScore: item.MaxScore,
-			ScoreRate: scoreRate(item.TotalScore, item.MaxScore), AppealWindow: appealView(detail.Release.AppealWindow, now)}
-		result.Reference = buildStudentReference(detail.Items, item.TotalScore, policy)
-		result.Rankings = &StudentRankings{ClassUnavailableReason: "not_public", GradeUnavailableReason: "not_public"}
-		if policy.ShowExactRank {
-			reason := "scope_unavailable"
-			if result.Reference != nil && result.Reference.UnavailableReason == "small_cohort" {
-				reason = "small_cohort"
-			}
-			result.Rankings.ClassUnavailableReason = reason
-			result.Rankings.GradeUnavailableReason = reason
-		}
-		if policy.ShowQuestionScores {
-			result.Questions = frozenStudentQuestions(detail.Questions, item.SubmissionID, policy)
-		}
-		return result, nil
+	item, ok := findStudentReleaseItem(detail.Items, studentID)
+	if !ok {
+		return StudentResult{}, ErrNotFound
 	}
-	return StudentResult{}, ErrNotFound
+	return frozenStudentResultForItem(detail, item, now), nil
+}
+
+func frozenStudentResultForItem(detail Detail, item ReleaseItem, now time.Time) StudentResult {
+	policy := detail.Release.VisibilityPolicy
+	result := StudentResult{ExamID: detail.Release.ExamID, ReleaseID: detail.Release.ID, ReleaseVersion: detail.Release.Version,
+		TotalScore: item.TotalScore, MaxScore: item.MaxScore, OverallTotalScore: item.TotalScore, OverallMaxScore: item.MaxScore,
+		ScoreRate: scoreRate(item.TotalScore, item.MaxScore), AppealWindow: appealView(detail.Release.AppealWindow, now)}
+	result.Reference = buildStudentReference(detail.Items, item.TotalScore, policy)
+	result.Rankings = &StudentRankings{ClassUnavailableReason: "not_public", GradeUnavailableReason: "not_public"}
+	if policy.ShowExactRank {
+		reason := "scope_unavailable"
+		if result.Reference != nil && result.Reference.UnavailableReason == "small_cohort" {
+			reason = "small_cohort"
+		}
+		result.Rankings.ClassUnavailableReason = reason
+		result.Rankings.GradeUnavailableReason = reason
+	}
+	if policy.ShowQuestionScores {
+		result.Questions = frozenStudentQuestions(detail.Questions, item.SubmissionID, policy)
+	}
+	return result
 }
 
 // 仅在题目分数可见时调用；没有匹配题目也返回空数组，隐藏时由调用方保留 nil。

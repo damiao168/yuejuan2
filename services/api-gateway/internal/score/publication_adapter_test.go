@@ -142,6 +142,28 @@ func TestBlockedLegacyPublicationCanChangeReasonOnlyWithoutExplicitCommandID(t *
 	}
 }
 
+func TestLegacyStudentGradeKeepsSelectedReleaseItem(t *testing.T) {
+	// 模拟历史快照里同一学生有两份答卷。学生结果取第一份，整场明细按答卷号排序后顺序恰好相反。
+	// 兼容接口若重新查整场明细，就会把第一份的总分和题分挂到第二份答卷上。
+	store := NewMemoryStore()
+	_, releases, _ := attachScorePublication(store, "exam-1",
+		scorePublicationFact("submission-z", "student-1", 4),
+		scorePublicationFact("submission-a", "student-1", 1))
+	ctx := t.Context()
+	if _, err := store.PublishGrades(ctx, tenantID, "exam-1", "admin", PublishInput{Reason: "historical release"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := releases.StudentResult(ctx, tenantID, "exam-1", "student-1")
+	if err != nil || result.TotalScore != 4 || len(result.Questions) != 1 || result.Questions[0].Score != 4 {
+		t.Fatalf("unexpected selected release item: %+v %v", result, err)
+	}
+	grade, err := store.GetStudentGrade(ctx, tenantID, "student-1", "exam-1")
+	if err != nil || grade.ID != result.ReleaseID || grade.SubmissionID != "submission-z" || grade.TotalScore != result.TotalScore ||
+		len(grade.Items) != 1 || grade.Items[0].SubmissionID != grade.SubmissionID || grade.Items[0].Score != result.Questions[0].Score {
+		t.Fatalf("legacy scores and submission came from different release items: %+v %v", grade, err)
+	}
+}
+
 func TestLegacyStudentGetKeepsHiddenQuestionsAndIgnoresWorkingGrades(t *testing.T) {
 	store := seededScoreStore()
 	if _, err := store.FinalizeExam(t.Context(), tenantID, "exam-1", "manager"); err != nil {

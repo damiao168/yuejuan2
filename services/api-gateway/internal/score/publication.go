@@ -215,25 +215,9 @@ func (a *publicationAdapter) studentGrade(ctx context.Context, tenantID, student
 	if err != nil {
 		return SubmissionGrade{}, publicationError(err)
 	}
-	var submissionID string
-	if a.db != nil {
-		// 总分、题分和答卷归属都按刚读取的同一发布 ID 定位，期间 current 切换也不拼接工作表数据。
-		err = a.db.QueryRowContext(ctx, `SELECT submission_id::text FROM score_release_item WHERE tenant_id=$1 AND release_id=$2::uuid AND student_id=$3::uuid`, tenantID, result.ReleaseID, studentID).Scan(&submissionID)
-	} else {
-		var detail scorerelease.Detail
-		detail, err = a.releases.Get(ctx, tenantID, result.ReleaseID)
-		for _, item := range detail.Items {
-			if item.StudentID == studentID {
-				submissionID = item.SubmissionID
-				break
-			}
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) || err == nil && submissionID == "" {
+	submissionID := result.SubmissionIDForLegacyGrade()
+	if submissionID == "" {
 		return SubmissionGrade{}, ErrNotFound
-	}
-	if err != nil {
-		return SubmissionGrade{}, publicationError(err)
 	}
 	return studentPublishedGrade(tenantID, studentID, submissionID, result), nil
 }

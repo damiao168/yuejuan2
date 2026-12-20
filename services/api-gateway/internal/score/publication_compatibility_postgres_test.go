@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,11 +89,16 @@ func TestPostgresLegacyPublicationSharesSnapshotAndSurvivesNewerRelease(t *testi
 		t.Fatalf("legacy command did not recover original published result: %+v %v", replayed, err)
 	}
 	student, err := releases.StudentResult(ctx, f.tenant, f.exam, f.student)
-	if err != nil || student.ReleaseID != correction.ID || student.TotalScore != 10 {
+	if err != nil || student.ReleaseID != correction.ID || student.TotalScore != 10 || student.SubmissionIDForLegacyGrade() != f.submission {
 		t.Fatalf("legacy retry rewound student result: %+v %v", student, err)
 	}
+	raw, err := json.Marshal(student)
+	if err != nil || strings.Contains(string(raw), `"submission_id"`) || strings.Contains(string(raw), f.submission) {
+		t.Fatalf("formal student JSON must keep the submission binding private: %s %v", raw, err)
+	}
 	legacyStudent, err := restarted.GetStudentGrade(ctx, f.tenant, f.student, f.exam)
-	if err != nil || legacyStudent.ID != student.ReleaseID || legacyStudent.TotalScore != student.TotalScore || len(legacyStudent.Items) != len(student.Questions) {
+	if err != nil || legacyStudent.ID != student.ReleaseID || legacyStudent.SubmissionID != f.submission ||
+		legacyStudent.TotalScore != student.TotalScore || len(legacyStudent.Items) != len(student.Questions) {
 		t.Fatalf("legacy student read diverged from current published facts: %+v student=%+v err=%v", legacyStudent, student, err)
 	}
 	export, err := prepared.ExportCurrentPublishedCSV(ctx, auth.AccessScope{TenantID: f.tenant, ActorID: f.actor, TenantWide: true}, f.exam, time.Now().UTC())
@@ -147,7 +153,8 @@ func TestPostgresLegacyPublicationSharesSnapshotAndSurvivesNewerRelease(t *testi
 			t.Fatalf("legacy draft was published after another release won: %+v %v", loser, err)
 		}
 		legacyStudent, err := store.GetStudentGrade(ctx, fixture.tenant, fixture.student, fixture.exam)
-		if err != nil || legacyStudent.ID != winner.ID || len(legacyStudent.Items) != 0 || legacyStudent.TotalScore != 9 {
+		if err != nil || legacyStudent.ID != winner.ID || legacyStudent.SubmissionID != fixture.submission ||
+			len(legacyStudent.Items) != 0 || legacyStudent.TotalScore != 9 {
 			t.Fatalf("legacy student read failed to honor winning publication visibility: %+v %v", legacyStudent, err)
 		}
 	})

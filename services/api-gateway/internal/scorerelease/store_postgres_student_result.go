@@ -18,7 +18,7 @@ func (s *PostgresStore) StudentResult(ctx context.Context, tenantID, examID, stu
 		return StudentResult{}, ErrNotFound
 	}
 	result := StudentResult{ExamID: examID, ReleaseID: detail.Release.ID, ReleaseVersion: detail.Release.Version, TotalScore: item.TotalScore, MaxScore: item.MaxScore, OverallTotalScore: item.TotalScore, OverallMaxScore: item.MaxScore, ScoreRate: scoreRate(item.TotalScore, item.MaxScore),
-		AppealWindow: appealView(detail.Release.AppealWindow, s.now().UTC())}
+		AppealWindow: appealView(detail.Release.AppealWindow, s.now().UTC()), submissionID: item.SubmissionID}
 	if err := s.populateStudentResultSession(ctx, tenantID, studentID, detail.Release, &result); err != nil {
 		return StudentResult{}, err
 	}
@@ -26,7 +26,7 @@ func (s *PostgresStore) StudentResult(ctx context.Context, tenantID, examID, stu
 	if err := s.populateStudentResultCohort(ctx, tenantID, studentID, detail.Release.VisibilityPolicy, &result); err != nil {
 		return StudentResult{}, err
 	}
-	// 隐藏题目时连题目、答卷定位和优秀答卷都不读取；Questions 保持 nil，与可见空数组区分。
+	// 隐藏题目时不读取题目、答卷图像位置和优秀答卷；Questions 保持 nil，与可见空数组区分。
 	if !detail.Release.VisibilityPolicy.ShowQuestionScores {
 		return result, nil
 	}

@@ -361,22 +361,17 @@ func (s *MemoryStore) studentResultLocked(tenantID, examID, studentID string) (S
 		return StudentResult{}, ErrNotFound
 	}
 	release := s.releases[id]
-	for _, item := range s.items[id] {
-		if item.StudentID != studentID {
-			continue
-		}
-		return s.studentResultForItemLocked(examID, id, release, item), nil
+	item, ok := findStudentReleaseItem(s.items[id], studentID)
+	if !ok {
+		return StudentResult{}, ErrNotFound
 	}
-	return StudentResult{}, ErrNotFound
-}
-
-// 调用方持有内存锁；学生本人题目和群体参考都取自同一个发布快照。
-func (s *MemoryStore) studentResultForItemLocked(examID, id string, release Release, item ReleaseItem) StudentResult {
-	result, _ := frozenStudentResult(Detail{Release: release, Items: s.items[id], Questions: s.questions[id]}, item.StudentID, s.now().UTC())
+	// 在同一把锁下把分数和兼容接口的答卷号绑定到同一条明细，教师预览不需要这个内部编号。
+	result := frozenStudentResultForItem(Detail{Release: release, Items: s.items[id], Questions: s.questions[id]}, item, s.now().UTC())
+	result.submissionID = item.SubmissionID
 	if release.VisibilityPolicy.ShowExactRank && result.Reference != nil && result.Reference.StatisticsAvailable && result.Reference.Rank != nil {
 		result.Rankings = &StudentRankings{ClassRank: *result.Reference.Rank, ClassSize: result.Reference.SampleSize, GradeRank: *result.Reference.Rank, GradeSize: result.Reference.SampleSize}
 	}
-	return result
+	return result, nil
 }
 
 func (s *MemoryStore) StudentQuestion(ctx context.Context, tenantID, examID, studentID, questionID string, expectedReleaseID ...string) (StudentQuestion, error) {

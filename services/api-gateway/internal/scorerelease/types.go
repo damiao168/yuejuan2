@@ -237,6 +237,13 @@ type StudentResult struct {
 	SessionSummary    *StudentSessionSummary  `json:"session_summary,omitempty"`
 	Questions         []StudentQuestion       `json:"questions,omitempty"`
 	AppealWindow      StudentAppealView       `json:"appeal_window"`
+	submissionID      string
+}
+
+// SubmissionIDForLegacyGrade 只为旧查分接口保留本次总分对应的答卷号。
+// 发布明细按答卷唯一，不能再按学生另选一份。私有字段不会进入正式查分的 JSON。
+func (result StudentResult) SubmissionIDForLegacyGrade() string {
+	return result.submissionID
 }
 
 // StudentExam 是已发布结果的公开上下文。PublishedAt 取自不可变发布，不取自可变考试记录。
