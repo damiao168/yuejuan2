@@ -191,3 +191,85 @@ func TestPostgresQuestionSearchCountsVisibleMatchesBeforePagination(t *testing.T
 	filter.Offset, filter.BankID = 0, otherSchool
 	assertPage(filter, 0)
 }
+
+// 同一题的多份草稿拥有相同时间和编码。候选集溢出后仍应按版本号排序，游标不能改变总数。
+func TestPostgresQuestionSearchIndexRefreshAndCutoff(t *testing.T) {
+	f := newReferenceImportFixture(t)
+	ctx := t.Context()
+	tenant := f.scope.TenantID
+	content := publishableFixture().Content
+	content.Stem = "literal___100% 中文"
+	first, err := f.store.CreateItem(ctx, f.scope, f.bank, CreateItemInput{ItemCode: "STAMP", Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := func(filter SearchFilter, want int) SearchPage {
+		t.Helper()
+		page, err := f.store.SearchItems(ctx, f.scope, filter)
+		if err != nil || page.Total != want {
+			t.Fatalf("search %+v: total=%d want=%d err=%v", filter, page.Total, want, err)
+		}
+		return page
+	}
+	for _, term := range []string{"STAMP", "LITERAL___", "100%", "中文"} {
+		search(SearchFilter{Query: term}, 1)
+	}
+	for _, term := range []string{"STAMP\x01literal", "STAMPliteral", "___%"} {
+		search(SearchFilter{Query: term}, 0)
+	}
+	// 只在回滚的事务内退休，确认索引与主表同步消失和恢复。
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE question_bank_item SET status='retired' WHERE tenant_id=$1 AND id=$2", tenant, first.Item.ID); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM question_bank_search_entry WHERE tenant_id=$1 AND id=$2", tenant, first.Version.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("retired index count=%d error=%v", count, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	search(SearchFilter{Query: "中文"}, 1)
+	exec(`UPDATE question_bank_item_version SET content=jsonb_set(content,'{stem}','"needle"'::jsonb),revision=revision+1 WHERE tenant_id=$1 AND id=$2`, tenant, first.Version.ID)
+	search(SearchFilter{Query: "中文"}, 0)
+	exec("UPDATE question_bank_item SET item_code='RECODE' WHERE tenant_id=$1 AND id=$2", tenant, first.Item.ID)
+	search(SearchFilter{Query: "stamp"}, 0)
+	search(SearchFilter{Query: "recode"}, 1)
+	add := func(from, to int) {
+		t.Helper()
+		exec(`INSERT INTO question_bank_item_version(tenant_id,item_id,version_no,schema_version,author_id,content,content_hash,created_at,updated_at,scoring)
+       SELECT v.tenant_id,v.item_id,n,v.schema_version,v.author_id,v.content,v.content_hash,v.created_at,v.updated_at,v.scoring
+       FROM question_bank_item_version v CROSS JOIN generate_series($3::integer,$4::integer) AS n
+       WHERE v.tenant_id=$1 AND v.id=$2`, tenant, first.Version.ID, from, to)
+	}
+	add(2, 1024)
+	filter := SearchFilter{Query: "Needle", Sort: "item_code_asc", Limit: 2, Cursor: firstSearchCursor}
+	head := search(filter, 1024)
+	if len(head.Items) != 2 || head.NextCursor == "" || head.Items[0].Version.VersionNo != 1024 || head.Items[1].Version.VersionNo != 1023 {
+		t.Fatalf("bad cutoff page: length=%d cursor=%q", len(head.Items), head.NextCursor)
+	}
+	add(1025, 1026)
+	filter.Cursor = head.NextCursor
+	next := search(filter, 1026)
+	if len(next.Items) != 2 || next.Items[0].Version.VersionNo != 1022 || next.Items[1].Version.VersionNo != 1021 {
+		t.Fatalf("page diverged after overflow: %v", batch23SearchIDs(next))
+	}
+	filter.Cursor, filter.Offset = "", 4
+	if other := search(filter, 1026); other.NextCursor != "" || !slices.Equal(batch23SearchIDs(other), batch23SearchIDs(next)) {
+		t.Fatalf("offset and cursor disagree: %v", batch23SearchIDs(other))
+	}
+	exec("DELETE FROM question_bank_acl WHERE tenant_id=$1 AND bank_id=$2 AND user_id=$3 AND action='read'", tenant, f.bank, f.scope.ActorID)
+	if page := search(filter, 0); len(page.Items) != 0 {
+		t.Fatal("revoked bank returned content")
+	}
+}

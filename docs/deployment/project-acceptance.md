@@ -7,7 +7,7 @@
 | 范围 | 当前结果 | 如何使用 |
 | --- | --- | --- |
 | [功能与交付场景](#功能验收) | **29/95 项在所列范围内通过** | 53 项部分验证，2 项仅历史通过，1 项未通过，10 项待验证 |
-| [工程整改](#快速定位) | **52/91 项通过（57.1%）** | 39 项仍未完成。39 个方案条目中有 14 个的全部动作已通过 |
+| [工程整改](#快速定位) | **53/91 项通过（58.2%）** | 38 项仍未完成。39 个方案条目中有 15 个的全部动作已通过 |
 | [上线条件](#上线与签收) | **尚未满足** | 同版权限、成绩、审计、恢复和真实模型证据按交付范围核对。实体打印、回扫及学校现场暂缓 |
 
 **本轮复核。** [身份与租户隔离](#本轮实测与故障复验)在 PostgreSQL 17 迁移 000321 后已覆盖 222/222 张租户表。平台列表、教师与学生登录、旧会话和跨校拒绝均有本地实库记录。[远端数据库作业](https://github.com/damiao168/yuejuan2/actions/runs/50589312849/job/156099611783)已通过，工程动作 [0.2.2](#act-0-2-2) 达标。接口级跨校访问仍按 [I-04](#i04) 单独核验。
@@ -74,7 +74,8 @@
 | 从 000122 升级，保留人工确认的试卷草稿与未完成的考试创建回执 | 以非超级用户运行恢复命令，限定学校、班级与原操作者，核对请求正文。先预演，再应用两次 | 补回原请求哈希对应的 201 回执。孤立导入生成新一代任务，旧任务保留。历史来源不明的草稿进入人工复核。再次应用变更数为 0，更新时间不变 | `ci-322-test-server-d-20261220.log`。恢复使用合成学校，未操作生产数据库 |
 | 采集失败文件列表，内存存储和 HTTP 处理器 | 同时上传两份失败文件和一份成功文件，读取首页后模拟第一份重试成功，再按原游标翻页。另放入其他学校、其他批次及排除文件 | 第二页只返回剩下的失败文件，再查看全部时恰有原批次 3 份文件。非法范围和损坏的游标返回 400。连续 10 次通过 | `ci-412-file-list-final-20261220.log`。核对筛选、排序和翻页，未执行真实重传 |
 | 学校学年 2026，既有 2026 级高中 | 先试同届、未入学的 2027 级和已毕业的 2023 级。再选 2025 级并等自动年级字段回填 | 前三种输入均禁用提交。2025 级显示高二，提交恰好一次，学校、学段、入学年份和年级编号 11 一致。年级班级组件测试 9 项通过 | `ci-cohort-full-2-20261220.log`。真实表单和模拟接口，仅验证客户端 |
-| 十万道合成题，查询命中约 49,900 条 | 带精确总数检索并翻页，要求首屏 P95 低于 100 ms | 指定题库满足目标，全库高命中首屏为 607.479 ms | [C-02](#c02) 未通过。省略总数的候选查询不能代替原条件 |
+| 题库写入与跨校隔离，PostgreSQL 17，迁移 000323 | 触发草稿改题、改编码和退役，撤销读授权，回滚后检查两份版本是否一起恢复。让命中从 1,024 增至 1,026，比较同题多版本的游标与偏移翻页 | 13 个不同顶层用例通过。已撤权的库不返回明细、游标或数量，运行角色不能改写搜索表。223/223 张租户表强制隔离。生成的第 1,025 个匹配仅决定查询分支，总数仍为 1,026 | `ci-323-test-store-b-20261220.log`、`ci-323-test-server-a-20261220.log` 和 `ci-323-test-cursor-b-20261220.log`。不据此判定所有跨校接口均通过 |
+| [C-02](#c02) 十万题检索，PostgreSQL 18.4，迁移 000323 | 100,001 个合成版本，用真实登录和普通运行角色核对 17 个场景，含深翻页、同时间排序、跨校拒绝、精确总数和旧分页。每轮每场景预热 4 次，采样 25 次 | 两轮全部匹配基准的有序版本、精确总数与游标。全库命中 49,900 个版本，首屏 P95 从原 607.479 ms 改为两轮 111.132 和 68.696 ms。分别有 16/17 和 17/17 个场景低于 100 ms | [性能证据](#search323)。首轮仍超标，暂未通过。不是实际学校峰值负载 |
 | 上传相同文件并比较两种路径 | 两页先核对内容，再按 500 页比较网关峰值内存 | 两页 22 个产物一致。500 页旧代理阶段触发内存保护，未取得两侧完整数据 | [D-08](#d08) 小样本一致性通过，[J-06](#j06) 容量尚未通过 |
 
 ### A 登录与个人资料
@@ -116,7 +117,7 @@
 | 编号 | 功能 | 操作与通过条件 | 结果 | 范围、缺口与证据 | 阻断 |
 | --- | --- | --- | --- | --- | --- |
 | <a id="c01"></a>C-01 | 题库编审 | 编辑、送审、发布并复制试题到考试，原已发布版本保持不变 | 通过 | 000317 网关与实库验证编辑、退回、独立审批、发布、复制到考试和失败重试。更新模板或停用题库不改变考试快照，撤权后重放被拒。未跑同版浏览器 [T386](#t386) · [H08](#hist-h08) | 关联 |
-| <a id="c02"></a>C-02 | 题库检索 | 在指定题库和全库搜索，核对总数和翻页顺序。十万题高命中查询 P95 小于 100 ms | 未通过 | 指定题库达标，全库高命中首屏 P95 为 607.479 ms [T278](#t278) · [性能](#search) | 关联 |
+| <a id="c02"></a>C-02 | 题库检索 | 在指定题库和全库搜索，核对总数和翻页顺序。十万题高命中查询 P95 小于 100 ms | 未通过 | 指定题库达标。000323 全库高命中首屏两轮为 111.132、68.696 ms，未稳定达标 [复测](#search323) · [基准](#search) | 关联 |
 | <a id="c03"></a>C-03 | 新建考试 | 设置班级、学科、总分、阅卷模式和发布策略。保存草稿或完成配置后可读回，并有创建审计 | 部分验证 | 已测建考重放和审计，缺全部配置项对照 [H01](#hist-h01) · [T023](#t023) · [T088](#t088) | 是 |
 | <a id="c04"></a>C-04 | 考试状态流转 | 依次配置、采集、阅卷、复核、定稿和发布。越级操作被拒，发布后核心配置锁定 | 部分验证 | 主流程有记录，需逐个验证非法跳转和发布后锁定 [H01](#hist-h01) · [T101](#t101) | 是 |
 | <a id="c05"></a>C-05 | 试卷导入 | 导入试卷，模拟 OCR 回写后解析入队失败。事务可回滚，原任务可恢复，重试不重复建任务 | 通过 | 两条派发路径均模拟 OCR 回调，并发提交返回同一回执。注入解析入队故障后事务回滚，原任务能重新领取，无额外解析任务。未评估识别精度 [T005](#t005) · [T063](#t063) | 关联 |
@@ -412,11 +413,11 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | [Phase 1 后台处理、边缘代理与性能](#phase-1-后台处理边缘代理与性能) | 13 / 25 | [12](#phase-1-剩余动作) |
 | [Phase 2 桌面、模型凭据与评分证据](#phase-2-桌面模型凭据与评分证据) | 14 / 17 | [3](#phase-2-剩余动作) |
 | [Phase 3 管理端鉴权与成绩数据约束](#phase-3-管理端鉴权与成绩数据约束) | 6 / 13 | [7](#phase-3-剩余动作) |
-| [Phase 4 工程交付门禁](#phase-4-工程交付门禁) | 5 / 15 | [10](#phase-4-剩余动作) |
+| [Phase 4 工程交付门禁](#phase-4-工程交付门禁) | 6 / 15 | [9](#phase-4-剩余动作) |
 
-已完成全部动作的方案条目为 `0.1`、`0.2`、`0.5`、`0.6`、`0.8`、`1.5`、`1.8`、`1.9`、`2.1`、`2.2`、`2.6`、`2.7`、`3.5`、`4.5`。原先漏列的 `2.1` 仅校正条目计数，不重复计入动作数。
+已完成全部动作的方案条目为 `0.1`、`0.2`、`0.5`、`0.6`、`0.8`、`1.5`、`1.8`、`1.9`、`2.1`、`2.2`、`2.6`、`2.7`、`3.5`、`4.1`、`4.5`。原先漏列的 `2.1` 仅校正条目计数，不重复计入动作数。
 
-[已通过的工程动作](#本轮工程验收) · [39 个剩余动作](#剩余整改清单) · [证据说明](#证据说明)
+[已通过的工程动作](#本轮工程验收) · [38 个剩余动作](#剩余整改清单) · [证据说明](#证据说明)
 
 ### 关键未签收项进度
 
@@ -549,11 +550,12 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 ### Phase 4 工程交付门禁
 
 <details>
-<summary>查看通过依据（5 条）</summary>
+<summary>查看通过依据（6 条）</summary>
 
 | 编号 | 验收项 | 状态 | 验收范围和结果 | 证据 |
 | --- | --- | --- | --- | --- |
 | 4.1.1 | <a id="act-4-1-1"></a>架构和路由门禁 | 通过 | 三端 804 个生产源码文件全部纳入检查，`useState` 上限为 15，历史例外逐文件冻结，架构测试 16/16。路由生成和 Go 契约共用语法树，识别 631 条注册路由，其中 416 条有 OpenAPI、215 条有精确例外。材料回调已登记，本地 `ci:contracts` 通过且生成清单摘要未变 | `phase411-frontend-scan-inventory-20261201.log`、`phase411-frontend-architecture-boundaries-20261201.log`、`phase411-go-route-inventory-contracts-20261201.log`、`phase411-integrated-contract-gates-20261201.log` |
+| 4.1.2 | <a id="act-4-1-2"></a>CI 作业、工具链和回归门禁 | 通过 | [450af3fe](https://github.com/damiao168/yuejuan2/actions/runs/50593344387) 的 23 个前置作业组和 [CI Gate](https://github.com/damiao168/yuejuan2/actions/runs/50593344387/job/156120224302) 全部通过。Go 1.26.12 与构建、部署及说明一致，15 包覆盖率门禁通过。采集单元本地 49.9% → 50.2%。6 个旧脚本归档，工作流按功能执行。两平台各 7 项视觉基线历史复核见 [T294](#t294)，本轮 Linux 模拟浏览器和真实系统回归通过。仅限迁移 000322 所在提交 | `ci-final-50593344387-20261220.json`、`ci-412-file-list-final-20261220.log`、`ci-cohort-full-2-20261220.log`、`phase412-linux-visual-verify-20261201.log`、`phase412-windows-visual-final-20261201.log` |
 | 4.3.2 | <a id="act-4-3-2"></a>评测目录与大文件治理 | 通过 | 两处离线评测共 17 个文件归入 Lab，42 项行为测试及 38 个子测试通过，Windows 链接权限用例跳过。Git 索引中的 7 个 PDF 转为 LFS 指针，离线恢复逐份核对摘要。空壳及无引用包已移除，教师产品边界有架构记录 | `phase432-eval-after-20261201.log`、`phase432-eval-cli-20261201.log`、`phase432-eval-lfs-index-final-20261201.log`、`phase432-retired-project-layout-20261201.log` · [Lab 评测索引](../../lab/evals/README.md) |
 | 4.5.1 | <a id="act-4-5-1"></a>租户时区与学年配置 | 通过 | 迁移 `000242` 保留上海时区和九月开学默认值。隔离 PostgreSQL 验证可配置的学年边界及学校历史标记优先。新建考试采用当前学校学年，回标和 AI 公网检索使用租户时间，平台用量沿用既有 UTC 账本日 | `phase071-org-grade-20261201/postgres-tests-20261201.log`、`phase0451-exam-school-year-vitest-20261201.log`、`phase0451-quality-school-time-go-all-pg-20261201.log`、`phase0451-assistant-tenant-clock-go-20261130.log`、`phase0451-usage-ledger-go-20261201.log` · [日历配置](preproduction-runbook.md#租户学年日历) |
 | 4.5.2 | <a id="act-4-5-2"></a>阅卷与学生查分关键流程无障碍门禁 | 通过 | CI 配置运行管理端和学生端的 axe 检查。两端已演练的阅卷、查分与复核场景均无严重或关键违规。两端按稳定错误码映射文案，管理端文案修复后 89/89、学生端既有单元套件 280/280 通过 | `phase47-model-selection-full-20261130.log`、`phase47-browser-regression.log`、`phase0452-workbench-dictionary-vitest-verified-20261130.log`、`phase21-student-suite-final.log` |
@@ -937,20 +939,20 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | 4.2.1 | <a id="t018"></a>T018 · 数学服务旧镜像停机 | 未通过 | 12 月 16 日 Docker 记录强制终止，单容器复现中验证等式成功后发送 SIGTERM，等待 30 秒后退出码为 137，未触发 OOM。此项与 Go 副本正常退出分别记录 | `phase423-math-stop-events-20261216.log`、`phase423-math-before-20261216.log` |
 | 4.4.2 | <a id="t051"></a>T051 · 文件对象保护候选联测 | 未验收 | 同一测试程序通过正式网关路由访问隔离 PostgreSQL 和 TLS MinIO，四个主用例及七个子用例通过。跨租户历史别名拒绝删除并保留原件，独占对象可删除，解码、配准、质检回执及临时资源清理通过 | `phase442-formal-mux-20261209/formal-mux-native-20261211.log` |
 | 4.2.3 | <a id="t067"></a>T067 · 停机前的镜像版本核对 | 未验收 | 实际迁移命令离线报告嵌入的版本。网关和 Worker 的离线探针复用正常启动的兼容规则。PowerShell 7 和 5.1 的夹具验证三种缓存镜像不兼容及版本输出异常时均在停机前退出。Compose 实际渲染确认三个镜像来源 | `phase423-schema-image-preflight-go-20261201.log`、`phase423-schema-image-preflight-powershell-20261201.log`、`phase423-schema-image-preflight-compose-20261201.log` |
-| 4.1.2 | <a id="t285"></a>T285 · Go 采集单元覆盖率 | 未验收 | 同一工作树、同一 Go 1.26.11 口径下，采集由 2,727/5,928 条语句升至 2,965/5,928（46.00% → 50.02%）。新增测试覆盖打印校验失败回滚、签发与匹配回执重放、采集目标选择和旧配准租约拒绝。上次独立 PostgreSQL 测量为 68.1%，21 个必跑用例全部执行 | `phase412-capture-final-20261201.log`、`phase412-capture-final-20261201.cov`、`phase41-capture-postgres-coverage-final.log` |
-| 4.1.2 | <a id="t286"></a>T286 · Go 15 包覆盖率门禁 | 未验收 | 整套无缓存门禁通过。核心实测为 auth 73.0%、subjective 74.4%、modelgovernance 70.8%、scorerelease 74.1%、releasegate 91.6%、capture 50.0%（Go 一位小数输出） | `phase412-go-floor-final-20261201.log` |
-| 4.1.2 | <a id="t287"></a>T287 · 12 月 2 日 Go 覆盖率复验 | 未验收 | 首轮 15 包覆盖率门禁全部通过，核心实测为 auth 73.2%、subjective 74.2%、modelgovernance 70.8%、scorerelease 73.0%、releasegate 91.6%、capture 49.9%。补齐匹配读取回归后，采集无数据库复跑为 50.9%，达到阶段目标 50%。门禁配置保持 40% | `phase271-postfix-go-coverage-verified-20261202.log`、`phase172-capture-matching-pages-unit-20261202.log` |
+| 4.1.2 | <a id="t285"></a>T285 · Go 采集单元覆盖率 | 通过 | 同一工作树、同一 Go 1.26.11 口径下，采集由 2,727/5,928 条语句升至 2,965/5,928（46.00% → 50.02%）。新增测试覆盖打印校验失败回滚、签发与匹配回执重放、采集目标选择和旧配准租约拒绝。上次独立 PostgreSQL 测量为 68.1%，21 个必跑用例全部执行 | `phase412-capture-final-20261201.log`、`phase412-capture-final-20261201.cov`、`phase41-capture-postgres-coverage-final.log` |
+| 4.1.2 | <a id="t286"></a>T286 · Go 15 包覆盖率门禁 | 通过 | 整套无缓存门禁通过。核心实测为 auth 73.0%、subjective 74.4%、modelgovernance 70.8%、scorerelease 74.1%、releasegate 91.6%、capture 50.0%（Go 一位小数输出） | `phase412-go-floor-final-20261201.log` |
+| 4.1.2 | <a id="t287"></a>T287 · 12 月 2 日 Go 覆盖率复验 | 通过 | 首轮 15 包覆盖率门禁全部通过，核心实测为 auth 73.2%、subjective 74.2%、modelgovernance 70.8%、scorerelease 73.0%、releasegate 91.6%、capture 49.9%。补齐匹配读取回归后，采集无数据库复跑为 50.9%，达到阶段目标 50%。门禁配置保持 40% | `phase271-postfix-go-coverage-verified-20261202.log`、`phase172-capture-matching-pages-unit-20261202.log` |
 | 4.3.1 | <a id="t288"></a>T288 · 历史审计文档入口 | 未验收 | 10 个已有 Git 文件的链接固定到主分支基线。13 处本地附件引用改为相对索引，9 份原工作区附件已逐份核对 SHA-256 并归档。检查未发现仍直连两个历史报告目录的相对 Markdown 链接 | [审计历史索引](../audit-history-index.md) · `phase431-archive-doc-links-20261202.log`、`phase431-local-doc-references-20261202.log` |
 | 4.3.1 | <a id="t289"></a>T289 · Go 整改记录引用 | 未验收 | 模型端点的特殊网段注释沿统一索引指向固定基线下的 CodeQL 整改记录。索引和验收页内该批六个固定 Git 文件均在本地对象库通过校验 | [审计历史索引](../audit-history-index.md) · `phase431-final-source-reference-20261203.log` |
 | 4.3.1 | <a id="t290"></a>T290 · 历史报告本地归档 | 未验收 | 从固定 Git 基线重建两个历史目录共 1,165 个文件，从磁盘读回逐项核对路径、模式、字节数、Git blob 和 SHA-256。九份本地附件独立归档并复核。受控远端发布另行验收 | `phase431-rebuilt-legacy-reports-20261203.zip`、`phase431-rebuilt-legacy-reports-20261203-manifest.json` |
-| 4.1.2 | <a id="t291"></a>T291 · OCR 部署能力与生产镜像校验 | 未验收 | Compose 实测 OCR 仅随 profile 注册，改名的反例被拒。网关真实 HTTP 响应测试及 425 项 Worker 测试通过。生产预检验证带标签镜像被拒，42 项模拟恢复通过 | `phase412-ocr-archive-compat-20261201.log`、`phase412-ocr-compose-mutation-final-20261201.log`、`phase412-ocr-system-info-final-20261201.log`、`phase412-ocr-worker-tests-20261201.log`、`phase412-production-preflight-20261201.log`、`phase412-052-recovery-regressions-20261201.log` |
-| 4.1.2 | <a id="t292"></a>T292 · AI 阅卷协议 CI 检查 | 未验收 | v1/v2/v3 协议、版本化样例和提示词摘要转入工作流静态检查，保留旧命令入口。契约检查及 actionlint 通过 | `phase412-grading-agent-contract-20261201.log`、`phase412-ability-workflow-lint-20261201.log` |
-| 4.1.2 | <a id="t293"></a>T293 · Go 工具链一致性 | 未验收 | Go 1.26.11 与 8 个 `setup-go` 步骤、Dockerfile、Compose 和 README 一致，覆盖率门禁脚本 10 项测试全部通过 | `phase412-ci-gate-tool-tests-20261201.log` |
-| 4.1.2 | <a id="t294"></a>T294 · Linux 与 Windows 浏览器视觉基线 | 未验收 | CI 固定的 Playwright 1.55.1 Noble 镜像生成考试创建、工作区和试卷上传共 7 张 Linux 基线。关闭更新且零重试，两平台各通过 7 项，既有 Windows 基线摘要未变 | `phase412-linux-visual-generate-20261201.log`、`phase412-linux-visual-verify-20261201.log`、`phase412-linux-visual-snapshot-hashes-20261201.json`、`phase412-windows-visual-final-20261201.log` |
-| 4.1.2 | <a id="t295"></a>T295 · 工作台与人员管理 CI 行为回归 | 未验收 | Web 单元 113 项、Chromium 模拟 API 20 项、Go 鉴权包及真实 PostgreSQL 18.4 的混合角色用例通过。覆盖按角色加载工作台、首次建考、导入字段映射、三条人员管理路由权限和跨校写入拒绝 | `phase412-053-web-unit-20261201.log`、`phase412-053-browser-20261201.log`、`phase412-053-auth-package-20261201.log`、`phase412-053-auth-postgres-20261201.log` |
-| 4.1.2 | <a id="t296"></a>T296 · 模型评测 CI 行为回归 | 未验收 | Web 39 项及真实网关路由测试通过。覆盖跨校隔离、读写权限、请求契约和证据冻结。冻结后评分策略与批准列表保持原值。五条既有 OpenAPI 例外由正式缺口门禁校验 | `phase413-model-evaluation-web-20261201.log`、`phase413-model-evaluation-http-20261201.log`、`phase413-model-evaluation-openapi-gap-20261201.log` |
-| 4.1.2 | <a id="t297"></a>T297 · 主观题批次与 Worker 部署行为 | 未验收 | 管理端 8 项 Vitest、5 项 Chromium、4 项模拟冒烟分支及真实 PostgreSQL 的批次约束、租约轮换用例通过。Compose 渲染验证 profile 启用范围和合成凭据的传递 | `phase412-subjective-contract-web-20261201.log`、`phase412-063-browser-20261201.log`、`phase412-subjective-smoke-behavior-20261201.log`、`phase412-subjective-worker-compose-20261201.log`、`phase412-subjective-constraint-postgres-20261201.log` |
-| 4.1.2 | <a id="t298"></a>T298 · 部署配置与预检 CI 回归 | 未验收 | 实际 Compose 核对迁移与应用账号隔离，拒绝错误管理员 DSN 和过期 Schema。PowerShell 校验预检、认证和恢复。Go 核对嵌入清单，PostgreSQL 18.4 验证完整迁移、历史校验、并发锁、失败重试和基线接管 | `phase412-052-production-deployment-20261201.log`、`phase412-052-compose-deployment-regression-20261201.log`、`phase412-052-deployment-mutations-20261201.log`、`phase412-052-recovery-regressions-20261201.log`、`phase412-052-embedded-migrations-20261201.log`、`phase412-052-migration-postgres-20261201.log` |
+| 4.1.2 | <a id="t291"></a>T291 · OCR 部署能力与生产镜像校验 | 通过 | Compose 实测 OCR 仅随 profile 注册，改名的反例被拒。网关真实 HTTP 响应测试及 425 项 Worker 测试通过。生产预检验证带标签镜像被拒，42 项模拟恢复通过 | `phase412-ocr-archive-compat-20261201.log`、`phase412-ocr-compose-mutation-final-20261201.log`、`phase412-ocr-system-info-final-20261201.log`、`phase412-ocr-worker-tests-20261201.log`、`phase412-production-preflight-20261201.log`、`phase412-052-recovery-regressions-20261201.log` |
+| 4.1.2 | <a id="t292"></a>T292 · AI 阅卷协议 CI 检查 | 通过 | v1/v2/v3 协议、版本化样例和提示词摘要转入工作流静态检查，保留旧命令入口。契约检查及 actionlint 通过 | `phase412-grading-agent-contract-20261201.log`、`phase412-ability-workflow-lint-20261201.log` |
+| 4.1.2 | <a id="t293"></a>T293 · Go 工具链一致性 | 通过 | Go 1.26.11 与 8 个 `setup-go` 步骤、Dockerfile、Compose 和 README 一致，覆盖率门禁脚本 10 项测试全部通过 | `phase412-ci-gate-tool-tests-20261201.log` |
+| 4.1.2 | <a id="t294"></a>T294 · Linux 与 Windows 浏览器视觉基线 | 通过 | CI 固定的 Playwright 1.55.1 Noble 镜像生成考试创建、工作区和试卷上传共 7 张 Linux 基线。关闭更新且零重试，两平台各通过 7 项，既有 Windows 基线摘要未变 | `phase412-linux-visual-generate-20261201.log`、`phase412-linux-visual-verify-20261201.log`、`phase412-linux-visual-snapshot-hashes-20261201.json`、`phase412-windows-visual-final-20261201.log` |
+| 4.1.2 | <a id="t295"></a>T295 · 工作台与人员管理 CI 行为回归 | 通过 | Web 单元 113 项、Chromium 模拟 API 20 项、Go 鉴权包及真实 PostgreSQL 18.4 的混合角色用例通过。覆盖按角色加载工作台、首次建考、导入字段映射、三条人员管理路由权限和跨校写入拒绝 | `phase412-053-web-unit-20261201.log`、`phase412-053-browser-20261201.log`、`phase412-053-auth-package-20261201.log`、`phase412-053-auth-postgres-20261201.log` |
+| 4.1.2 | <a id="t296"></a>T296 · 模型评测 CI 行为回归 | 通过 | Web 39 项及真实网关路由测试通过。覆盖跨校隔离、读写权限、请求契约和证据冻结。冻结后评分策略与批准列表保持原值。五条既有 OpenAPI 例外由正式缺口门禁校验 | `phase413-model-evaluation-web-20261201.log`、`phase413-model-evaluation-http-20261201.log`、`phase413-model-evaluation-openapi-gap-20261201.log` |
+| 4.1.2 | <a id="t297"></a>T297 · 主观题批次与 Worker 部署行为 | 通过 | 管理端 8 项 Vitest、5 项 Chromium、4 项模拟冒烟分支及真实 PostgreSQL 的批次约束、租约轮换用例通过。Compose 渲染验证 profile 启用范围和合成凭据的传递 | `phase412-subjective-contract-web-20261201.log`、`phase412-063-browser-20261201.log`、`phase412-subjective-smoke-behavior-20261201.log`、`phase412-subjective-worker-compose-20261201.log`、`phase412-subjective-constraint-postgres-20261201.log` |
+| 4.1.2 | <a id="t298"></a>T298 · 部署配置与预检 CI 回归 | 通过 | 实际 Compose 核对迁移与应用账号隔离，拒绝错误管理员 DSN 和过期 Schema。PowerShell 校验预检、认证和恢复。Go 核对嵌入清单，PostgreSQL 18.4 验证完整迁移、历史校验、并发锁、失败重试和基线接管 | `phase412-052-production-deployment-20261201.log`、`phase412-052-compose-deployment-regression-20261201.log`、`phase412-052-deployment-mutations-20261201.log`、`phase412-052-recovery-regressions-20261201.log`、`phase412-052-embedded-migrations-20261201.log`、`phase412-052-migration-postgres-20261201.log` |
 | 4.2.1 | <a id="t299"></a>T299 · 并发评分恢复与接管 | 未验收 | PostgreSQL 18.4 上两个协调器各使用上限为 1 的连接池。竞争方即时让出，持锁会话断开后另一方接管。重复恢复保持投影修订号和完成时间。六项定向数据库测试零跳过 | `phase421-scoring-recovery-postgres-20261201.log`、`phase421-scoring-recovery-go-20261201.log` |
 | 4.2.1 | <a id="t300"></a>T300 · Go Worker 副本编排与指标 | 未验收 | 实际 Compose 渲染默认和双副本，PowerShell 5.1 与 7 的夹具核对恢复既有数量及逐实例就绪。实跑 Prometheus 发现两个合成指标端点，两个实例均有独立时间序列 | `phase421-go-worker-compose-render-20261201.log`、`phase421-go-worker-startup-20261201.log`、`phase421-go-worker-startup-windows-powershell-20261201.log`、`phase421-go-worker-dns-final-20261201.log` |
 | 4.2.1 | <a id="t301"></a>T301 · Compose 扩容配置与资源约束 | 未验收 | 全 profile 的 20 个服务均声明有效 CPU 和内存上限，固定容器名全部移除，12 个历史名称以项目私网别名保留。双项目使用独立端口、网段和卷，Go Worker 两副本可渲染，固定名与多副本及无效资源值均被拒绝。13 个 Compose 探针、5 个镜像探针、2 个一次性任务按退出码核对。覆盖配置和安全凭据门禁通过。真实容器是否执行限额及多副本接管另行验收 | `phase421-compose-resource-boundary-000262-20261203.log` |
@@ -986,12 +988,12 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | 4.7.2 | <a id="t331"></a>T331 · 供应商选择浏览器回归 | 通过 | Chromium 18 项定向通过，包含供应商选中、模型发现与保存、网络超时提示和草稿恢复。后续全量中相关用例通过 | `phase47-platform-suppliers-final.log`、`phase47-browser-20261129.log` |
 | 4.7.2 | <a id="t332"></a>T332 · 模型发现候选浮层 | 通过 | 候选浮层改为随固定抽屉字段定位。新增模型与编辑时复用密钥两种流程各复跑三次，共 6 项通过 | `phase47-model-discovery-repeat-20261129.log` |
 | 4.7.2 | <a id="t333"></a>T333 · 模型使用策略与供应商浏览器回归 | 通过 | 模型发现并保存、治理操作仅提交学校模型配置 ID、模型添加至策略保存长流程，各复跑两次。6/6 通过，零重试、零跳过；1,287 个输入文件指纹一致 | `phase47-model-selection-focus-20261130.log`、`phase47-model-selection-focus-20261130-inputs.json` |
-| 4.1.2 | <a id="t338"></a>T338 · 学生端依赖锁与镜像运行 | 未验收 | 本地学生静态镜像非 root、只读运行并通过深链和缓存检查。测试依赖 ws 锁定到 8.23.1，干净 Linux 安装及 jsdom 冒烟通过，完整及生产依赖审计复跑为 0 | `phase162-student-standalone-image-runtime-20261206.log`、`phase4122-student-npm-lock-final-20261206.log`、`phase4122-student-npm-audit-final-retry-20261206.log` · [GitHub 安全公告](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) |
+| 4.1.2 | <a id="t338"></a>T338 · 学生端依赖锁与镜像运行 | 通过 | 本地学生静态镜像非 root、只读运行并通过深链和缓存检查。测试依赖 ws 锁定到 8.23.1，干净 Linux 安装及 jsdom 冒烟通过，完整及生产依赖审计复跑为 0 | `phase162-student-standalone-image-runtime-20261206.log`、`phase4122-student-npm-lock-final-20261206.log`、`phase4122-student-npm-audit-final-retry-20261206.log` · [GitHub 安全公告](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) |
 | 4.4.2 | <a id="t341"></a>T341 · 上传回执锁顺序候选 | 未验收 | 隔离 PostgreSQL 17.10 的合成表和两个连接验证删除先锁、回执先锁、行锁占用、批次回滚及三类回执边界。候选未接入生产，实际网关回执、正式数据库迁移及保留策略仍待验收 | `phase442-file-reference-audit-20261206/receipt-lock-postgres-attempt-20261206.log` |
-| 4.1.2 | <a id="t347"></a>T347 · 更新锁文件后的学生端容器 | 未验收 | 重建镜像使用当前锁文件。首轮 npm 下载长时间无输出，第二轮仅调整下载超时与重试参数，安装审计为零。锁定镜像的真实容器通过非 root、只读、深链、Cache-Control、资源 404 和无 Node/npm 检查，容器已清理 | `phase162-student-standalone-image-build-lock-retry-20261206.log`、`phase162-student-standalone-image-runtime-lock-final-20261207.log` |
+| 4.1.2 | <a id="t347"></a>T347 · 更新锁文件后的学生端容器 | 通过 | 重建镜像使用当前锁文件。首轮 npm 下载长时间无输出，第二轮仅调整下载超时与重试参数，安装审计为零。锁定镜像的真实容器通过非 root、只读、深链、Cache-Control、资源 404 和无 Node/npm 检查，容器已清理 | `phase162-student-standalone-image-build-lock-retry-20261206.log`、`phase162-student-standalone-image-runtime-lock-final-20261207.log` |
 | 4.4.2 | <a id="t350"></a>T350 · 配准回执对象锁与别名 | 未验收 | 正式低权限 Go 网关、PostgreSQL 17.10 迁移 000295 和 TLS MinIO 联测。对象锁争用及同租户待删别名返回专用 503，保留原租约及四条已核验意图，资产、裁图和审计均未发布。阻塞解除后同请求成功并幂等重放，过期回收及迟到上传通过。一个主测试、三个子测试，零跳过 | `phase442-registration-receipt-postgres17-minio-20261207.log` |
 | 4.4.2 | <a id="t353"></a>T353 · 三条上传回执对象防护 | 未验收 | 解码、配准和图像质检回执共用事务对象键防护。低权限网关在 PostgreSQL 17.10（000295）和真实 TLS MinIO 联测中验证对象锁争用、同租户待删别名、原租约保留、解除后提交及幂等重放。三个主用例和七个子用例通过，零跳过，测试库和桶均清理。页面处理及图像质检 Worker 定向测试分别通过 13 项及 30 项 | `phase442-three-receipts-postgres17-minio-20261207.log`、`phase442-decode-receipt-worker-retry-20261207.log`、`phase442-normalized-receipt-worker-20261207.log` |
-| 4.1.2 | <a id="t361"></a>T361 · Go 文件包覆盖率复验 | 未验收 | 添加十九组定向测试，覆盖版本条件、删除保护、留存报告、Worker 租约与对象校验。文件包实测 44.3% → 73.1%，达到原 57% 门槛。此前题库包在输出 PASS 后超时，三轮定向复跑和最终 15 包正式门禁均通过 | `phase-files-coverage-final-20261208.log`、`phase-files-worker-coverage-20261208.log`、`phase-coverage-go-files-resolved-20261208.log` |
+| 4.1.2 | <a id="t361"></a>T361 · Go 文件包覆盖率复验 | 通过 | 添加十九组定向测试，覆盖版本条件、删除保护、留存报告、Worker 租约与对象校验。文件包实测 44.3% → 73.1%，达到原 57% 门槛。此前题库包在输出 PASS 后超时，三轮定向复跑和最终 15 包正式门禁均通过 | `phase-files-coverage-final-20261208.log`、`phase-files-worker-coverage-20261208.log`、`phase-coverage-go-files-resolved-20261208.log` |
 | 4.7.2 | <a id="t368"></a>T368 · 学校管理端外壳控件复验 | 通过 | 学情提示、学校 AI 助手与移动导航抽屉、两类锁定弹窗使用 Ant Design 6 对应属性。Chromium 确认移动导航宽度为 280 px、目标弃用警告为零。八份测试 78 项通过 | `phase322-learning-reports-browser-shell-final-20261209.log`、`phase472-web-admin-shell-antd-vitest-final-20261209.log` |
 | 4.4.2 | <a id="t371"></a>T371 · 跨租户文件别名只读预检 | 未验收 | PostgreSQL 17.10 合成数据九项通过。只输出计数，识别三个跨租户对象、两个含待删或软删历史的对象以及四个非租户命名空间资产。普通租户及未知 RLS 策略拒绝，资产记录完整，隔离库已清理。正式删除和上传回执的跨租户保护仍待验收 | `phase442-cross-alias-preflight-20261208/postgres17-preflight-20261208.log` |
 | 4.4.2 | <a id="t372"></a>T372 · 文件物理对象事务候选 | 未验收 | PostgreSQL 17.10 合成七项通过，包含低权角色、同租户共享、发布和删除的两种顺序、历史别名、异常恢复租户作用域和恢复改桶冲突。加入物理桶键索引及专属约束后复跑七项通过，隔离库已清理。正式迁移待完成，后续网关联测另列 | `phase442-cross-alias-preflight-20261208/candidate-file-object-guard-postgres17-attempt04-20261208.log`、`phase442-cross-alias-preflight-20261208/candidate-file-object-guard-postgres17-final-20261209.log` |
@@ -1023,7 +1025,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 ### 软件与交付验证
 
 <details>
-<summary>查看记录（19 条）</summary>
+<summary>查看记录（20 条）</summary>
 
 | 编号 | 验收项 | 状态 | 验收范围和结果 | 证据 |
 | --- | --- | --- | --- | --- |
@@ -1038,6 +1040,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | 3.4.2 | 精确检索窄表对照 | 未通过 | 15 组真实登录场景的精确总数、首项、游标和跨校边界符合预期。14 个有读权限的场景单次 228.620–2,593.478 ms，执行计划仍扫描完整租户候选。该试验表已清理 | `phase342-authenticated-scale-20261130/exact-projection-trial-20261130.log`、`phase342-authenticated-scale-20261130/exact-projection-trial-plans-summary.log` |
 | 3.4.2 | 高命中词精确计数 | 待验收 | 片段候选规模过大时保留原查询和总数。三个高命中场景回退后端到端单次 504.502–1,872.118 ms。候选仍在隔离库，正式迁移与高命中路径需继续验证 | `phase342-authenticated-scale-20261130/exact-fragments-trial-bounded-20261130.log`、`phase342-authenticated-scale-20261130/exact-fragments-bounded-plan-summary.log` |
 | 3.4.2 | 高命中计数与分页拆分候选 | 未通过 | PostgreSQL 18.4 合成库强制 RLS，三场各测 25 次，计数与页内键 P95 为 144.141–187.240 ms，均超过 100 ms。精确总数、51 条有序版本 ID 摘要及游标与原查询一致，实验表已撤销 | `phase342-authenticated-scale-20261130/high-hit-exact-count/README.md` |
+| 3.4.2 | <a id="search323"></a>000323 全库检索与精确分页 | 未通过 | 使用工作树生产代码，仅额外加载压测用例。两次新建独立库副本，升级到 000323，核对低权限改题、退役、恢复、回滚和跨校拒绝后再测。首轮高命中首屏 111.132 ms 超标，第二轮该项 68.696 ms，最慢项 99.618 ms。两轮各 425 次正式采样，未筛除失败。另取计划确认低命中只扫一遍。先前 H、H2、H3、I 使用旧版查询替换文件，作废，不计入正式结果 | `phase342-http-compile-j-20261220.log`、`phase342-http-run-j-20261220.log`、`phase342-http-run-j2-20261220.log`、`phase342-http-run-jplan-20261220.log`，基准 `phase342-authenticated-scale-20261130/exact-fragments-parity-baseline-20261130-224407.log` |
 | 3.4.2 | <a id="search"></a>未指定题库的高命中首屏 | 未通过 | 同一 PostgreSQL 18.4 合成库，认证查询的精确总数为 49,900，首屏 50 条，返回游标。预热 4 次并采样 25 次，端到端 P95 为 607.479 ms。指定题库的批量版本读取已通过单独验收 | `phase342-single-bank-batched-candidate-unscoped-http-20261203.log` |
 | 3.4.2 | 高命中精确计数索引探针 | 部分达到 | PostgreSQL 18.4、100,001 个合成版本、低权限 RLS。六场精确总数和有序结果一致。五次正式采样中，高命中 SQL P95 914.366 → 48.187 ms，索引范围外仍为 333.395 ms。回滚核对通过，正式 HTTP 待复验 | `phase342-exact-grams-paired-20261209.log`、`phase342-exact-grams-execution-rerun-20261209.log` |
 | 3.4.2 | 全库精确匹配连接对照 | 未通过 | 改用哈希连接后，三个场景的精确总数与 51 个有序版本一致。每场仅 3 次正式采样，候选高命中 SQL P95 为 406.383 ms，稀疏题干上升至 421.801 ms。方案保留在只读探针中 | `phase342-global-exact-plan-only-20261203.log`、`phase342-global-exact-scan-trial-20261203.log` |
@@ -1063,7 +1066,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 
 ## 剩余整改清单
 
-以下是方案中尚未计入完成的 39 个动作。每行沿用原方案编号，已有定向证据的动作可按相同编号查阅。实体扫描、纸卷回扫和学校现场验证按上节安排暂缓。部分动作仍有未完成的实现、迁移或软件验证。[专项测试记录](#本轮专项测试记录) · [待补验收证据](#软件与交付验证)
+以下是方案中尚未计入完成的 38 个动作。每行沿用原方案编号，已有定向证据的动作可按相同编号查阅。实体扫描、纸卷回扫和学校现场验证按上节安排暂缓。部分动作仍有未完成的实现、迁移或软件验证。[专项测试记录](#本轮专项测试记录) · [待补验收证据](#软件与交付验证)
 
 ### Phase 0 剩余动作
 
@@ -1117,7 +1120,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | --- | --- |
 | PostgreSQL 和 Go 边界 | `3.1.1` 并行数据库测试底座和耗时验收。`3.1.2` 分批退役内存 Store。`3.1.3` 拆分大包与认证反向依赖。 |
 | 管理端架构 | `3.2.2` 工作总览与考试列表子路由、考试列表抽屉、单题申诉复评任务、考试质量看板与盲测策略、评分保障记录及证据、AI 准入策略、平台学校列表、考试学生范围页和仲裁队列已通过专项。顶层与动态考试路由、回标复评交接、评分保障分区与准入运行查询已补专项，其他页面的服务端状态迁移及真实浏览器回归仍待完成。 |
-| 成绩和检索 | `3.3.1` 收敛旧成绩读取及发布调用。`3.3.2` 按 `errcheck` 扫描逐项核对未处理错误并接入门禁。`3.4.2` 管理端题目检索的四处原偏移路径已迁移或退役，指定题库首屏及深页 P95 小于 100 ms。未指定题库的高命中首屏 P95 607.479 ms，其他检索路径及性能目标仍待验收。 |
+| 成绩和检索 | `3.3.1` 收敛旧成绩读取及发布调用。`3.3.2` 按 `errcheck` 扫描逐项核对未处理错误并接入门禁。`3.4.2` 管理端题目检索的四处原偏移路径已迁移或退役，指定题库首屏及深页 P95 小于 100 ms。未指定题库的高命中首屏在 000323 上两轮有一轮超标。[复测明细](#search323)保留原始失败记录。 |
 
 </details>
 
@@ -1129,7 +1132,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 | 范围 | 待完成的动作 |
 | --- | --- |
 | 旧切题调用 | `4.7.1` 仓内调用已迁移，410 和 Sunset 门禁已验证。仍缺原方案要求的外部调用核对记录。 |
-| CI 与部署 | `4.1.2` 六项历史检查已在工作树迁入各能力作业。[2f55694a 的数据库作业](https://github.com/damiao168/yuejuan2/actions/runs/50589312849/job/156099611783)和部署作业通过。该次采集单元覆盖率为 49.9%，[年级表单测试失败](https://github.com/damiao168/yuejuan2/actions/runs/50589312849/job/156099611794)。本地补测后为 50.2%，年级测试 9 项通过，仍需整轮远端通过。`4.2.1` Windows 原生双 Worker 租约接管通过。已核对 24 个服务声明、10 个真实容器运行配置和双副本停止后投递。其余服务、资源限额执行及真实在途任务的故障接管仍待验证。`4.2.2` TLS、统一 preflight、init、smoke、备份命令及离线校验已有双平台专项证据。Windows 隔离恢复、手动新目标恢复、主恢复和 Redis 文件凭据已获实跑证据。Linux Compose 已验证 11 个运行身份的 22 个挂载可读、内容匹配且只读，110 个未授权路径均不存在，探针容器已清理，见 `phase422-compose-secret-mounts-runtime-20261205.log`。Linux 原生恢复读回复验入口已通过桩检查，Windows 恢复回归通过 47 项。OCR 文件凭据登录与快启已在 Linux 容器实测。原生恢复读回及其余正式应用消费凭据后的就绪状态待验收。见 `phase422-shared-restore-20261203/linux-host-preflight-20261205.log`。`4.2.3` 停机前兼容预检与在线升级审批预检通过，待真实桥接镜像和数据库的混合版本演练。 |
+| 部署 | `4.2.1` Windows 原生双 Worker 租约接管通过。已核对 24 个服务声明、10 个真实容器运行配置和双副本停止后投递。其余服务、资源限额执行及真实在途任务的故障接管仍待验证。`4.2.2` TLS、统一 preflight、init、smoke、备份命令及离线校验已有双平台专项证据。Windows 隔离恢复、手动新目标恢复、主恢复和 Redis 文件凭据已获实跑证据。Linux Compose 已验证 11 个运行身份的 22 个挂载可读、内容匹配且只读，110 个未授权路径均不存在，探针容器已清理，见 `phase422-compose-secret-mounts-runtime-20261205.log`。Linux 原生恢复读回复验入口已通过桩检查，Windows 恢复回归通过 47 项。OCR 文件凭据登录与快启已在 Linux 容器实测。原生恢复读回及其余正式应用消费凭据后的就绪状态待验收。见 `phase422-shared-restore-20261203/linux-host-preflight-20261205.log`。`4.2.3` 停机前兼容预检与在线升级审批预检通过，待真实桥接镜像和数据库的混合版本演练。 |
 | 归档、备份和留存 | `4.3.1` 新 OCR 报告已写入忽略目录，历史引用已迁移。两个目录的 1,165 份历史报告及独立附件已在本地校验归档。受控远端归档和主分支旧目录迁出待完成。`4.4.1` 在线加密备份与隔离恢复演练。`4.4.2` 文件留存只读候选已有 PostgreSQL 及 CLI 验证。旧巡检的普通资产删除已隔离。PostgreSQL 17.10 目录确认 41 条有效文件外键，三条上传回执缺写入侧活动状态检查。候选锁序通过合成双连接验证。解码、配准和图像质检回执共享对象键防护，三个主用例及七个子用例通过 PostgreSQL 17.10 和 TLS MinIO 联测。数据库目录中对应三条外键的守卫状态沿用原快照。维护侧只读报告已排除跨租户物理别名。候选网关已通过跨租户历史别名删除保护及三条上传回执联测。正式迁移、完整历史模板流程、审批和受控处置待验收。实际处置须协调文件引用、对象别名及留置，并按学校批准的期限和处置规则执行。 |
 | 界面与交付 | `4.6.1` 桌面安装包可信签名。`4.6.2` 镜像发布矩阵实跑。 |
 
@@ -1137,7 +1140,7 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 
 ## 证据说明
 
-- 本轮整改以 `8aa4c5c1` 为起点，在 `codex/engineering-remediation-phase0` 独立工作树验证，已登记数据库专项通过证据至迁移 `000322`。历史功能沿用各自的提交、运行记录或报告。
+- 本轮整改以 `8aa4c5c1` 为起点，在 `codex/engineering-remediation-phase0` 独立工作树验证，已登记数据库专项通过证据至迁移 `000323`。历史功能沿用各自的提交、运行记录或报告。
 - 仓库内验收报告使用相对链接。历史 GitHub Actions 链接指向固定运行或作业，显示范围以相应运行记录为准。
 - 仅列文件名的本地证据位于项目工作区 `output/engineering-remediation-20261120/`。该目录含逐项整改台账和原始日志。交付打包时，按写入规范提取脱敏摘要或提供受控的证据归档链接。
 - 学校签收在本页[交付签收](#交付签收)填写。原企业清单的检查条件、上线阻断属性及签名栏已合入本页。
@@ -1162,6 +1165,8 @@ CI=true npm run test:e2e -- tests/e2e/specs/exam-create.visual.spec.ts tests/e2e
 
 | 日期 | 涉及范围 | 变化 |
 | --- | --- | --- |
+| 2026-12-20 | 题库查询 | 000323 实库回归和两轮性能对照已登记。保留超标结果，C-02 与 3.4.2 不计通过。功能 29/95，工程 53/91。 |
+| 2026-12-20 | CI 回归 | [首次年级校验失败](https://github.com/damiao168/yuejuan2/actions/runs/50589312849/job/156099611794)后等待年级字段实际回填，核对提交次数和参数。[450af3fe 工作流](https://github.com/damiao168/yuejuan2/actions/runs/50593344387) 全部通过。4.1.2 通过，工程 53/91，功能 29/95。 |
 | 2026-12-20 | 远端复验 | 0.2.2 通过。PostgreSQL、恢复桶重映射和客户端响应校验均已通过。工程 52/91，功能仍为 29/95。管理端年级测试尚待复测，未计入 4.1.2。 |
 | 2026-12-20 | 调用记录与管理端复测 | 登记 000322 低权限结算、全局 API 计量、图像身份回滚、真实系统合成批次和管理端构建结果。单项作业通过不改变整体签收状态。 |
 | 2026-12-20 | 功能复核与模型设置 | 补全 29 项通过场景的实测范围和 66 项缺口。学校按用途指定模型，页面测试、服务端权限与真实效果分列。000321 本地 222 张表已启用强制隔离，远端未签收。功能 29/95，工程 51/91。 |

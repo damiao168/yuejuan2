@@ -545,7 +545,7 @@ func (s *PostgresStore) SearchItems(ctx context.Context, scope auth.AccessScope,
 	}
 	bankScopedQuery := f.BankID != "" && f.Query != ""
 	var rows *sql.Rows
-	if f.Cursor == "" && !bankScopedQuery {
+	if f.Cursor == "" && !bankScopedQuery && !useQuestionSearchIndex(f) {
 		rows, err = querySearchOffset(ctx, tx, f, timeColumn, args, &page.Total)
 	} else {
 		rows, err = querySearchPageRows(ctx, tx, f, position, timeColumn, bankScopedQuery, args, &page.Total)
@@ -629,9 +629,17 @@ AND (p.sort_time < $23::timestamptz OR p.id > $24::uuid)`
 		args = append(args, f.Offset)
 	}
 	var encodedIDs []byte
-	if err := tx.QueryRowContext(ctx, searchPageCandidatesSQL(projection, f.Query != "", bankScopedQuery)+`
+	var query string
+	if useQuestionSearchIndex(f) {
+		// strpos 只匹配字面子串，不接收 LIKE 模式的转义前缀。
+		args[5] = f.Query
+		query = indexedSearchPageSQL(timeColumn, order, after, offset, f.Query != "")
+	} else {
+		query = searchPageCandidatesSQL(projection, f.Query != "", bankScopedQuery) + `
 SELECT (SELECT count(*) FROM eligible),
- to_jsonb(ARRAY(SELECT p.id::text FROM eligible p`+after+` ORDER BY `+order+` LIMIT $22`+offset+`))`, args...).Scan(total, &encodedIDs); err != nil {
+ to_jsonb(ARRAY(SELECT p.id::text FROM eligible p` + after + ` ORDER BY ` + order + ` LIMIT $22` + offset + `))`
+	}
+	if err := tx.QueryRowContext(ctx, query, args...).Scan(total, &encodedIDs); err != nil {
 		return nil, err
 	}
 	var ids []string

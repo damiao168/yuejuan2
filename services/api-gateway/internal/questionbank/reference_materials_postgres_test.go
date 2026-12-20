@@ -70,7 +70,7 @@ func newReferenceImportFixture(t *testing.T) referenceImportFixture {
 			t.Fatalf("fixture SQL: %v", err)
 		}
 	}
-	rows, err := admin.QueryContext(t.Context(), `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN('question_bank_reference_grant','question_bank_handoff','question_bank_handoff_event') ORDER BY tablename`)
+	rows, err := admin.QueryContext(t.Context(), `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN('question_bank_reference_grant','question_bank_handoff','question_bank_handoff_event','question_bank_search_entry') ORDER BY tablename`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +102,22 @@ func newReferenceImportFixture(t *testing.T) referenceImportFixture {
 		t.Fatal(err)
 	}
 	exec(string(handoffMigration))
+	// 搜索触发器引用固定 schema，必须连同源视图和版本表一起隔离，不能把测试投影写到 public。
+	searchMigration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "000323_question_bank_search_entry.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchTx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchTx.Rollback()
+	if _, err := searchTx.ExecContext(t.Context(), strings.ReplaceAll(string(searchMigration), "public.", schema+".")); err != nil {
+		t.Fatal(err)
+	}
+	if err := searchTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	// 文件引用守卫固定搜索生产 schema；隔离夹具复制同一函数体并只调整搜索路径，不能查询公共业务表。
 	var fileReferenceGuard string
 	if err = admin.QueryRowContext(t.Context(), `SELECT pg_get_functiondef('public.edugrade_guard_file_reference()'::regprocedure)`).Scan(&fileReferenceGuard); err != nil {
@@ -112,7 +128,7 @@ func newReferenceImportFixture(t *testing.T) referenceImportFixture {
 	exec("ALTER FUNCTION " + schema + ".edugrade_guard_file_reference() SET search_path TO " + schema + ",public")
 	triggerRows, err := admin.QueryContext(t.Context(), `SELECT pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE NOT t.tgisinternal AND c.relnamespace='public'::regnamespace AND (
  c.relname IN('question_bank_item_version','question_bank_import','question_reference_manifest','question_reference_manifest_item')
- OR c.relname='file_asset' AND t.tgname='trg_reference_material_object_pin') AND t.tgname NOT IN('trg_bank_version_reference_grant','trg_reference_manifest_origin') ORDER BY c.relname,t.tgname`)
+ OR c.relname='file_asset' AND t.tgname='trg_reference_material_object_pin') AND t.tgname NOT IN('trg_bank_version_reference_grant','trg_reference_manifest_origin','question_bank_version_search') ORDER BY c.relname,t.tgname`)
 	if err != nil {
 		t.Fatal(err)
 	}

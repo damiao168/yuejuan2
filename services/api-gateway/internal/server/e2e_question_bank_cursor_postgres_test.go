@@ -7,7 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	dbpool "edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/questionbank"
+	"github.com/google/uuid"
 )
 
 func TestE2EPostgresQuestionBankSearchCursor(t *testing.T) {
@@ -56,6 +58,49 @@ WHERE v.id=$1::uuid`, firstVersionID, secondItemID); err != nil {
 		}
 		return result
 	}
+	// 运行角色只能读本租户的搜索表。改题走源表触发器，不能单独伪造搜索结果。
+	t.Run("tenant search index and rollback", func(t *testing.T) {
+		var tenant string
+		if err := db.QueryRowContext(t.Context(), "SELECT tenant_id::text FROM question_bank WHERE id=$1", bankID).Scan(&tenant); err != nil {
+			t.Fatal(err)
+		}
+		runtime := panelRoleRLSPostgresDB(t, db, dsn)
+		own := dbpool.WithTenant(t.Context(), tenant)
+		var canChange, canReadSource bool
+		if err := runtime.QueryRowContext(own, `SELECT
+ has_table_privilege('public.question_bank_search_entry','INSERT,UPDATE,DELETE,TRUNCATE'),
+ has_table_privilege('public.question_bank_search_source','SELECT')`).Scan(&canChange, &canReadSource); err != nil || canChange || canReadSource {
+			t.Fatalf("unexpected search permissions: change=%t source=%t err=%v", canChange, canReadSource, err)
+		}
+		for _, school := range []string{tenant, uuid.NewString(), "", tenant} {
+			want := 0
+			if school == tenant {
+				want = 5
+			}
+			var rows int
+			if err := runtime.QueryRowContext(dbpool.WithTenant(t.Context(), school), "SELECT count(*) FROM question_bank_search_entry WHERE bank_id=$1", bankID).Scan(&rows); err != nil || rows != want {
+				t.Fatalf("visible search entries=%d want=%d err=%v", rows, want, err)
+			}
+		}
+		tx, err := runtime.BeginTx(own, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(own, "UPDATE question_bank_item SET status='retired' WHERE tenant_id=$1 AND id=$2", tenant, secondItemID); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err = tx.QueryRowContext(own, "SELECT count(*) FROM question_bank_search_entry WHERE bank_id=$1", bankID).Scan(&left); err != nil || left != 3 {
+			t.Fatalf("retirement must remove both versions within the transaction: rows=%d err=%v", left, err)
+		}
+		if err = tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err = runtime.QueryRowContext(own, "SELECT count(*) FROM question_bank_search_entry WHERE bank_id=$1", bankID).Scan(&left); err != nil || left != 5 {
+			t.Fatalf("rollback did not restore search entries: rows=%d err=%v", left, err)
+		}
+	})
 	var continuation string
 	for _, order := range []string{"updated_desc", "created_desc", "item_code_asc"} {
 		t.Run(order, func(t *testing.T) {
@@ -101,5 +146,9 @@ WHERE v.id=$1::uuid`, firstVersionID, secondItemID); err != nil {
 	page := search(t, url.Values{"cursor": {continuation}}, http.StatusOK)
 	if len(versionIDs(t, page)) != 0 || page["total"] != float64(0) || page["next_cursor"] != nil {
 		t.Fatalf("cursor survived ACL revocation: %v", page)
+	}
+	global := qbRequest(t, router, questionBankRequest{Method: http.MethodGet, Path: "/api/v1/question-bank/items?q=___&cursor=" + url.QueryEscape(continuation), Token: token, Want: http.StatusOK})
+	if len(versionIDs(t, global)) != 0 || global["total"] != float64(0) || global["next_cursor"] != nil {
+		t.Fatalf("unscoped search survived ACL revocation: %v", global)
 	}
 }
