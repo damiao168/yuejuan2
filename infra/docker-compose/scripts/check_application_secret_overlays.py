@@ -16,6 +16,9 @@ root = workspace / "infra/docker-compose"
 base = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8-sig"))
 example_env = (root / ".env.example").read_text(encoding="utf-8-sig")
 go_services = ("api-gateway", "edugrade-worker", "student-api-gateway")
+# 两个 Python 入口共享服务令牌和模型凭据，Go 调用方只接收服务令牌。
+grading_services = ("grading-agent", "document-ai-service")
+deployment = {"EDUGRADE_ENV": "local"}
 ocr_services = ("ocr-worker", "math-recognition-worker", "paper-formula-worker")
 redis_services = ("redis", "api-gateway", "student-api-gateway")
 expected = {
@@ -26,8 +29,8 @@ expected = {
         ("REVIEW_EVIDENCE_HMAC_KEY", "REVIEW_EVIDENCE_HMAC_KEY", "review-evidence-key", go_services),
         ("BARCODE_HMAC_KEYS", "BARCODE_HMAC_KEYS", "barcode-hmac-keys", go_services),
     ),
-    "grading": (("GRADING_AGENT_TOKEN", "GRADING_SERVICE_TOKEN", "grading-service-token", (*go_services, "grading-agent")),),
-    "grading-model": (("GRADING_MODEL_API_KEY", "GRADING_MODEL_API_KEY", "grading-model-api-key", ("grading-agent",)),),
+    "grading": (("GRADING_AGENT_TOKEN", "GRADING_SERVICE_TOKEN", "grading-service-token", (*go_services, *grading_services)),),
+    "grading-model": (("GRADING_MODEL_API_KEY", "GRADING_MODEL_API_KEY", "grading-model-api-key", grading_services),),
     "math": (("MATH_VERIFY_TOKEN", "MATH_VERIFY_TOKEN", "math-verification-token",
               ("math-verification-worker", *ocr_services[:2])),),
     "ocr": (("OCR_WORKER_PASSWORD", "OCR_WORKER_PASSWORD", "ocr-worker-password", ocr_services),),
@@ -39,7 +42,7 @@ expected = {
 
 def require_failure(services, secrets, expected_error):
     try:
-        effective_secret_settings({}, services, secrets, root)
+        effective_secret_settings(deployment, services, secrets, root)
     except ComposeSecretError as error:
         assert expected_error in str(error), str(error)
         assert "synthetic-" not in str(error) and "fixture-" not in str(error)
@@ -63,6 +66,11 @@ def base_services_with_unset_file_variables():
         default = re.fullmatch(r"\$\{EDUGRADE_REDIS_USERNAME:-([A-Za-z0-9._-]+)\}", environment[name])
         assert default, (service, name)
         environment[name] = default[1]
+    # 预检接收 Compose 已渲染的环境。先核对两个入口引用同一变量，再代入测试环境。
+    for service in grading_services:
+        environment = services[service]["environment"]
+        assert environment["EDUGRADE_ENV"] == "${EDUGRADE_ENV}", service
+        environment.update(deployment)
     return services
 
 
@@ -105,7 +113,7 @@ with TemporaryDirectory(prefix="compose-yaml-secrets-") as directory:
               f"{sum(len(consumers) for *_, consumers in declarations)} service grants")
 
     all_variables = {f"EDUGRADE_{variable}" for entries in expected.values() for variable, *_ in entries}
-    assert {setting for setting in effective_secret_settings({}, services, definitions, root)
+    assert {setting for setting in effective_secret_settings(deployment, services, definitions, root)
             if setting in all_variables} == all_variables
     for service, definition in services.items():
         assert set(definition.get("secrets", ())) == all_grants.get(service, set()), service
@@ -120,12 +128,18 @@ with TemporaryDirectory(prefix="compose-yaml-secrets-") as directory:
                 env[key] = inline_settings[key]
             if f"{key}_FILE" in env:
                 env[f"{key}_FILE"] = ""
-    effective = effective_secret_settings(inline_settings, inline_services, {}, root)
+    effective = effective_secret_settings(deployment | inline_settings, inline_services, {}, root)
     assert {key: effective[key] for key in all_variables} == inline_settings
     for service, grants in all_grants.items():
         assert set(base["services"][service].get("secrets", ())).isdisjoint(grants), service
     print("positive: default inline configuration preserves all checked settings and adds zero file grants")
 
+    wrong_env = copy.deepcopy(services)
+    wrong_env["grading-agent"]["environment"]["EDUGRADE_ENV"] = "production"
+    require_failure(wrong_env, definitions, "must match the deployment environment")
+    missing_model = copy.deepcopy(services)
+    missing_model["document-ai-service"]["secrets"].remove("grading-model-api-key")
+    require_failure(missing_model, definitions, "must point to a file-backed secret")
     invalid = copy.deepcopy(services)
     invalid["image-quality-worker"]["environment"]["EDUGRADE_IMAGE_QUALITY_PASSWORD"] = "synthetic-private-inline"
     require_failure(invalid, definitions, "cannot both be set")
