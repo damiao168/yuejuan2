@@ -3,6 +3,6 @@
 package db
 
 const (
-	MinCompatibleSchemaVersion = "000321"
-	MaxSupportedSchemaVersion  = "000321"
+	MinCompatibleSchemaVersion = "000322"
+	MaxSupportedSchemaVersion  = "000322"
 )

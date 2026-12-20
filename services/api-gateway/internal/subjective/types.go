@@ -185,6 +185,8 @@ type ModelTokenUsage struct {
 
 // Grade 保存模型建议和证据快照；SuggestedScore 只供教师流程参考，最终成绩不由模型字段直接决定。
 type Grade struct {
+	// 网关从评分上下文判断全局 API 调用。不能从回调或浏览器直接指定调用来源。
+	globalGradingAPI       bool
 	ID                     string                `json:"id"`
 	TenantID               string                `json:"tenant_id"`
 	AnswerSegmentID        string                `json:"answer_segment_id"`

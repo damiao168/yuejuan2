@@ -205,7 +205,7 @@ services:
       dockerfile: services/api-gateway/Dockerfile
       target: db-migrate
       args:
-        GO_BUILD_IMAGE: ${EDUGRADE_GO_BUILD_IMAGE:-golang:1.26.11-alpine}
+        GO_BUILD_IMAGE: ${EDUGRADE_GO_BUILD_IMAGE:-golang:1.26.12-alpine}
         API_RUNTIME_IMAGE: ${EDUGRADE_API_RUNTIME_IMAGE:-alpine:3.22}
         GOPROXY: ${EDUGRADE_GO_PROXY:-}
     image: ${EDUGRADE_DB_MIGRATE_IMAGE:-edugrade/db-migrate:local}
@@ -265,14 +265,14 @@ services:
       context: ../..
       dockerfile: services/api-gateway/Dockerfile
       args:
-        GO_BUILD_IMAGE: ${EDUGRADE_GO_BUILD_IMAGE:-golang:1.26.11-alpine}
+        GO_BUILD_IMAGE: ${EDUGRADE_GO_BUILD_IMAGE:-golang:1.26.12-alpine}
         API_RUNTIME_IMAGE: ${EDUGRADE_API_RUNTIME_IMAGE:-alpine:3.22}
         APP_VERSION: ${EDUGRADE_APP_VERSION:-dev}
         GIT_SHA: ${EDUGRADE_GIT_SHA:-unknown}
         BUILD_TIME: ${EDUGRADE_BUILD_TIME:-unknown}
         IMAGE_DIGEST: ${EDUGRADE_IMAGE_DIGEST:-unknown}
         RELEASE_ID: ${EDUGRADE_RELEASE_ID:-local}
-        SCHEMA_VERSION: ${EDUGRADE_SCHEMA_VERSION:-000321}
+        SCHEMA_VERSION: ${EDUGRADE_SCHEMA_VERSION:-000322}
         GOPROXY: ${EDUGRADE_GO_PROXY:-}
     image: &api-image ${EDUGRADE_API_GATEWAY_IMAGE:-edugrade/api-gateway:local}
     networks:

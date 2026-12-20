@@ -82,6 +82,19 @@ BEGIN
     RAISE EXCEPTION 'expected one governed AI suggestion, found %', grade_count;
   END IF;
 
+  -- 真实批次使用全局 API，保留供应商和部署，不能伪造学校连接或漏写用量。
+  IF (SELECT count(*) FROM model_call_fact f
+      JOIN ai_grade g ON g.tenant_id=f.tenant_id AND g.adapter_request_id=f.request_id
+      JOIN model_usage_event u ON u.tenant_id=f.tenant_id AND u.request_id=f.request_id AND u.feature='subjective_grading'
+      WHERE f.tenant_id='00000000-0000-0000-0000-000000000001'
+        AND g.answer_segment_id='00000000-0000-0000-0000-000000000614'
+        AND f.answer_segment_id=g.answer_segment_id AND f.question_id=g.question_id
+        AND f.managed_model_api_config_id IS NULL AND f.route_mode='cloud_suggestion'
+        AND f.deployment_key='e2e-api-deployment' AND f.adapter_type='openai_compatible'
+        AND f.status='succeeded') <> 1 THEN
+    RAISE EXCEPTION 'expected one global model fact and usage event for the suggestion';
+  END IF;
+
   SELECT count(*) INTO audit_count
   FROM audit_log
   WHERE tenant_id = '00000000-0000-0000-0000-000000000001'

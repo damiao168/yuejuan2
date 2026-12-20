@@ -43,12 +43,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 使用 Compose 示例配置的固定镜像版本，保持原生对象接口与部署一致。
-minio_image="$(sed -n 's/^EDUGRADE_MINIO_IMAGE=//p' infra/docker-compose/.env.example)"
-if [[ -z "$minio_image" || "$minio_image" == *[[:space:]]* ]]; then
-  record "Missing or invalid Compose MinIO image pin"
+# 复用真实系统回归已固定的镜像摘要。单独拉取，便于区分注册表故障和 TLS 启动故障。
+minio_image="$(sed -n 's/^[[:space:]]*image: ${EDUGRADE_MINIO_IMAGE:-\([^}]*\)}$/\1/p' infra/docker-compose/docker-compose.story060-e2e.yml)"
+if [[ ! "$minio_image" =~ ^ghcr\.io/l33tlamer/minio-backup@sha256:[0-9a-f]{64}$ ]]; then
+  record "Missing or invalid E2E MinIO image digest"
   exit 1
 fi
+for attempt in 1 2 3; do
+  if docker pull "$minio_image"; then break; fi
+  record "MinIO fixture image pull failed ($attempt/3)"
+  if (( attempt == 3 )); then exit 1; fi
+  sleep "$((attempt * 5))"
+done
 record "Preparing disposable loopback TLS MinIO"
 mkdir -m 700 "$fixture_dir/certs"
 cat > "$fixture_dir/server.ext" <<'CERT'

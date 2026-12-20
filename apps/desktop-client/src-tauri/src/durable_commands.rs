@@ -14,7 +14,9 @@ const SPOOL_OFFSET_HEADER: &str = "x-edugrade-chunk-offset";
 
 #[tauri::command]
 pub(crate) fn claim_legacy_durable_store(app: AppHandle, session_id: String) -> Result<(), String> {
-    durable_store::paths::with_exclusive_session(&session_id, || durable_store::claim_legacy_store(app))
+    durable_store::paths::with_exclusive_session(&session_id, || {
+        durable_store::claim_legacy_store(app)
+    })
 }
 
 #[tauri::command]
@@ -95,11 +97,14 @@ pub(crate) fn unlock_offline_access(
     tenant_id: String,
     actor_id: String,
 ) -> Result<(String, durable_store::offline_access::OfflineAccess), String> {
-    durable_store::offline_access::unlock(app, crate::desktop_accounts::DesktopAccountScope {
-        server,
-        tenant_id,
-        actor_id,
-    })
+    durable_store::offline_access::unlock(
+        app,
+        crate::desktop_accounts::DesktopAccountScope {
+            server,
+            tenant_id,
+            actor_id,
+        },
+    )
 }
 #[tauri::command]
 pub(crate) fn revoke_offline_access(

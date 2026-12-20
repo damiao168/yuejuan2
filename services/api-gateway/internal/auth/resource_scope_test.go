@@ -145,8 +145,17 @@ func TestResourceBoundaryQueryFamiliesKeepTenantAndOwnerPredicates(t *testing.T)
 			t.Fatalf("%s lost its tenant or owning-resource predicate: %s", test.resourceType, query)
 		}
 	}
-	if query := resourceBoundaryQuery("exam"); !strings.Contains(query, "st.id::text=$3") {
-		t.Fatalf("exam access must retain student relationship projection: %s", query)
+	// 学生按原生 UUID 绑定。班级与历史答卷两条关系都必须限定到当前租户和考试。
+	exam := resourceBoundaryQuery("exam")
+	for _, predicate := range []string{
+		"e.tenant_id=$1::uuid AND e.id=$2::uuid",
+		"st.tenant_id=e.tenant_id AND st.id=$3::uuid AND st.deleted_at IS NULL",
+		"x.tenant_id=st.tenant_id AND x.class_id=st.class_id AND x.exam_id=e.id AND x.deleted_at IS NULL",
+		"sx.tenant_id=e.tenant_id AND sx.exam_id=e.id AND sx.student_id=st.id AND sx.deleted_at IS NULL",
+	} {
+		if !strings.Contains(exam, predicate) {
+			t.Fatalf("exam access lost %q: %s", predicate, exam)
+		}
 	}
 	if query := resourceBoundaryQuery("unknown"); query != "" {
 		t.Fatalf("unknown resource must not fall back to an existing query: %s", query)

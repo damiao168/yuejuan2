@@ -67,7 +67,7 @@ assert.deepEqual(services.qdrant?.healthcheck?.test, ["CMD-SHELL", "grep -qi ':1
 
 // 初始化与备份包装调用共用入口。停机、恢复和产物校验由各自的 Python 行为测试验证。
 const remainingChecks = [
-  ["infra/docker-compose/scripts/init.ps1", ["MigrationBaselineVersion", "BootstrapAdmin", "edugrade_ops.py') init"]],
+  ["infra/docker-compose/scripts/init.ps1", ["MigrationBaselineVersion", "BootstrapAdmin", "$entrypoint = @((Join-Path $PSScriptRoot '../../cli/edugrade_ops.py'), 'init')", "& $python.Source -B @entrypoint @options"]],
   ["infra/docker-compose/scripts/init.sh", ['edugrade_ops.py" init "$@"']],
   ["infra/cli/edugrade_ops.py", ['add_parser("init"', "deployment_init.run_cli(", 'add_parser("backup"', "deployment_backup.run_cli("]],
   ["infra/cli/deployment_init.py", ["def wait(", "compose.wait(", "smoke.run_smoke(", '"--migration-baseline-version"', '"--bootstrap-admin"']],

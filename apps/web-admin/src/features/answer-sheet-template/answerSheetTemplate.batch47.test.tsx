@@ -12,7 +12,7 @@ import type { TemplatePageViewState } from "./view/templateViewTypes";
 
 const mocks = vi.hoisted(() => ({ download: vi.fn(), getDocument: vi.fn() }));
 vi.mock("../../api/files", () => ({ downloadFileBlob: mocks.download }));
-vi.mock("../../api/client", () => ({ getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
+vi.mock("../../api/client", () => ({ apiClient: { request: vi.fn().mockRejectedValue(new Error("unexpected print request")) }, getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
 vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: {}, getDocument: mocks.getDocument }));
 vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "mock-worker.js" }));
 vi.mock("antd", () => {

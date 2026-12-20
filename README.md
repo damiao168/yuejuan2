@@ -630,7 +630,7 @@ docker compose --env-file .env -f docker-compose.yml logs --tail 200 ocr-worker 
 ### 开发环境
 
 - Node.js 20+ 与 npm。CI 使用 Node.js 24。
-- Go 1.26.11，与 CI 和 API 容器一致。
+- Go 1.26.12，与 CI 和 API 容器一致。
 - Python 3.11+。
 - Docker Desktop，用于依赖服务和容器验收。
 - 构建桌面端时还需要 Rust、Cargo 和 Tauri Windows 依赖。

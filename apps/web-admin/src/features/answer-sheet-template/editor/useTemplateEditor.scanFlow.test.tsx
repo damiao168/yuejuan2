@@ -12,7 +12,7 @@ import type { RemotePageAnalyzer } from "./analyzeTemplatePage";
 const mocks = vi.hoisted(() => ({ render: vi.fn(), frames: vi.fn(), analyze: vi.fn<RemotePageAnalyzer>(),
   message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 vi.mock("antd", () => ({ App: { useApp: () => ({ message: mocks.message, modal: { confirm: vi.fn() } }) } }));
-vi.mock("../../../api/client", () => ({ getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
+vi.mock("../../../api/client", () => ({ apiClient: { request: vi.fn().mockRejectedValue(new Error("unexpected print request")) }, getUserErrorMessage: (_error: unknown, fallback: string) => fallback }));
 // 本组只组合模拟的模型分析与编辑器状态；生命周期的网络模块不参与场景，避免初始化真实SDK客户端。
 vi.mock("../../../api/configuration", () => ({
   cloneAnswerSheetTemplate: vi.fn(), createAnswerSheetTemplate: vi.fn(), lockAnswerSheetTemplate: vi.fn(), updateAnswerSheetTemplate: vi.fn(),

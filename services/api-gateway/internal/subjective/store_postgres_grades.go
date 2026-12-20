@@ -129,6 +129,10 @@ ON CONFLICT (tenant_id, request_id, feature) DO NOTHING
 			grade.AdapterAttempts); err != nil {
 			return Grade{}, err
 		}
+		routeMode, routeReason := "local_only", "configured governed grading-agent model"
+		if grade.globalGradingAPI && grade.ModelConfigID == "" {
+			routeMode, routeReason = "cloud_suggestion", "configured grading-agent API"
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO model_call_fact (
   tenant_id, request_id, answer_segment_id, question_id,
@@ -142,13 +146,13 @@ VALUES (
   $5, $6, $7, $8,
   NULLIF($19, '')::uuid, $20,
   $9, $10, $11, $12,
-  'local_only', 'configured governed grading-agent model', $13, $14, $15, $16, $17, $18
+  $21, $22, $13, $14, $15, $16, $17, $18
 )
 `, tenantID, out.AdapterRequestID, out.AnswerSegmentID, out.QuestionID,
 			out.ProviderKey, out.DeploymentKey, out.AdapterName, out.ModelVersion,
 			out.PromptVersion, out.RubricVersion, out.CapabilityProfile, out.DeploymentRegion,
 			out.Status, out.AdapterAttempts, out.AdapterLatencyMS, grade.InputTokens, grade.OutputTokens, out.FailureReason,
-			grade.ModelConfigID, grade.ModelName); err != nil {
+			grade.ModelConfigID, grade.ModelName, routeMode, routeReason); err != nil {
 			return Grade{}, err
 		}
 	}

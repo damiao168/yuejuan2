@@ -244,6 +244,8 @@ export const requiredPostgresTests = Object.freeze([
   `${moduleName}/internal/server.TestReviewDraftTenantRLSWithPostgresTestDatabase`,
   `${moduleName}/internal/server.TestWorkerDirectUploadIntentAndCommitWithPostgresAndMinIO`,
   `${moduleName}/internal/subjective.TestPostgresSubjectiveRunIdentityAndBatchConstraints`,
+  `${moduleName}/internal/subjective.TestPostgresGlobalGradingAPIFactAndReplay`,
+  `${moduleName}/internal/subjective.TestPostgresImageSettlementManagedIdentityRollbackAndReplay`,
   `${moduleName}/internal/subjective.TestRemediationPostgresWorkerCompletionAtomicRollbackAndReplay`,
   `${moduleName}/internal/subjective.TestRemediationPostgresLeaseRotationDoesNotAcceptLateCallbacks`,
   `${moduleName}/internal/workerruntime.TestOperationalWorkerMetricsUsesReadyTasksAndActiveTenants`,

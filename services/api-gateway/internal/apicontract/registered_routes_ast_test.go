@@ -71,7 +71,7 @@ func TestGenericPathParametersUseResourceBoundaryGuards(t *testing.T) {
 		"requireScoreManage": true, "requireSegmentEvidenceRead": true, "requireSegmentManage": true,
 		// 批次入队沿用 requireAuth 的资源边界，重放前还要核验试改状态。顺序由生产路由回归测试覆盖。
 		"requireSubjectiveBatchEnqueue": true,
-		"requireStudentGradeAccess": true, "requireSubmissionManage": true,
+		"requireStudentGradeAccess":     true, "requireSubmissionManage": true,
 	}
 	routes := readRegisteredRouteCalls(t)
 	moduleSources := make(map[string]string)

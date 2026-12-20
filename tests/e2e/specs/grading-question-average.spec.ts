@@ -15,7 +15,8 @@ test("按每道题独立显示平均分，零分计入且切题不沿用跨题�
   await installGradingWorkbenchMocks(page, state);
   await page.goto("/teacher/grading?status=reviewed&task=review-task-01");
   const panel = page.getByRole("region", { name: "本人逐题平均分", exact: true });
-  const summary = panel.locator('[aria-live="polite"]');
+  // 表格的加载提示也会播报状态，只核对展示当前题目与份数的摘要。
+  const summary = panel.locator('[aria-live="polite"]').filter({ hasText: "已评分" }).filter({ has: page.locator("strong") });
   await expect(summary).toContainText("第 Q01 题平均分3 分");
   await expect(summary).toContainText("已评分2 份");
   await expect(panel).not.toContainText("正确率");

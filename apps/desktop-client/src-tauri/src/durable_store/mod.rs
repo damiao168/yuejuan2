@@ -91,9 +91,7 @@ mod tests {
         },
         queue::{recover_interrupted_uploads, validate_transition},
         schema::initialize_schema,
-        spool::{
-            read_durable_local_asset_at, verify_chunked_asset, CHUNKED_FILE_NONCE,
-        },
+        spool::{read_durable_local_asset_at, verify_chunked_asset, CHUNKED_FILE_NONCE},
         DurableQueueItem,
     };
     use rusqlite::{params, Connection};

@@ -245,12 +245,23 @@ func (h *Handler) writeMathSettlementFailure(w http.ResponseWriter, r *http.Requ
 	writeStoreError(w, r, err)
 }
 
+// 判断依据是服务端已解析的输入和用途。图像结果缺少受管身份时必须回滚，不能转记为全局调用。
+func isGlobalGradingAPI(ctx Context, output AdapterOutput) bool {
+	if ctx.InputVersionID != "" || ctx.Observation != nil || ctx.AIPlan != nil || ctx.modelConfigID != "" ||
+		output.Mock || output.Telemetry.Adapter != "openai_compatible" || output.Telemetry.Region == "managed" {
+		return false
+	}
+	// 老版文本回执未携带顶层版本。仅接受文本与数学协议以及历史空值。
+	return output.SchemaVersion == "" || output.SchemaVersion == gradingAgentSchemaVersion || output.SchemaVersion == gradingAgentV2BuilderSchemaVersion
+}
+
 func successfulGrade(ctx Context, policy ModelPolicy, runID string, output AdapterOutput) Grade {
 	graderType := LLMGraderType
 	if output.Mock {
 		graderType = MockGraderType
 	}
 	grade := Grade{
+		globalGradingAPI:       isGlobalGradingAPI(ctx, output),
 		AnswerSegmentID:        ctx.SegmentID,
 		QuestionID:             ctx.Question.ID,
 		QuestionNo:             ctx.Question.QuestionNo,
@@ -316,6 +327,7 @@ func failedGrade(ctx Context, policy ModelPolicy, runID string, reason string, o
 	}
 	raw["failure_reason"] = reason
 	grade := Grade{
+		globalGradingAPI:       isGlobalGradingAPI(ctx, output),
 		AnswerSegmentID:        ctx.SegmentID,
 		QuestionID:             ctx.Question.ID,
 		QuestionNo:             ctx.Question.QuestionNo,

@@ -1,6 +1,6 @@
 import { PendingBusinessCommands } from "./features/business-commands/PendingBusinessCommands";
 import { setBusinessCommandScope } from "./api/businessCommand";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { App as AntApp } from "antd";
@@ -18,8 +18,6 @@ import { StepUpProvider } from "./auth/stepUpContext";
 import { AppLayout } from "./router/layout/AppLayout";
 import { LoadingState } from "./components/common/PageState";
 import { LoginPage } from "./pages/LoginPage";
-import { ActivationPage } from "./pages/ActivationPage";
-import { RecoveryPage } from "./pages/RecoveryPage";
 import { examWorkspaceFromPath, routeFromPath } from "./router/routes";
 import {
   availableExperiences,
@@ -40,6 +38,10 @@ import { clearConversationRefresh } from "./features/school-assistant/conversati
 import { hasPendingLogout, rememberPendingLogout } from "./auth/pendingLogout";
 import { FirstPasswordChange } from "./auth/FirstPasswordChange";
 import { openStudentPortal, studentPortalDestination } from "./auth/loginDestination";
+
+// 激活和恢复仅从专用链接进入。普通登录不加载这两套表单。
+const ActivationPage = lazy(() => import("./pages/ActivationPage").then(m => ({ default: m.ActivationPage })));
+const RecoveryPage = lazy(() => import("./pages/RecoveryPage").then(m => ({ default: m.RecoveryPage })));
 
 export function AppShell() {
   const router = useRouter();
@@ -338,7 +340,9 @@ export function AppShell() {
     };
     return (
       <AntApp>
-        {activationPath ? <ActivationPage onComplete={returnToLogin} /> : <RecoveryPage onComplete={returnToLogin} />}
+        <Suspense fallback={<LoadingState />}>
+          {activationPath ? <ActivationPage onComplete={returnToLogin} /> : <RecoveryPage onComplete={returnToLogin} />}
+        </Suspense>
       </AntApp>
     );
   }
