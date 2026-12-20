@@ -18,8 +18,7 @@ func TestImageQualityResultReceiptWithPostgres(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is required")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	// 保留管理员连接用于注入故障和读回事务。正式路由必须用受 RLS 限制的运行角色。
 	router := e2ePostgresRLSRouter(panelRoleRLSPostgresDB(t, db, dsn), maintenanceRLSFixturePool(t, db, dsn))

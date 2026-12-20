@@ -93,6 +93,13 @@ test("isolated workflows share the frozen template without raising mixed-scope c
     "TestStory060MultiPageInsertionMissingPageAndPrintPackageE2EWithPostgresTestDatabase",
     "TestStory060ProvisioningWithPostgresIsScopedAndIdempotent",
   ];
+  const workers = [
+    "TestCaptureFileWorkerCompletionReplaysOriginalLease",
+    "TestImageQualityWorkerClaimsShareActivationAndLease",
+    "TestImageQualityResultReceiptWithPostgres",
+    "TestWorkerRuntimeReliabilityWithPostgresTestDatabase",
+    "TestPostgresWorkerExhaustionRecoversBusinessSources",
+  ];
   const rollback = "TestPostgresE2EMigrationRollsBackFailedFileAndLedger";
   const serverScope = (...tests) => postgresTestScope(["./internal/server", `--tests=${tests.join(",")}`], expected, declared);
   const isolatedRoleTest = "TestActivityEventTenantRLSWithPostgresTestDatabase";
@@ -105,7 +112,15 @@ test("isolated workflows share the frozen template without raising mixed-scope c
   assert.deepEqual(postgresTemplatePlan(questionBankScope), { freeze: true, parallelArgs: ["-parallel=4"] });
   assert.equal(serverScope(...workflows).expected.size, workflows.length);
   assert.deepEqual(postgresTemplatePlan(serverScope(...workflows)), { freeze: true, parallelArgs: ["-parallel=4"] });
-  assert.deepEqual(postgresTemplatePlan(serverScope(story056, ...questionBank, ...workflows)), { freeze: true, parallelArgs: ["-parallel=4"] });
+  const workerScope = serverScope(...workers);
+  assert.equal(workerScope.expected.size, workers.length);
+  assert.deepEqual(postgresTemplatePlan(workerScope), { freeze: true, parallelArgs: ["-parallel=4"] });
+  // 该 RLS 用例也调用模板夹具。点名混跑时，它仍应从空库迁移，只有名单中的 Worker 用例克隆。
+  const mixedWorkers = serverScope(...workers, isolatedRoleTest);
+  assert.equal(mixedWorkers.expected.size, workers.length + 1);
+  assert.deepEqual(focusedTemplateTests(mixedWorkers.tests), workers);
+  assert.deepEqual(postgresTemplatePlan(mixedWorkers), { freeze: true, parallelArgs: [] });
+  assert.deepEqual(postgresTemplatePlan(serverScope(story056, ...questionBank, ...workflows, ...workers)), { freeze: true, parallelArgs: ["-parallel=4"] });
   assert.deepEqual(postgresTemplatePlan(serverScope(...questionBank, ...workflows, rollback)), { freeze: true, parallelArgs: [] });
   assert.deepEqual(postgresTemplatePlan(serverScope(rollback)), { freeze: false, parallelArgs: [] });
   assert.deepEqual(postgresTemplatePlan(postgresTestScope([], expected, declared)), { freeze: true, parallelArgs: [] });

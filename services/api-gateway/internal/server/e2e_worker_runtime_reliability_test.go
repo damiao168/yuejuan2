@@ -21,8 +21,7 @@ func TestWorkerRuntimeReliabilityWithPostgresTestDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("EDUGRADE_E2E_DATABASE_URL is not set; skipping Worker Runtime PostgreSQL reliability tests")
 	}
-	db := e2eOpenPostgresTestDB(t, dsn)
-	e2eApplyPostgresMigrations(t, db)
+	db := e2eOpenMigratedPostgresTestDB(t, dsn)
 	const tenantID = "00000000-0000-0000-0000-000000000002"
 	ctx := context.Background()
 	runtimeStore := workerruntime.NewPostgresStore(db)

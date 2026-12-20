@@ -31,6 +31,12 @@ const frozenServerTests = new Set([
   "TestStory060StudentSheetIdentityE2EWithPostgresTestDatabase",
   "TestStory060MultiPageInsertionMissingPageAndPrintPackageE2EWithPostgresTestDatabase",
   "TestStory060ProvisioningWithPostgresIsScopedAndIdempotent",
+  // Worker 用例只写各自的克隆库。涉及 RLS 的用例另建随机登录角色，关闭连接后清理角色。
+  "TestCaptureFileWorkerCompletionReplaysOriginalLease",
+  "TestImageQualityWorkerClaimsShareActivationAndLease",
+  "TestImageQualityResultReceiptWithPostgres",
+  "TestWorkerRuntimeReliabilityWithPostgresTestDatabase",
+  "TestPostgresWorkerExhaustionRecoversBusinessSources",
 ]);
 
 function usesFrozenTemplate(key) {
