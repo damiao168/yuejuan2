@@ -97,8 +97,8 @@ func repairBatch51DB(t *testing.T, steps []repairBatch50Step) (*sql.DB, *repairB
 
 func repairBatch51InspectionSteps() []repairBatch50Step {
 	return []repairBatch50Step{
-		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{"tenant", "", ""}, columns: 9},
-		{kind: "query", fragment: "ORDER BY session.command_completed_at,session.id", args: []any{"tenant", "", ""}, columns: 10},
+		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{repairTenantID, "", ""}, columns: 9},
+		{kind: "query", fragment: "ORDER BY session.command_completed_at,session.id", args: []any{repairTenantID, "", ""}, columns: 10},
 	}
 }
 
@@ -109,15 +109,15 @@ func TestExamCommandRepairDryRunChecksCurrentScopeReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := repairBatch51InspectionSteps()
-	steps[1].rows = [][]driver.Value{{"tenant", "actor", "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request}}
+	steps[1].rows = [][]driver.Value{{repairTenantID, repairActorID, "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request}}
 	steps = append(steps, repairCommandActorSteps()...)
 	now := time.Unix(100, 0)
 	steps = append(steps,
-		repairBatch50Step{kind: "query", fragment: "FROM exam_session", args: []any{"tenant", "actor", "processing-command"}, columns: 18, rows: [][]driver.Value{{
-			"session", "tenant", "school", "grade", "", int64(0), "Synthetic session", "", "draft", "ai_assisted", true, "manual_after_confirmation", "actor", "processing-command", int64(1), now, now, "completed",
+		repairBatch50Step{kind: "query", fragment: "FROM exam_session", args: []any{repairTenantID, repairActorID, "processing-command"}, columns: 18, rows: [][]driver.Value{{
+			"session", repairTenantID, "school", "grade", "", int64(0), "Synthetic session", "", "draft", "ai_assisted", true, "manual_after_confirmation", repairActorID, "processing-command", int64(1), now, now, "completed",
 		}}},
-		repairBatch50Step{kind: "query", fragment: "LEFT JOIN exam_class ec", args: []any{"tenant", "session"}, columns: 16, rows: [][]driver.Value{{
-			"exam", "tenant", "school", "Synthetic physics", "physics", "", float64(10), "draft", "ai_assisted", true, "manual_after_confirmation", "actor", int64(1), now, now, "{class}",
+		repairBatch50Step{kind: "query", fragment: "LEFT JOIN exam_class ec", args: []any{repairTenantID, "session"}, columns: 16, rows: [][]driver.Value{{
+			"exam", repairTenantID, "school", "Synthetic physics", "physics", "", float64(10), "draft", "ai_assisted", true, "manual_after_confirmation", repairActorID, int64(1), now, now, "{class}",
 		}}},
 	)
 	db, state := repairBatch51DB(t, steps)
@@ -126,7 +126,7 @@ func TestExamCommandRepairDryRunChecksCurrentScopeReadOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var output bytes.Buffer
-	if err := runRepair(ctx, db, "tenant", "", "", false, &output); err != nil {
+	if err := runRepair(ctx, db, repairTenantID, "", "", false, &output); err != nil {
 		t.Fatal(err)
 	}
 	var report struct {
@@ -168,11 +168,11 @@ func TestBatch51RepairTransactionFailuresReturnNoAppliedState(t *testing.T) {
 func TestBatch51RepairGenerationReadFailureStopsBeforeRepairTransaction(t *testing.T) {
 	failure := errors.New("recovery source read unavailable")
 	steps := repairBatch51InspectionSteps()
-	steps[0].rows = [][]driver.Value{{"tenant", "import", int64(2), "processing", "processing", "dispatched", int64(1), int64(0), int64(1)}}
-	steps = append(steps, repairBatch50Step{kind: "query", fragment: "FROM paper_import_job WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL", args: []any{"tenant", "import"}, err: failure})
+	steps[0].rows = [][]driver.Value{{repairTenantID, "import", int64(2), "processing", "processing", "dispatched", int64(1), int64(0), int64(1)}}
+	steps = append(steps, repairBatch50Step{kind: "query", fragment: "FROM paper_import_job WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL", args: []any{repairTenantID, "import"}, err: failure})
 	db, state := repairBatch51DB(t, steps)
 	var output bytes.Buffer
-	if err := runRepair(t.Context(), db, "tenant", "", "", true, &output); !errors.Is(err, failure) {
+	if err := runRepair(t.Context(), db, repairTenantID, "", "", true, &output); !errors.Is(err, failure) {
 		t.Fatalf("recovery failure lost: %v", err)
 	}
 	var before struct {
@@ -191,7 +191,7 @@ func TestBatch51RepairTransactionBeginFailureKeepsOnlyDiagnosticReport(t *testin
 	db, state := repairBatch51DB(t, repairBatch51InspectionSteps())
 	state.beginErr = failure
 	var output bytes.Buffer
-	if err := runRepair(t.Context(), db, "tenant", "", "", true, &output); !errors.Is(err, failure) {
+	if err := runRepair(t.Context(), db, repairTenantID, "", "", true, &output); !errors.Is(err, failure) {
 		t.Fatalf("transaction begin failure lost: %v", err)
 	}
 	var report struct {
@@ -273,7 +273,7 @@ func TestBatch51CommittedRepairIsNotRolledBackWhenFinalReportCannotBeWritten(t *
 	failure := errors.New("final report unavailable")
 	db, state := repairBatch51DB(t, repairBatch51InspectionSteps())
 	output := &repairBatch51Writer{err: failure}
-	if err := runRepair(t.Context(), db, "tenant", "", "", true, output); !errors.Is(err, failure) {
+	if err := runRepair(t.Context(), db, repairTenantID, "", "", true, output); !errors.Is(err, failure) {
 		t.Fatalf("final output failure lost: %v", err)
 	}
 	var diagnostic struct {
@@ -296,18 +296,18 @@ func assertIncompleteRepairInspectionStopsMutation(t *testing.T, phase string, f
 		steps[0].err = failure
 		steps = steps[:1]
 	case "paper scan":
-		steps[0].rows = [][]driver.Value{{"tenant", "import", "invalid-generation", "processing", "processing", "pending", int64(1), int64(0), int64(0)}}
+		steps[0].rows = [][]driver.Value{{repairTenantID, "import", "invalid-generation", "processing", "processing", "pending", int64(1), int64(0), int64(0)}}
 		steps = steps[:1]
 	case "command query":
 		steps[1].err = failure
 	case "command scan":
-		steps[1].rows = [][]driver.Value{{"tenant", "actor", "command-id", "hash", nil, "completed", "processing", "receipt", "transport-hash", nil}}
+		steps[1].rows = [][]driver.Value{{repairTenantID, repairActorID, "command-id", "hash", nil, "completed", "processing", "receipt", "transport-hash", nil}}
 	case "command rows":
 		steps[1].rowsErr = failure
 	}
 	db, state := repairBatch51DB(t, steps)
 	var output bytes.Buffer
-	err := runRepair(t.Context(), db, "tenant", "", "", true, &output)
+	err := runRepair(t.Context(), db, repairTenantID, "", "", true, &output)
 	if err == nil || output.Len() != 0 || state.begins != 0 || state.commits != 0 || state.rollbacks != 0 {
 		t.Fatalf("incomplete inspection error=%v output=%s tx=%+v", err, output.String(), state)
 	}
@@ -327,15 +327,15 @@ func assertRepairApplyReportsCommittedFacts(t *testing.T, pending bool) {
 	count := 0
 	if pending {
 		count = 1
-		steps[0].rows = [][]driver.Value{{"tenant", "import", int64(2), "processing", "processing", "pending", int64(1), int64(0), int64(0)}}
+		steps[0].rows = [][]driver.Value{{repairTenantID, "import", int64(2), "processing", "processing", "pending", int64(1), int64(0), int64(0)}}
 		steps = append(steps,
-			repairBatch50Step{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", "import"}, columns: 1, rows: [][]driver.Value{{int64(2)}}},
-			repairBatch50Step{kind: "query", fragment: "SELECT jsonb_build_object(", args: []any{"tenant", "import"}, columns: 1, rows: [][]driver.Value{{[]byte(`{"generation":2,"dispatch_status":"pending"}`)}}},
+			repairBatch50Step{kind: "query", fragment: "FOR UPDATE", args: []any{repairTenantID, "import"}, columns: 1, rows: [][]driver.Value{{int64(2)}}},
+			repairBatch50Step{kind: "query", fragment: "SELECT jsonb_build_object(", args: []any{repairTenantID, "import"}, columns: 1, rows: [][]driver.Value{{[]byte(`{"generation":2,"dispatch_status":"pending"}`)}}},
 		)
 	}
 	db, state := repairBatch51DB(t, steps)
 	var output bytes.Buffer
-	if err := runRepair(t.Context(), db, "tenant", "", "", true, &output); err != nil {
+	if err := runRepair(t.Context(), db, repairTenantID, "", "", true, &output); err != nil {
 		t.Fatal(err)
 	}
 	decoder := json.NewDecoder(&output)
@@ -371,7 +371,7 @@ func assertRepairApplyReportsCommittedFacts(t *testing.T, pending bool) {
 func assertRepairTransactionFailureReturnsNoState(t *testing.T, phase string, failure error) {
 	t.Helper()
 	db, state, examID, findings, commands := repairTransactionFailureFixture(t, phase, failure)
-	after, err := applyRepairTransaction(t.Context(), db, "tenant", examID, findings, commands)
+	after, err := applyRepairTransaction(t.Context(), db, repairTenantID, examID, findings, commands)
 	if err == nil || after.mutations != 0 || after.imports != nil || after.commands != nil {
 		t.Fatalf("failure returned applied evidence: after=%+v error=%v", after, err)
 	}
@@ -443,7 +443,7 @@ func assertRecoveryFailureStopsLaterGeneration(t *testing.T, phase string, failu
 // 每个故障阶段单独执行原顺序脚本，断言保留事务及回执的失败边界。
 func assertExamReplayFailureCannotCompleteReceipt(t *testing.T, phase string, failure error) {
 	t.Helper()
-	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
+	f := commandFinding{TenantID: repairTenantID, ActorID: repairActorID, CommandID: "command-id", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
 	recoverer := &examBatch50Recovery{result: exam.ExamSessionCommandResult{Status: "succeeded", Session: &exam.ExamSession{ID: "session"}}}
 	var steps []repairBatch50Step
 	if phase == "encoding" {
@@ -454,7 +454,7 @@ func assertExamReplayFailureCannotCompleteReceipt(t *testing.T, phase string, fa
 		if err != nil {
 			t.Fatal(err)
 		}
-		steps = []repairBatch50Step{{kind: "exec", fragment: "session.command_request_hash=$5", args: []any{"tenant", "actor", "command-id", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, err: failure}}
+		steps = []repairBatch50Step{{kind: "exec", fragment: "session.command_request_hash=$5", args: []any{repairTenantID, repairActorID, "command-id", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, err: failure}}
 	}
 	db, state := repairBatch51DB(t, append(repairCommandActorSteps(), steps...))
 	tx, err := db.BeginTx(t.Context(), nil)
@@ -464,8 +464,8 @@ func assertExamReplayFailureCannotCompleteReceipt(t *testing.T, phase string, fa
 	recovery := newExamCommandRecovery(db)
 	recovery.sessions = recoverer
 	count, err := applyExamCommandFindings(t.Context(), tx, recovery, []commandFinding{f})
-	if err == nil || count != 0 || recoverer.scope.TenantID != "tenant" || recoverer.scope.TenantWide ||
-		!recoverer.scope.ManagesSchool("school") || !reflect.DeepEqual(recoverer.args, []string{"actor", "command-id"}) {
+	if err == nil || count != 0 || recoverer.scope.TenantID != repairTenantID || recoverer.scope.TenantWide ||
+		!recoverer.scope.ManagesSchool("school") || !reflect.DeepEqual(recoverer.args, []string{repairActorID, "command-id"}) {
 		t.Fatalf("failed replay count=%d error=%v scope=%+v args=%v", count, err, recoverer.scope, recoverer.args)
 	}
 	if phase == "encoding" {
@@ -492,23 +492,23 @@ func repairTransactionFailureFixture(t *testing.T, phase string, failure error) 
 	var commands []commandFinding
 	examID := ""
 	if phase == "lock" || phase == "affected rows" {
-		findings = []finding{{TenantID: "tenant", ImportID: "import", Generation: 2, Action: "reset_durable_dispatch_intent"}}
-		steps = []repairBatch50Step{{kind: "query", fragment: "FOR UPDATE", args: []any{"tenant", "import"}, columns: 1, rows: [][]driver.Value{{int64(2)}}}}
+		findings = []finding{{TenantID: repairTenantID, ImportID: "import", Generation: 2, Action: "reset_durable_dispatch_intent"}}
+		steps = []repairBatch50Step{{kind: "query", fragment: "FOR UPDATE", args: []any{repairTenantID, "import"}, columns: 1, rows: [][]driver.Value{{int64(2)}}}}
 	}
 	switch phase {
 	case "lock":
 		steps[0].err = failure
 	case "affected rows":
-		steps = append(steps, repairBatch50Step{kind: "exec", fragment: "AND NOT EXISTS(SELECT 1 FROM agent_worker_task", args: []any{"tenant", "import", int64(2)}, changed: 1})
+		steps = append(steps, repairBatch50Step{kind: "exec", fragment: "AND NOT EXISTS(SELECT 1 FROM agent_worker_task", args: []any{repairTenantID, "import", int64(2)}, changed: 1})
 	case "projection":
 		examID = "exam"
-		steps = []repairBatch50Step{{kind: "exec", fragment: "request_processing_projection_refresh", args: []any{"tenant", "exam"}, err: failure}}
+		steps = []repairBatch50Step{{kind: "exec", fragment: "request_processing_projection_refresh", args: []any{repairTenantID, "exam"}, err: failure}}
 	case "command recovery":
-		commands = []commandFinding{{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", SessionID: "session", CommandStatus: "completed", Action: "complete_replay_from_business_fact"}}
-		steps = append(repairCommandActorSteps(), repairBatch50Step{kind: "query", fragment: "WHERE tenant_id=$1 AND created_by=$2::uuid AND command_id=$3", args: []any{"tenant", "actor", "command-id"}, err: failure})
+		commands = []commandFinding{{TenantID: repairTenantID, ActorID: repairActorID, CommandID: "command-id", SessionID: "session", CommandStatus: "completed", Action: "complete_replay_from_business_fact"}}
+		steps = append(repairCommandActorSteps(), repairBatch50Step{kind: "query", fragment: "WHERE tenant_id=$1 AND created_by=$2::uuid AND command_id=$3", args: []any{repairTenantID, repairActorID, "command-id"}, err: failure})
 	case "command evidence":
-		commands = []commandFinding{{TenantID: "tenant", SessionID: "session", Action: "use_business_command_recovery"}}
-		steps = []repairBatch50Step{{kind: "query", fragment: "jsonb_build_object('command_id',session.command_id", args: []any{"tenant", "session"}, err: failure}}
+		commands = []commandFinding{{TenantID: repairTenantID, SessionID: "session", Action: "use_business_command_recovery"}}
+		steps = []repairBatch50Step{{kind: "query", fragment: "jsonb_build_object('command_id',session.command_id", args: []any{repairTenantID, "session"}, err: failure}}
 	}
 	db, state := repairBatch51DB(t, steps)
 	if phase == "begin" {

@@ -113,9 +113,11 @@ test("后端拒绝过期预览后清除范围确认并提示重新预览", async
   await expect(create).toBeEnabled();
   await create.click();
   await expect.poll(() => state.creates).toHaveLength(1);
+  // 先确认服务端拒绝已呈现，再验证请求结束后仍然禁用，避免把提交中的加载状态当成预览失效。
+  await expect(page.getByText("回标范围或原评分已变化，请重新预览影响范围后再创建。", { exact: true })).toBeVisible();
+  await expect(create).toHaveAttribute("aria-busy", "false");
   await expect(create).toBeDisabled();
   await expect(drawer.getByText("受影响任务", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("回标范围或原评分已变化，请重新预览影响范围后再创建。", { exact: true })).toBeVisible();
 });
 
 test("严重项总数不受当前页影响，仍显示正式复评入口", async ({ page }) => {

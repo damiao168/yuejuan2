@@ -65,6 +65,17 @@ func (repairBatch50Connector) Open(string) (driver.Conn, error) {
 
 type repairBatch50Conn struct{ script *repairBatch50Script }
 
+const repairTenantID = "10000000-0000-4000-8000-000000000050"
+const repairActorID = "10000000-0000-4000-8000-000000000051"
+
+// 学校授权使用 pgx 原生数组。保留原始参数，由脚本继续逐项核对类型和值。
+func (*repairBatch50Conn) CheckNamedValue(arg *driver.NamedValue) error {
+	if _, ok := arg.Value.([]string); ok {
+		return nil
+	}
+	return driver.ErrSkip
+}
+
 func (*repairBatch50Conn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("unexpected prepare")
 }
@@ -138,11 +149,11 @@ func TestBatch50RepairActionPreservesPrecedence(t *testing.T) {
 // 只给操作者一所学校。校级权限需从账户关系解析，不得被修复工具提升为全租户。
 func repairCommandActorSteps() []repairBatch50Step {
 	return []repairBatch50Step{
-		{kind: "query", fragment: "WITH candidates AS", args: []any{"tenant", "", "", "actor", "tenant"}, columns: 16, rows: [][]driver.Value{{
-			"actor", "tenant", "synthetic", "operator", "Operator", "active", "synthetic-private-hash", false, "", "", int64(1), nil, nil,
+		{kind: "query", fragment: "WITH candidates AS", args: []any{repairTenantID, "", "", repairActorID, repairTenantID}, columns: 16, rows: [][]driver.Value{{
+			repairActorID, repairTenantID, "synthetic", "operator", "Operator", "active", "synthetic-private-hash", false, "", "", int64(1), nil, nil,
 			"{school_admin}", "{exam:manage}", []byte(`{"school_admin":{"scope":"school"}}`),
 		}}},
-		{kind: "query", fragment: "WITH scoped_school AS", args: []any{"tenant", "actor", ""}, columns: 4, rows: [][]driver.Value{{
+		{kind: "query", fragment: "WITH scoped_school AS", args: []any{repairTenantID, repairActorID, []string{}}, columns: 4, rows: [][]driver.Value{{
 			"{school}", "{grade}", "{class}", "{exam}",
 		}}},
 	}
@@ -157,11 +168,11 @@ func TestBatch50RepairDryRunReadsBothScopesWithoutStartingTransaction(t *testing
 	actor := repairCommandActorSteps()[0]
 	actor.rows[0][14] = "{}"
 	db, script := repairBatch50DB(t, []repairBatch50Step{
-		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{"tenant", "", "exam"}, columns: 9, rows: [][]driver.Value{{"tenant", "import", int64(2), "processing", "missing", "missing", int64(0), int64(0), int64(0)}}},
-		{kind: "query", fragment: "AND $2=''", args: []any{"tenant", "", "exam"}, columns: 10, rows: [][]driver.Value{
-			{"tenant", "actor", "missing-command", "business-hash", "session", "completed", "missing", "", "", nil},
-			{"tenant", "actor", "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request},
-			{"tenant", "actor", "review-command", hash, "session", "needs_review", "processing", "receipt", "transport-hash", request},
+		{kind: "query", fragment: "ORDER BY job.created_at,job.id", args: []any{repairTenantID, "", "exam"}, columns: 9, rows: [][]driver.Value{{repairTenantID, "import", int64(2), "processing", "missing", "missing", int64(0), int64(0), int64(0)}}},
+		{kind: "query", fragment: "AND $2=''", args: []any{repairTenantID, "", "exam"}, columns: 10, rows: [][]driver.Value{
+			{repairTenantID, repairActorID, "missing-command", "business-hash", "session", "completed", "missing", "", "", nil},
+			{repairTenantID, repairActorID, "processing-command", hash, "session", "completed", "processing", "receipt", "transport-hash", request},
+			{repairTenantID, repairActorID, "review-command", hash, "session", "needs_review", "processing", "receipt", "transport-hash", request},
 		}},
 		actor,
 	})
@@ -169,7 +180,7 @@ func TestBatch50RepairDryRunReadsBothScopesWithoutStartingTransaction(t *testing
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var output bytes.Buffer
-	if err := runRepair(ctx, db, "tenant", "", "exam", false, &output); err != nil {
+	if err := runRepair(ctx, db, repairTenantID, "", "exam", false, &output); err != nil {
 		t.Fatal(err)
 	}
 	var report struct {
@@ -223,7 +234,7 @@ func TestExamCommandRepairRejectsUnavailableActorBeforeLoadingSession(t *testing
 				steps[1].err = errors.New(secret)
 			}
 			db, script := repairBatch50DB(t, steps)
-			f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command-id", CommandStatus: "completed"}
+			f := commandFinding{TenantID: repairTenantID, ActorID: repairActorID, CommandID: "command-id", CommandStatus: "completed"}
 			session, reason, err := newExamCommandRecovery(db).recover(t.Context(), f)
 			if session != nil || reason != tc.reason || (err != nil) != (tc.reason == "") || script.end != "" {
 				t.Fatalf("unexpected authorization result: reason=%s error=%t transaction=%s", reason, err != nil, script.end)
@@ -295,7 +306,7 @@ func (s *examBatch50Recovery) RecoverExamSessionCommand(_ context.Context, scope
 }
 
 func TestBatch50ExamReplayRequiresMatchingBusinessFactAndGuardedReceipt(t *testing.T) {
-	f := commandFinding{TenantID: "tenant", ActorID: "actor", CommandID: "command", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
+	f := commandFinding{TenantID: repairTenantID, ActorID: repairActorID, CommandID: "command", SessionID: "session", CommandStatus: "completed", RequestHash: "business-hash", Action: "complete_replay_from_business_fact", receiptID: "receipt", receiptHash: "transport-hash", receiptBodyDigest: []byte("body-digest")}
 	for _, state := range []string{"success", "wrong session", "processing", "scope denied", "concurrent receipt", "missing receipt"} {
 		t.Run(state, func(t *testing.T) {
 			assertExamReplayBusinessFactAndReceipt(t, state, f)
@@ -369,7 +380,7 @@ func assertExamReplayBusinessFactAndReceipt(t *testing.T, state string, f comman
 		if state == "concurrent receipt" {
 			changed = 0
 		}
-		steps = append(steps, repairBatch50Step{kind: "exec", fragment: "session.command_request_hash=$5 AND session.command_status='completed'", args: []any{"tenant", "actor", "command", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, changed: changed})
+		steps = append(steps, repairBatch50Step{kind: "exec", fragment: "session.command_request_hash=$5 AND session.command_status='completed'", args: []any{repairTenantID, repairActorID, "command", "session", "business-hash", body, "receipt", "transport-hash", f.receiptBodyDigest}, changed: changed})
 	}
 	db, _ := repairBatch50DB(t, steps)
 	tx, err := db.BeginTx(t.Context(), nil)
@@ -386,8 +397,8 @@ func assertExamReplayBusinessFactAndReceipt(t *testing.T, state string, f comman
 		}
 		return
 	}
-	if recoverer.scope.TenantID != "tenant" || recoverer.scope.TenantWide || !recoverer.scope.ManagesSchool("school") ||
-		!recoverer.scope.AllowsGrade("grade") || !recoverer.scope.AllowsClass("class") || !reflect.DeepEqual(recoverer.args, []string{"actor", "command"}) {
+	if recoverer.scope.TenantID != repairTenantID || recoverer.scope.TenantWide || !recoverer.scope.ManagesSchool("school") ||
+		!recoverer.scope.AllowsGrade("grade") || !recoverer.scope.AllowsClass("class") || !reflect.DeepEqual(recoverer.args, []string{repairActorID, "command"}) {
 		t.Fatalf("recovery scope=%+v args=%v", recoverer.scope, recoverer.args)
 	}
 	if (err == nil) != (state == "success") || (count == 1) != (state == "success") {

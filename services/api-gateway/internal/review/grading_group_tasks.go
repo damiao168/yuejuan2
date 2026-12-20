@@ -43,16 +43,28 @@ func (h *Handler) gradingGroupTaskRefs(ctx context.Context, tenantID, reviewerID
 	for _, id := range group.QuestionIDs {
 		allowed[id] = true
 	}
+	// 先按任务权限筛选，再批量读取这些题块的裁图。未通过范围核对的题块不能参与查询。
+	visible := make([]ReviewTask, 0, len(tasks))
+	segmentIDs := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if task.TenantID == tenantID && task.AssignedTo == reviewerID && task.SubmissionID == anchor.SubmissionID && task.ExamID == anchor.ExamID && task.GradeRound == anchor.GradeRound && task.Status != "cancelled" && allowed[task.QuestionID] {
+			visible = append(visible, task)
+			segmentIDs = append(segmentIDs, task.AnswerSegmentID)
+		}
+	}
+	crops, err := segment.ReadGradingGroups(ctx, images, tenantID, segmentIDs)
+	if err != nil {
+		return nil
+	}
 	refs := []GradingGroupTaskRef{}
 	seen := map[string]bool{}
-	for _, task := range tasks {
-		// 即使存储已按本人和轮次筛选，这里仍核对每个引用；整区共享不能扩大单题任务的访问范围。
-		if task.TenantID != tenantID || task.AssignedTo != reviewerID || task.SubmissionID != anchor.SubmissionID || task.ExamID != anchor.ExamID || task.GradeRound != anchor.GradeRound || task.Status == "cancelled" || !allowed[task.QuestionID] || seen[task.QuestionID] {
+	for _, task := range visible {
+		if seen[task.QuestionID] {
 			continue
 		}
-		other, err := images.GetGradingGroup(ctx, tenantID, task.AnswerSegmentID)
+		other := crops[task.AnswerSegmentID]
 		// 同名组可能跨答卷复用；资产和哈希必须相同，不能只按group_id聚合学生或不同配准版本。
-		if err != nil || other == nil || other.ID != group.ID || other.FileAssetID != group.FileAssetID || other.SHA256 != group.SHA256 {
+		if other == nil || other.ID != group.ID || other.FileAssetID != group.FileAssetID || other.SHA256 != group.SHA256 {
 			continue
 		}
 		seen[task.QuestionID] = true
@@ -114,7 +126,10 @@ func (s *PostgresStore) ListGradingGroupTasks(ctx context.Context, tenantID, tas
 	if !db.IsCanonicalUUID(taskID) {
 		return []ReviewTask{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT rt.id::text
+	// 在一次查询中确定范围并取回任务。子查询隔离表别名，外层沿用单题的字段顺序。
+	rows, err := s.db.QueryContext(ctx, `SELECT `+reviewTaskColumns+`
+FROM (
+SELECT rt.*
 FROM review_task anchor
 JOIN answer_segment origin ON origin.tenant_id=anchor.tenant_id AND origin.id=anchor.answer_segment_id AND origin.deleted_at IS NULL
 JOIN answer_segment member ON member.tenant_id=origin.tenant_id AND member.submission_page_id=origin.submission_page_id
@@ -127,32 +142,29 @@ JOIN review_task rt ON rt.tenant_id=member.tenant_id AND rt.answer_segment_id=me
  AND rt.submission_id=anchor.submission_id AND rt.exam_id=anchor.exam_id
 WHERE anchor.tenant_id=$1::uuid AND anchor.id=$2::uuid AND anchor.assigned_to=$3::uuid AND anchor.deleted_at IS NULL
  AND rt.assigned_to=$3::uuid AND rt.deleted_at IS NULL AND rt.status NOT IN ('cancelled')
-ORDER BY rt.question_no,rt.id LIMIT 500`, tenantID, taskID, reviewerID)
+) selected
+ORDER BY selected.question_no,selected.id LIMIT 500`, tenantID, taskID, reviewerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	// 逐项读取前归还列表查询占用的连接，连接池只有一个连接时也能继续。
-	_ = rows.Close()
-	if err != nil {
-		return nil, err
-	}
 	tasks := []ReviewTask{}
-	for _, id := range ids {
-		task, err := s.GetTask(ctx, tenantID, id)
+	for rows.Next() {
+		task, err := scanTask(rows)
 		if err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// 先归还单连接，再一次补充全部考试标签。
+	if err := s.hydrateTaskDisplayLabels(ctx, tenantID, tasks); err != nil {
+		return nil, err
 	}
 	return tasks, nil
 }

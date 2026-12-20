@@ -281,7 +281,17 @@ function QualityDashboardContent({ authorization, examId, canManage = false, can
           <Form.Item noStyle shouldUpdate={(previous, current) => previous.disposition !== current.disposition}>{({ getFieldValue }) => getFieldValue("disposition") === "arbitrate" ? <Form.Item name="arbitration_delta" label="仲裁分差阈值" rules={[{ required: true }]}><InputNumber min={0} style={{ width: "100%" }} /></Form.Item> : null}</Form.Item>
           <Form.Item noStyle shouldUpdate>{({ getFieldValue }) => getFieldValue("reassigned_to") ? <Alert type="info" showIcon message="确认回标交接" description={`${questionLabels[getFieldValue("question_id")] || "题号待核对"}；接手教师：${workflowActorLabel(backmarkReviewers.find((user) => user.id === getFieldValue("reassigned_to")))}；分配范围以当前影响预览为准。`} /> : null}</Form.Item>
         </Form>
-        <Space><Button onClick={closeBackmark}>取消</Button><Button type="primary" disabled={!events.sourceReady || !events.sources.length || !backmarkPreview?.affected_count || !backmarkPreview.selector_hash} loading={backmarkLoading || submitting} onClick={() => void createBackmark()}>创建并分配回标</Button></Space>
+        <Space>
+          <Button onClick={closeBackmark}>取消</Button>
+          <Button
+            type="primary"
+            aria-label="创建并分配回标"
+            aria-busy={backmarkLoading || submitting}
+            disabled={!events.sourceReady || !events.sources.length || !backmarkPreview?.affected_count || !backmarkPreview.selector_hash}
+            loading={backmarkLoading || submitting}
+            onClick={() => void createBackmark()}
+          >创建并分配回标</Button>
+        </Space>
         {events.batchError ? <Alert type="error" showIcon message={events.batchError} /> : null}
         <BackmarkBatchHistory batches={events.batches} questionLabels={questionLabels} nextCursor={events.batchCursor} loading={backmarkLoading} onLoadMore={() => void events.loadMoreBatches()} onSummary={summary.show} />
       </Drawer>
