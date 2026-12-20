@@ -82,7 +82,8 @@ func decodedQualityPayload(submissionID string, p DecodedPageInput, submissionPa
 	}
 }
 
-// 单页和批量共用同一份质检参数。租户和上传人沿用文件事务的作用域。
+// 组齐后同批任务可分属不同答卷。答卷 ID 来自服务端生成的逐页任务，沿用文件事务的租户和上传人。
+// 按任务原序写入，组内页号从 1 反复开始，不能用它为整批排序。
 func queueDecodedQualityTasksTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope, tasks []map[string]any) error {
 	batch, err := json.Marshal(tasks)
 	if err != nil {
@@ -91,11 +92,12 @@ func queueDecodedQualityTasksTx(ctx context.Context, tx *sql.Tx, scope decodedFi
 	if err = execDecodedBatchTx(ctx, tx, len(tasks), `
 INSERT INTO submission_page_quality_run(id,tenant_id,submission_id,submission_page_id,source_file_asset_id,source_sha256,processing_status,
  profile_name,profile_version,profile_config_hash,metric_schema_version,report_schema_version)
-SELECT q.run_id,$1,$2::uuid,q.submission_page_id,q.source_file_asset_id,q.source_sha256,'pending',
+SELECT q.run_id,$1,q.submission_id,q.submission_page_id,q.source_file_asset_id,q.source_sha256,'pending',
  q.profile_name,q.profile_version,q.profile_config_hash,q.metric_schema_version,q.report_schema_version
-FROM jsonb_to_recordset($3::jsonb) q(run_id uuid,submission_page_id uuid,source_file_asset_id uuid,source_sha256 text,page_no int,
+FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(payload,position)
+CROSS JOIN LATERAL jsonb_to_record(t.payload) q(run_id uuid,submission_id uuid,submission_page_id uuid,source_file_asset_id uuid,source_sha256 text,
  profile_name text,profile_version text,profile_config_hash text,metric_schema_version text,report_schema_version text)
-ORDER BY q.page_no`, scope.tenantID, scope.submissionID, batch); err != nil {
+ORDER BY t.position`, scope.tenantID, batch); err != nil {
 		return err
 	}
 	return execDecodedBatchTx(ctx, tx, len(tasks), `

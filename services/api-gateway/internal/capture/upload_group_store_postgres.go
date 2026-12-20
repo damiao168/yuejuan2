@@ -29,17 +29,21 @@ func validateUploadGroupTx(ctx context.Context, tx *sql.Tx, tenantID, batchID st
 }
 
 type uploadGroupPage struct {
-	id, submissionID, pageID, fileID, assetID, sha, studentID, templateID, sheetSerial, barcodeStatus string
-	sourceIndex, width, height, assignedPageNo                                                        int
-	conflict                                                                                          bool
+	id, submissionID, pageID, assetID, sha, studentID, templateID, sheetSerial, barcodeStatus string
+	width, height, assignedPageNo                                                             int
+	conflict, readyForBatch                                                                   bool
 }
 
 // finalizeUploadGroupTx 仅在本次选择的所有文件解码成功后，按文件选择顺序、文件内页序归组。
-// 归组前没有质检任务，才允许迁移新页面的答卷外键；历史答卷和人工改页不参与自动归组。
+// 身份或页面已被人工处理时，文件仍可完成解码，整组保留原归属等待复核。
 func (s *PostgresStore) finalizeUploadGroupTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope) error {
 	f := scope.file
-	var registered, completed int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE status='completed') FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND upload_group_id=$3::uuid AND deleted_at IS NULL`, scope.tenantID, f.CaptureBatchID, f.UploadGroupID).Scan(&registered, &completed); err != nil {
+	if f.PagesPerStudent < 1 {
+		return ErrInvalidInput
+	}
+	var registered, completed, decoded int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE status='completed'),COALESCE(sum(page_count),0)
+ FROM capture_file WHERE tenant_id=$1 AND capture_batch_id=$2::uuid AND upload_group_id=$3::uuid AND deleted_at IS NULL`, scope.tenantID, f.CaptureBatchID, f.UploadGroupID).Scan(&registered, &completed, &decoded); err != nil {
 		return err
 	}
 	if registered != f.UploadGroupFileCount || completed != registered {
@@ -50,9 +54,21 @@ func (s *PostgresStore) finalizeUploadGroupTx(ctx context.Context, tx *sql.Tx, s
 		return err
 	}
 	state := uploadGroupStatus(pages, f.PagesPerStudent)
+	// 人工删页会改变后续每份答卷的边界。即使剩余页数恰能整除，也不能重新拼卷或恢复已删页。
+	if len(pages) != decoded {
+		state = "identity_conflict"
+	}
 	if state != "complete" {
-		_, err = tx.ExecContext(ctx, `UPDATE capture_page cp SET status='needs_review',page_identity=page_identity||jsonb_build_object('grouping_status',$4::text,'expected_pages',$5::int,'received_pages',$6::int,'missing_pages',$7::int),updated_at=now() FROM capture_file cf WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cf.tenant_id=cp.tenant_id AND cf.id=cp.capture_file_id AND cf.upload_group_id=$3::uuid AND cp.deleted_at IS NULL`, scope.tenantID, f.CaptureBatchID, f.UploadGroupID, state, f.PagesPerStudent, len(pages), (f.PagesPerStudent-len(pages)%f.PagesPerStudent)%f.PagesPerStudent)
+		_, err = tx.ExecContext(ctx, `UPDATE capture_page cp SET status='needs_review',
+ page_identity=page_identity||jsonb_build_object('grouping_status',$4::text,'expected_pages',$5::int,'received_pages',$6::int,'missing_pages',$7::int),updated_at=now()
+ FROM capture_file cf WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cf.tenant_id=cp.tenant_id AND cf.id=cp.capture_file_id
+ AND cf.capture_batch_id=cp.capture_batch_id AND cf.upload_group_id=$3::uuid AND cf.deleted_at IS NULL AND cp.deleted_at IS NULL AND cp.status<>'deleted'`,
+			scope.tenantID, f.CaptureBatchID, f.UploadGroupID, state, f.PagesPerStudent, len(pages), (f.PagesPerStudent-len(pages)%f.PagesPerStudent)%f.PagesPerStudent)
 		return err
+	}
+	// 只批写仍在等组的普通解码页。条码页要逐卷核对身份，共享旧页的历史数据沿用原迁移顺序。
+	if canBatchUploadGroup(pages, f.PagesPerStudent) {
+		return assignUploadGroupBatchTx(ctx, tx, scope, pages)
 	}
 	oldSubmissions := map[string]bool{}
 	for _, p := range pages {
@@ -73,29 +89,40 @@ func (s *PostgresStore) finalizeUploadGroupTx(ctx context.Context, tx *sql.Tx, s
 
 func loadUploadGroupPagesTx(ctx context.Context, tx *sql.Tx, scope decodedFileScope) ([]uploadGroupPage, error) {
 	f := scope.file
-	rows, err := tx.QueryContext(ctx, `SELECT cp.id::text,cp.submission_id::text,cp.submission_page_id::text,cp.capture_file_id::text,cp.decoded_file_asset_id::text,cp.source_index,
+	// 人工确认身份不会修改采集页。两种归组路径都要锁定答卷和页面，直到清理旧答卷。
+	// 人工操作可能先持行锁再等批次锁。此处已持批次锁，按上传顺序遇锁即退，允许重试。
+	// 人工发起的质检尚未回写 latest_quality_run_id 时，运行记录的复合外键也已固定原答卷。
+	rows, err := tx.QueryContext(ctx, `SELECT cp.id::text,cp.submission_id::text,cp.submission_page_id::text,cp.decoded_file_asset_id::text,
  COALESCE(cp.page_identity->>'sha256',''),COALESCE((cp.page_identity->>'width')::int,0),COALESCE((cp.page_identity->>'height')::int,0),COALESCE(cp.assigned_page_no,0),
  COALESCE(cp.barcode_student_id::text,''),COALESCE(cp.barcode_template_id::text,''),COALESCE(cp.sheet_serial::text,''),COALESCE(cp.page_identity->>'barcode_status','none'),
- cp.duplicate_of_page_id IS NOT NULL OR cp.manual_override<>'{}'::jsonb OR sp.latest_quality_run_id IS NOT NULL OR sp.quality_status<>'unchecked'
+ s.exam_id<>$4::uuid OR s.deleted_at IS NOT NULL OR s.student_id IS NOT NULL OR NULLIF(s.candidate_no,'') IS NOT NULL
+ OR s.identity_status<>'unassigned' OR s.identity_revision<>1 OR s.identity_evidence<>'{}' OR s.status<>'pages_uploaded' OR s.quality_status<>'unchecked'
+ OR cp.revision<>1 OR cp.duplicate_of_page_id IS NOT NULL OR cp.manual_override<>'{}'
+ OR sp.submission_id<>s.id OR sp.deleted_at IS NOT NULL OR sp.status<>'uploaded' OR sp.quality_override<>'{}'
+ OR sp.latest_quality_run_id IS NOT NULL OR sp.quality_status<>'unchecked'
+ OR EXISTS(SELECT 1 FROM submission_page_quality_run r WHERE r.tenant_id=sp.tenant_id AND r.submission_id=sp.submission_id AND r.submission_page_id=sp.id),
+ COALESCE((`+uploadGroupBatchEligibleSQL+`),false)
  FROM capture_page cp JOIN capture_file cf ON cf.tenant_id=cp.tenant_id AND cf.id=cp.capture_file_id
+ JOIN submission s ON s.tenant_id=cp.tenant_id AND s.id=cp.submission_id
  JOIN submission_page sp ON sp.tenant_id=cp.tenant_id AND sp.id=cp.submission_page_id
- WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cf.upload_group_id=$3::uuid AND cp.deleted_at IS NULL AND cp.status<>'deleted'
- ORDER BY cf.upload_group_file_index,cp.source_index`, scope.tenantID, f.CaptureBatchID, f.UploadGroupID)
+ WHERE cp.tenant_id=$1 AND cp.capture_batch_id=$2::uuid AND cf.capture_batch_id=cp.capture_batch_id
+ AND cf.upload_group_id=$3::uuid AND cf.deleted_at IS NULL AND cp.deleted_at IS NULL AND cp.status<>'deleted'
+ ORDER BY cf.upload_group_file_index,cp.source_index FOR UPDATE OF s,sp,cp NOWAIT`, scope.tenantID, f.CaptureBatchID, f.UploadGroupID, scope.examID)
 	if err != nil {
-		return nil, err
+		return nil, mapCaptureRowLockError(err)
 	}
 	defer rows.Close()
 	pages := []uploadGroupPage{}
 	for rows.Next() {
 		var p uploadGroupPage
-		if err = rows.Scan(&p.id, &p.submissionID, &p.pageID, &p.fileID, &p.assetID, &p.sourceIndex, &p.sha, &p.width, &p.height, &p.assignedPageNo, &p.studentID, &p.templateID, &p.sheetSerial, &p.barcodeStatus, &p.conflict); err != nil {
+		if err = rows.Scan(&p.id, &p.submissionID, &p.pageID, &p.assetID, &p.sha, &p.width, &p.height, &p.assignedPageNo,
+			&p.studentID, &p.templateID, &p.sheetSerial, &p.barcodeStatus, &p.conflict, &p.readyForBatch); err != nil {
 			return nil, err
 		}
 		pages = append(pages, p)
 	}
-	err = rows.Err()
-	if err != nil {
-		return nil, err
+	if err = rows.Err(); err != nil {
+		return nil, mapCaptureRowLockError(err)
 	}
 	return pages, nil
 }
