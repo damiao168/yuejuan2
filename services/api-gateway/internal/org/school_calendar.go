@@ -40,7 +40,7 @@ func schoolYearStart(localDate time.Time, startMonth time.Month) int {
 // 年级写入先锁定学校，再读取日历，以免等待锁期间浏览器看到的旧学年继续用于校验。
 func readSchoolCalendar(ctx context.Context, tx *sql.Tx, tenantID, schoolID string) (schoolCalendar, error) {
 	row := tx.QueryRowContext(ctx, `SELECT `+schoolCalendarFields+` FROM school`+schoolCalendarJoins+`
-WHERE school.tenant_id=$1 AND school.id::text=$2 AND school.deleted_at IS NULL`, tenantID, schoolID)
+WHERE school.tenant_id=$1 AND school.id=$2::uuid AND school.deleted_at IS NULL`, tenantID, schoolID)
 	var calendar schoolCalendar
 	err := row.Scan(&calendar.startMonth, &calendar.configuredYear, &calendar.localDate)
 	return calendar, err

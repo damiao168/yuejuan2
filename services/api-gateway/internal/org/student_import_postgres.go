@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 // ImportStudentsAtomic 只写学生主档与初始学籍，不刷新或修改任何考试考生快照。
@@ -19,7 +21,8 @@ func (s *PostgresStore) ImportStudentsAtomic(ctx context.Context, tenantID strin
 	classIDs := []string{}
 	classSeen := map[string]bool{}
 	for _, row := range input {
-		if !classSeen[row.Student.ClassID] {
+		// 非规范编号仍由逐行预检报错，不能让数组强转在校验前中断整个导入。
+		if !classSeen[row.Student.ClassID] && db.IsCanonicalUUID(row.Student.ClassID) {
 			classSeen[row.Student.ClassID] = true
 			classIDs = append(classIDs, row.Student.ClassID)
 		}
@@ -31,7 +34,7 @@ FROM school_class cls
 JOIN school school ON school.tenant_id=cls.tenant_id AND school.id=cls.school_id AND school.deleted_at IS NULL
 JOIN academic_year year ON year.tenant_id=cls.tenant_id AND year.id=cls.academic_year_id AND year.school_id=cls.school_id
 JOIN grade_cohort cohort ON cohort.tenant_id=cls.tenant_id AND cohort.id=cls.grade_cohort_id AND cohort.school_id=cls.school_id
-WHERE cls.tenant_id=$1 AND cls.id::text=ANY($2::text[]) AND cls.deleted_at IS NULL
+WHERE cls.tenant_id=$1 AND cls.id=ANY($2::uuid[]) AND cls.deleted_at IS NULL
 ORDER BY cls.id FOR SHARE OF cls`, tenantID, classIDs)
 	if err != nil {
 		return result, err

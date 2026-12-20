@@ -10,6 +10,7 @@ import (
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -106,8 +107,11 @@ func (s *PostgresStore) ListTenants(ctx context.Context, tenantID string, canLis
 		query += fmt.Sprintf(` AND (name ILIKE $%[1]d ESCAPE E'\\' OR code ILIKE $%[1]d ESCAPE E'\\')`, len(args))
 	}
 	if filter.CursorCode != "" && filter.CursorID != "" {
+		if !canonicalOrganizationID(filter.CursorID) {
+			return nil, pagination.ErrInvalidCursor
+		}
 		args = append(args, filter.CursorCode, filter.CursorID)
-		query += fmt.Sprintf(` AND (code > $%d OR (code = $%d AND id::text > $%d))`, len(args)-1, len(args)-1, len(args))
+		query += fmt.Sprintf(` AND (code > $%d OR (code = $%d AND id > $%d::uuid))`, len(args)-1, len(args)-1, len(args))
 	}
 	limit := filter.Limit
 	if limit <= 0 {
@@ -203,11 +207,15 @@ func scanSchoolProjection(row interface{ Scan(...any) error }) (School, error) {
 }
 
 func (s *PostgresStore) ListAcademicYears(ctx context.Context, tenantID, schoolID string) ([]AcademicYear, error) {
+	school, ok := db.OptionalCanonicalUUIDFilter(schoolID)
+	if !ok {
+		return []AcademicYear{}, nil
+	}
 	// 读取时标明有效学年，使接口随租户日历换年。表内的标记继续表示存量学校覆盖。
 	rows, err := s.db.QueryContext(ctx, `SELECT ay.id::text,ay.tenant_id::text,ay.school_id::text,ay.name,ay.start_year,ay.end_year,ay.starts_at::text,ay.ends_at::text,ay.status,`+schoolCalendarFields+`
 FROM academic_year ay
 JOIN school ON school.tenant_id=ay.tenant_id AND school.id=ay.school_id`+schoolCalendarJoins+`
-WHERE ay.tenant_id=$1 AND ay.deleted_at IS NULL AND ($2='' OR ay.school_id::text=$2) ORDER BY ay.start_year DESC`, tenantID, schoolID)
+WHERE ay.tenant_id=$1 AND ay.deleted_at IS NULL AND ($2::uuid IS NULL OR ay.school_id=$2::uuid) ORDER BY ay.start_year DESC`, tenantID, school)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +234,11 @@ WHERE ay.tenant_id=$1 AND ay.deleted_at IS NULL AND ($2='' OR ay.school_id::text
 }
 
 func (s *PostgresStore) ListGradeCohorts(ctx context.Context, tenantID, schoolID string) ([]GradeCohort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id::text,tenant_id::text,school_id::text,education_stage,entry_year,expected_graduation_year,name,status FROM grade_cohort WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2='' OR school_id::text=$2) ORDER BY entry_year DESC`, tenantID, schoolID)
+	school, ok := db.OptionalCanonicalUUIDFilter(schoolID)
+	if !ok {
+		return []GradeCohort{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id::text,tenant_id::text,school_id::text,education_stage,entry_year,expected_graduation_year,name,status FROM grade_cohort WHERE tenant_id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR school_id=$2::uuid) ORDER BY entry_year DESC`, tenantID, school)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +286,7 @@ func (s *PostgresStore) CreateGrade(ctx context.Context, tenantID string, input 
 	// 日期沿用本次校验的租户开学月；自动建立学年不设置 is_current，避免日历换年后继续锁定旧学年。
 	row := tx.QueryRowContext(ctx, `
 WITH parent_school AS (
-  SELECT id FROM school WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL
+  SELECT id FROM school WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL
 ), school_stage AS (
   UPDATE school target
   SET education_stages=(
@@ -343,6 +355,9 @@ func (s *PostgresStore) ListGrades(ctx context.Context, tenantID string, schoolI
 }
 
 func (s *PostgresStore) CreateClass(ctx context.Context, tenantID string, input Class) (Class, error) {
+	if !canonicalOrganizationID(input.SchoolID) || !canonicalOrganizationID(input.GradeID) {
+		return Class{}, ErrInvalidParent
+	}
 	// 创建与软删除共用父年级行锁，等待删除提交后重新检查 deleted_at。
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -351,7 +366,7 @@ func (s *PostgresStore) CreateClass(ctx context.Context, tenantID string, input 
 	defer tx.Rollback()
 	var cohortID string
 	// 与整届删除保持 cohort→grade 的锁顺序，避免跨年度班级插入和删除互相漏检。
-	err = tx.QueryRowContext(ctx, `SELECT cohort.id::text FROM grade_cohort cohort JOIN grade g ON g.tenant_id=cohort.tenant_id AND g.grade_cohort_id=cohort.id WHERE g.tenant_id=$1 AND g.id::text=$2 AND g.school_id::text=$3 AND g.deleted_at IS NULL FOR SHARE OF cohort`, tenantID, input.GradeID, input.SchoolID).Scan(&cohortID)
+	err = tx.QueryRowContext(ctx, `SELECT cohort.id::text FROM grade_cohort cohort JOIN grade g ON g.tenant_id=cohort.tenant_id AND g.grade_cohort_id=cohort.id WHERE g.tenant_id=$1 AND g.id=$2::uuid AND g.school_id=$3::uuid AND g.deleted_at IS NULL FOR SHARE OF cohort`, tenantID, input.GradeID, input.SchoolID).Scan(&cohortID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Class{}, ErrInvalidParent
 	}
@@ -360,10 +375,10 @@ func (s *PostgresStore) CreateClass(ctx context.Context, tenantID string, input 
 	}
 	row := tx.QueryRowContext(ctx, `
 WITH parent_school AS (
-  SELECT id FROM school WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+  SELECT id FROM school WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 ),
 parent_grade AS (
-  SELECT id,academic_year_id,grade_cohort_id FROM grade WHERE tenant_id = $1 AND id::text = $3 AND school_id::text = $2 AND deleted_at IS NULL FOR SHARE
+  SELECT id,academic_year_id,grade_cohort_id FROM grade WHERE tenant_id = $1 AND id = $3::uuid AND school_id = $2::uuid AND deleted_at IS NULL FOR SHARE
 )
 INSERT INTO school_class (tenant_id,school_id,grade_id,academic_year_id,grade_cohort_id,class_no,name,code,status)
 SELECT $1,parent_school.id,parent_grade.id,parent_grade.academic_year_id,parent_grade.grade_cohort_id,NULLIF($7,0),$4,$5,COALESCE(NULLIF($6,''),'active')
@@ -419,17 +434,20 @@ type studentQueryer interface {
 }
 
 func createStudentRecord(ctx context.Context, query studentQueryer, tenantID string, input Student) (Student, error) {
+	if !canonicalOrganizationID(input.SchoolID) || !canonicalOrganizationID(input.ClassID) {
+		return Student{}, ErrInvalidParent
+	}
 	// 低层名册入口供内部数据准备使用；HTTP 新增通过外层事务同时开通账号。
 	// 锁住目标班级直到学生和初始学籍一并提交，防止空班删除漏过新学生。
 	row := query.QueryRowContext(ctx, `
 WITH parent_school AS (
-  SELECT id FROM school WHERE tenant_id = $1 AND id::text = $2 AND deleted_at IS NULL
+  SELECT id FROM school WHERE tenant_id = $1 AND id = $2::uuid AND deleted_at IS NULL
 ),
 parent_class AS (
   SELECT cls.id,cls.academic_year_id,cls.grade_cohort_id,cohort.entry_year,year.starts_at
   FROM (
     SELECT id,tenant_id,academic_year_id,grade_cohort_id
-    FROM school_class WHERE tenant_id = $1 AND id::text = $3 AND school_id::text = $2 AND deleted_at IS NULL FOR SHARE
+    FROM school_class WHERE tenant_id = $1 AND id = $3::uuid AND school_id = $2::uuid AND deleted_at IS NULL FOR SHARE
   ) cls
   JOIN grade_cohort cohort ON cohort.tenant_id=cls.tenant_id AND cohort.id=cls.grade_cohort_id
   JOIN academic_year year ON year.tenant_id=cls.tenant_id AND year.id=cls.academic_year_id
@@ -468,13 +486,27 @@ func postgresConstraint(err error, code string, constraint string) bool {
 }
 
 func (s *PostgresStore) ListStudents(ctx context.Context, tenantID string, filter StudentListFilter) ([]Student, error) {
+	class, valid := db.OptionalCanonicalUUIDFilter(filter.ClassID)
+	if !valid {
+		return []Student{}, nil
+	}
+	cursor, valid := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !valid {
+		return nil, pagination.ErrInvalidCursor
+	}
+	// 本人和所授权班级为并集。无效的本人编号只能令本人分支失效，不能扩大班级范围。
+	student, valid := db.OptionalCanonicalUUIDFilter(filter.StudentID)
+	if !valid {
+		student = nil
+	}
+
 	// 当前在读关系优先于存档学年；跨年转班后不能因为旧学年仍标为 current 而回显已转出的班级。
 	query := studentProjectionSQL + ` WHERE st.tenant_id=$1 AND st.deleted_at IS NULL
-  AND ($2='' OR current_enrollment.class_id::text=$2)
+  AND ($2::uuid IS NULL OR current_enrollment.class_id=$2::uuid)
   AND ($3='' OR st.student_no ILIKE '%'||$3||'%' ESCAPE E'\\' OR st.name ILIKE '%'||$3||'%' ESCAPE E'\\')
-  AND ($5='' OR st.student_no>$4 OR (st.student_no=$4 AND st.id::text>$5))
-  AND (NOT $6 OR current_enrollment.class_id::text = ANY(string_to_array($7, ',')) OR ($8<>'' AND st.id::text=$8))`
-	args := []any{tenantID, filter.ClassID, db.EscapeLikePattern(filter.Query), filter.CursorStudentNo, filter.CursorID, filter.RestrictClasses, strings.Join(filter.ClassIDs, ","), filter.StudentID}
+  AND ($5::uuid IS NULL OR (st.student_no,st.id)>($4,$5::uuid))
+  AND (NOT $6 OR current_enrollment.class_id = ANY($7::uuid[]) OR st.id=$8::uuid)`
+	args := []any{tenantID, class, db.EscapeLikePattern(filter.Query), filter.CursorStudentNo, cursor, filter.RestrictClasses, db.CanonicalUUIDFilters(filter.ClassIDs), student}
 	if len(filter.StudentIDs) > 0 {
 		placeholders := make([]string, len(filter.StudentIDs))
 		for index, id := range filter.StudentIDs {
@@ -484,7 +516,7 @@ func (s *PostgresStore) ListStudents(ctx context.Context, tenantID string, filte
 		query += ` AND st.id IN (` + strings.Join(placeholders, ",") + `)`
 	}
 	args = append(args, filter.Limit)
-	query += fmt.Sprintf(" ORDER BY st.student_no ASC, st.id::text ASC LIMIT NULLIF($%d, 0)", len(args))
+	query += fmt.Sprintf(" ORDER BY st.student_no ASC, st.id ASC LIMIT NULLIF($%d, 0)", len(args))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

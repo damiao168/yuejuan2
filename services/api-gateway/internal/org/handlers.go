@@ -96,6 +96,10 @@ func (h *Handler) ListTenants(w http.ResponseWriter, r *http.Request) {
 		filter.CursorCode, filter.CursorID = cursor[0], cursor[1]
 	}
 	out, err := h.store.ListTenants(r.Context(), user.TenantID, canListAll, filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "tenant_list_failed", "failed to list tenants")
 		return
@@ -409,6 +413,10 @@ func (h *Handler) ListStudents(w http.ResponseWriter, r *http.Request) {
 		filter.CursorStudentNo, filter.CursorID = parts[0], parts[1]
 	}
 	out, err := h.store.ListStudents(r.Context(), user.TenantID, filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", "cursor is invalid")
+		return
+	}
 	if err != nil {
 		httpx.Error(w, r, http.StatusInternalServerError, "student_list_failed", "failed to list students")
 		return

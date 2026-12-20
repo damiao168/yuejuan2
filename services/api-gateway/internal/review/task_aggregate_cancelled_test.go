@@ -16,7 +16,7 @@ func TestTaskAggregatesKeepCancelledHistoryOutsideRemainingWork(t *testing.T) {
 	}
 	postgres, script := openReviewBatch34Store(t, []reviewBatch34Step{{
 		name: "all status aggregate", fragment: "GROUP BY status, assigned_to", columns: 3,
-		args: []any{"tenant", "", "", "", "tenant", "", "", "", "", "", false, "", ""}, rows: rows,
+		args: []any{"tenant", "", "", "", "tenant", []string{}, []string{}, nil, []string{}, "", false, "", ""}, rows: rows,
 	}})
 	for _, store := range []Store{memory, postgres} {
 		result, err := store.AggregateTasks(context.Background(), "tenant", ListFilter{})

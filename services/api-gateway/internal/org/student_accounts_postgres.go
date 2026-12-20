@@ -43,7 +43,10 @@ func scanStudentProjection(row studentRowScanner) (Student, error) {
 }
 
 func readStudentProjection(ctx context.Context, query studentQueryer, tenantID, studentID string) (Student, error) {
-	return scanStudentProjection(query.QueryRowContext(ctx, studentProjectionSQL+` WHERE st.tenant_id=$1 AND st.id::text=$2 AND st.deleted_at IS NULL`, tenantID, studentID))
+	if !canonicalOrganizationID(studentID) {
+		return Student{}, ErrNotFound
+	}
+	return scanStudentProjection(query.QueryRowContext(ctx, studentProjectionSQL+` WHERE st.tenant_id=$1 AND st.id=$2::uuid AND st.deleted_at IS NULL`, tenantID, studentID))
 }
 
 // CreateStudentWithAccount 的任一步失败都会回滚名册、初始学籍和账户，不留下没有登录凭据的新增学生。
@@ -143,7 +146,10 @@ func studentHasLegacyAccount(ctx context.Context, tx *sql.Tx, tenantID, studentI
 }
 
 func lockStudentAccountIdentity(ctx context.Context, tx *sql.Tx, tenantID, studentID string) (studentNo, name, status string, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT student_no,name,status FROM student WHERE tenant_id=$1 AND id::text=$2 AND deleted_at IS NULL FOR UPDATE`, tenantID, studentID).Scan(&studentNo, &name, &status)
+	if !canonicalOrganizationID(studentID) {
+		return "", "", "", ErrNotFound
+	}
+	err = tx.QueryRowContext(ctx, `SELECT student_no,name,status FROM student WHERE tenant_id=$1 AND id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, tenantID, studentID).Scan(&studentNo, &name, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -179,7 +185,7 @@ func syncStudentLoginAccount(ctx context.Context, tx *sql.Tx, tenantID, studentI
 	rows, err := tx.QueryContext(ctx, `UPDATE app_user account SET display_name=st.name,
   status=CASE WHEN $3 THEN CASE WHEN st.status='active' THEN 'active' ELSE 'disabled' END ELSE account.status END,
   security_epoch=account.security_epoch+CASE WHEN $4 THEN 1 ELSE 0 END,updated_at=now()
-FROM student st WHERE st.tenant_id=$1 AND st.id::text=$2 AND account.tenant_id=st.tenant_id AND account.student_id=st.id AND account.deleted_at IS NULL
+FROM student st WHERE st.tenant_id=$1 AND st.id=$2::uuid AND account.tenant_id=st.tenant_id AND account.student_id=st.id AND account.deleted_at IS NULL
 RETURNING account.id::text`, tenantID, studentID, statusChanged, identityChanged)
 	if err != nil {
 		return err

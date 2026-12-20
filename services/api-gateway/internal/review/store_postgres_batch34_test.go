@@ -248,6 +248,14 @@ func (reviewBatch34Driver) Open(string) (driver.Conn, error) {
 
 type reviewBatch34Conn struct{ script *reviewBatch34Script }
 
+// pgx 接受 UUID 数组的字符串切片，脚本保留切片内容逐项比对，其余参数仍走标准转换。
+func (*reviewBatch34Conn) CheckNamedValue(arg *driver.NamedValue) error {
+	if _, ok := arg.Value.([]string); ok {
+		return nil
+	}
+	return driver.ErrSkip
+}
+
 func (*reviewBatch34Conn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("prepare is outside this fixture")
 }

@@ -77,6 +77,10 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 		filter.AssignedTo = user.ID
 	}
 	tasks, err := h.store.ListTasks(r.Context(), user.TenantID, filter)
+	if errors.Is(err, pagination.ErrInvalidCursor) {
+		httpx.Error(w, r, http.StatusBadRequest, "invalid_pagination", invalidCursorMessage)
+		return
+	}
 	if err != nil {
 		writeStoreError(w, r, err)
 		return

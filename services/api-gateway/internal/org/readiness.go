@@ -3,7 +3,8 @@ package org
 import (
 	"context"
 	"slices"
-	"strings"
+
+	"edugrade-enterprise/services/api-gateway/internal/db"
 )
 
 type OnboardingReadinessSummary struct {
@@ -35,7 +36,7 @@ WITH allowed_school AS (
   SELECT id
   FROM school
   WHERE tenant_id = $1::uuid AND deleted_at IS NULL AND status = 'active'
-    AND ($2 OR id::text = ANY(string_to_array($3, ',')))
+    AND ($2 OR id = ANY($3::uuid[]))
 )
 SELECT
   EXISTS (SELECT 1 FROM allowed_school),
@@ -50,7 +51,7 @@ SELECT
     SELECT 1 FROM student st JOIN allowed_school s ON s.id = st.school_id
     WHERE st.tenant_id = $1::uuid AND st.deleted_at IS NULL AND st.status = 'active'
   )
-`, tenantID, tenantWide, strings.Join(schoolIDs, ",")).Scan(&summary.HasSchool, &summary.HasTeachingStructure, &summary.HasStudents)
+`, tenantID, tenantWide, db.CanonicalUUIDFilters(schoolIDs)).Scan(&summary.HasSchool, &summary.HasTeachingStructure, &summary.HasStudents)
 	return summary, err
 }
 

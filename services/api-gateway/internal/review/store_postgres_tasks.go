@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"edugrade-enterprise/services/api-gateway/internal/db"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 	"edugrade-enterprise/services/api-gateway/internal/workflowactors"
 	"github.com/google/uuid"
 )
@@ -45,6 +46,12 @@ func (s *PostgresStore) CreateTask(ctx context.Context, tenantID string, actorID
 	return task, tx.Commit()
 }
 
+// 任务列表与汇总使用相同的授权参数。无效的受派人不匹配未分派任务，显式任务授权仍独立生效。
+func reviewTaskScopeIDs(filter ListFilter) (schools, exams []string, actor any, tasks []string) {
+	return db.CanonicalUUIDFilters(filter.ScopeSchoolIDs), db.CanonicalUUIDFilters(filter.ScopeExamIDs),
+		reviewStatisticsUUID(filter.ScopeActorID), db.CanonicalUUIDFilters(filter.ScopeTaskIDs)
+}
+
 func (s *PostgresStore) ListTasks(ctx context.Context, tenantID string, filter ListFilter) ([]ReviewTask, error) {
 	if !validOptionalReviewIDs(filter.ExamID, filter.QuestionID, filter.AssignedTo) {
 		return []ReviewTask{}, nil
@@ -53,6 +60,11 @@ func (s *PostgresStore) ListTasks(ctx context.Context, tenantID string, filter L
 	if scopeMode == "" {
 		scopeMode = "tenant" // 兼容旧版的存储调用方受租户作用域限制。
 	}
+	cursor, valid := db.OptionalCanonicalUUIDFilter(filter.CursorID)
+	if !valid {
+		return nil, pagination.ErrInvalidCursor
+	}
+	schools, exams, actor, tasks := reviewTaskScopeIDs(filter)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+reviewTaskColumns+`
 FROM review_task
@@ -67,19 +79,18 @@ WHERE tenant_id = $1
   AND ($17 = '' OR EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id=review_task.tenant_id AND e.id=review_task.exam_id AND e.subject=$17))
   AND ($16 = '' OR strpos(lower(concat_ws(' ',id::text,submission_id::text,anonymous_code,question_no,source,
     (SELECT concat_ws(' ',e.name,e.subject) FROM exam e WHERE e.tenant_id=review_task.tenant_id AND e.id=review_task.exam_id))),lower($16)) > 0)
-  AND ($7 = '' OR priority < $5 OR (priority = $5 AND (created_at > $6 OR (created_at = $6 AND id::text > $7))))
+  AND ($7::uuid IS NULL OR priority < $5 OR (priority = $5 AND (created_at,id) > ($6,$7::uuid)))
   AND (
     $9 IN ('platform', 'tenant')
-    OR ($9 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id::text = ANY(string_to_array(NULLIF($10, ''), ','))))
-    OR ($9 = 'class' AND exam_id::text = ANY(string_to_array(NULLIF($11, ''), ',')))
-    OR ($9 = 'assigned' AND (assigned_to::text = $12 OR id::text = ANY(string_to_array(NULLIF($13, ''), ','))))
+    OR ($9 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id = ANY($10::uuid[])))
+    OR ($9 = 'class' AND exam_id = ANY($11::uuid[]))
+    OR ($9 = 'assigned' AND (assigned_to = $12::uuid OR id = ANY($13::uuid[])))
   )
-ORDER BY priority DESC, created_at ASC, id::text ASC
+ORDER BY priority DESC, created_at ASC, id ASC
 LIMIT NULLIF($8, 0)
 `, tenantID, filter.Status, filter.AssignedTo, filter.ExamID,
-		filter.CursorPriority, filter.CursorCreatedAt, filter.CursorID, filter.Limit,
-		scopeMode, strings.Join(filter.ScopeSchoolIDs, ","), strings.Join(filter.ScopeExamIDs, ","),
-		filter.ScopeActorID, strings.Join(filter.ScopeTaskIDs, ","), filter.QuestionID, filter.Unassigned, strings.TrimSpace(filter.Q), filter.Subject)
+		filter.CursorPriority, filter.CursorCreatedAt, cursor, filter.Limit,
+		scopeMode, schools, exams, actor, tasks, filter.QuestionID, filter.Unassigned, strings.TrimSpace(filter.Q), filter.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +124,7 @@ func (s *PostgresStore) AggregateTasks(ctx context.Context, tenantID string, fil
 	if scopeMode == "" {
 		scopeMode = "tenant"
 	}
+	schools, exams, actor, tasks := reviewTaskScopeIDs(filter)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT status, COALESCE(assigned_to::text, ''), count(*)::int
 FROM review_task
@@ -129,14 +141,13 @@ WHERE tenant_id = $1
     (SELECT concat_ws(' ',e.name,e.subject) FROM exam e WHERE e.tenant_id=review_task.tenant_id AND e.id=review_task.exam_id))),lower($12)) > 0)
   AND (
     $5 IN ('platform', 'tenant')
-    OR ($5 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id::text = ANY(string_to_array(NULLIF($6, ''), ','))))
-    OR ($5 = 'class' AND exam_id::text = ANY(string_to_array(NULLIF($7, ''), ',')))
-    OR ($5 = 'assigned' AND (assigned_to::text = $8 OR id::text = ANY(string_to_array(NULLIF($9, ''), ','))))
+    OR ($5 = 'school' AND EXISTS (SELECT 1 FROM exam e WHERE e.tenant_id = review_task.tenant_id AND e.id = review_task.exam_id AND e.school_id = ANY($6::uuid[])))
+    OR ($5 = 'class' AND exam_id = ANY($7::uuid[]))
+    OR ($5 = 'assigned' AND (assigned_to = $8::uuid OR id = ANY($9::uuid[])))
   )
 GROUP BY status, assigned_to
 `, tenantID, filter.Status, filter.AssignedTo, filter.ExamID,
-		scopeMode, strings.Join(filter.ScopeSchoolIDs, ","), strings.Join(filter.ScopeExamIDs, ","),
-		filter.ScopeActorID, strings.Join(filter.ScopeTaskIDs, ","), filter.QuestionID, filter.Unassigned, strings.TrimSpace(filter.Q), filter.Subject)
+		scopeMode, schools, exams, actor, tasks, filter.QuestionID, filter.Unassigned, strings.TrimSpace(filter.Q), filter.Subject)
 	if err != nil {
 		return TaskAggregate{}, err
 	}

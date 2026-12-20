@@ -7,11 +7,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"edugrade-enterprise/services/api-gateway/internal/auth"
+	"edugrade-enterprise/services/api-gateway/internal/pagination"
 )
+
+func TestReviewListRejectsMalformedUUIDInsideCursor(t *testing.T) {
+	h := NewHandler(NewPostgresStore(nil), nil, nil, nil)
+	cursor := pagination.EncodeParts("3", "2026-12-20T08:15:00Z", "invalid-task")
+	req := httptest.NewRequestWithContext(auth.WithUser(t.Context(), auth.User{TenantID: auth.PlatformTenantID}), http.MethodGet, "/api/v1/review-tasks?cursor="+cursor, nil)
+	rec := httptest.NewRecorder()
+	h.ListTasks(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_pagination") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
 
 func TestTaskAggregateAndCursorCover120TasksAcrossAssignments(t *testing.T) {
 	store := NewMemoryStore()

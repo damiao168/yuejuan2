@@ -147,41 +147,6 @@
   "ocr/store_postgres.go": {
     "id :: text @6c39c6739414c999": 1
   },
-  "org/patch_postgres.go": {
-    "g . id :: text @cd47269c9f608f34": 1,
-    "id :: text @5b5ff28847aadc85": 1,
-    "id :: text @93b61d991eff9162": 1,
-    "id :: text @97966a14f31b896c": 1,
-    "id :: text @d56d7529d5de05c5": 1
-  },
-  "org/readiness.go": {
-    "id :: text @1b5653dd50fda74d": 1
-  },
-  "org/school_calendar.go": {
-    "school . id :: text @5c72224b066a4eb9": 1
-  },
-  "org/store_postgres.go": {
-    "ay . school_id :: text @58e2d25335fe1f07": 1,
-    "current_enrollment . class_id :: text @6efe4be8d251d7df": 2,
-    "g . id :: text @aa1e28b8a93e0493": 1,
-    "g . school_id :: text @aa1e28b8a93e0493": 1,
-    "id :: text @48f7feb67eac5c8a": 1,
-    "id :: text @6e3d6cced3d6c5cb": 1,
-    "id :: text @ad7f27a04fa36161": 2,
-    "id :: text @de8b4024c1259a84": 2,
-    "school_id :: text @ad7f27a04fa36161": 1,
-    "school_id :: text @b6ed25ef4bb26eab": 1,
-    "school_id :: text @de8b4024c1259a84": 1,
-    "st . id :: text @6efe4be8d251d7df": 2
-  },
-  "org/student_accounts_postgres.go": {
-    "id :: text @7938fe6f878d3df0": 1,
-    "st . id :: text @276ab0830494ffcc": 1,
-    "st . id :: text @74464ec342b12bd7": 1
-  },
-  "org/student_import_postgres.go": {
-    "cls . id :: text @0033ef22e22dddf4": 1
-  },
   "processing/store_postgres.go": {
     "e . exam_id :: text @a7b3838e1fa7c554": 1,
     "e . id :: text @a7b3838e1fa7c554": 1,
@@ -216,16 +181,6 @@
   "review/store_postgres_context.go": {
     "basis_run . input_version_id :: text @9cb836848bda3424": 1,
     "seg . id :: text @9cb836848bda3424": 1
-  },
-  "review/store_postgres_tasks.go": {
-    "assigned_to :: text @669b04e63e81a7f6": 1,
-    "assigned_to :: text @a2a755969e27edde": 1,
-    "e . school_id :: text @669b04e63e81a7f6": 1,
-    "e . school_id :: text @a2a755969e27edde": 1,
-    "exam_id :: text @669b04e63e81a7f6": 1,
-    "exam_id :: text @a2a755969e27edde": 1,
-    "id :: text @669b04e63e81a7f6": 2,
-    "id :: text @a2a755969e27edde": 1
   },
   "reviewbookmark/store_postgres_list.go": {
     "exam_id :: text @642fb4b30b817fa3": 1,
