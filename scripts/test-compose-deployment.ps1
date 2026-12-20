@@ -4,11 +4,13 @@ $repo = Split-Path -Parent $PSScriptRoot
 $compose = Join-Path $repo 'infra/docker-compose/docker-compose.yml'
 $preflight = Join-Path $repo 'infra/docker-compose/scripts/preflight.ps1'
 $sample = Get-Content -LiteralPath (Join-Path $repo 'infra/docker-compose/.env.example') -Raw
-# 操作人员必须提供模型密钥；这里使用合成值进入
-# 数据库配置检查，不读取本地部署密钥。
-$sample = $sample -replace '(?m)^EDUGRADE_GRADING_MODEL_API_KEY=.*$', 'EDUGRADE_GRADING_MODEL_API_KEY=synthetic-deployment-test-key'
 $sample = $sample -replace '(?m)^EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY=.*$', 'EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY=synthetic-model-encryption-key-32-chars'
 $sample = $sample -replace '(?m)^EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY=.*$', 'EDUGRADE_REVIEW_EVIDENCE_HMAC_KEY=synthetic-independent-evidence-key-32-chars'
+# 全局阅卷配置必须成组提供。先保留只填密钥的反例，再用合成地址和模型进入后续检查。
+$keyOnly = $sample -replace '(?m)^EDUGRADE_GRADING_MODEL_API_KEY=.*$', 'EDUGRADE_GRADING_MODEL_API_KEY=synthetic-deployment-test-key'
+$sample = $keyOnly -replace '(?m)^EDUGRADE_GRADING_MODEL_BASE_URL=.*$', 'EDUGRADE_GRADING_MODEL_BASE_URL=https://models.example.invalid/v1'
+$sample = $sample -replace '(?m)^EDUGRADE_GRADING_MODEL_NAME=.*$', 'EDUGRADE_GRADING_MODEL_NAME=synthetic-vision'
+$sample = $sample -replace '(?m)^EDUGRADE_AI_MODEL_VERSION=.*$', 'EDUGRADE_AI_MODEL_VERSION=synthetic-managed-vision'
 $testEnv = [IO.Path]::GetTempFileName()
 $redactionMarker = 'synthetic-credential-that-must-not-appear'
 $dockerDirectory = Join-Path ([IO.Path]::GetTempPath()) ('edugrade-deployment-preflight-' + [guid]::NewGuid().ToString('N'))
@@ -44,6 +46,7 @@ try {
     $env:PATH = $dockerDirectory + [IO.Path]::PathSeparator + $previousPath
     $env:EDUGRADE_TEST_DOCKER_LOG = $dockerLog
     $env:EDUGRADE_TEST_DOCKER_FAILURE = 'version'
+    Assert-Preflight $keyOnly 'Global grading API configuration is incomplete' 0
     Assert-Preflight ($sample -replace '(?m)^EDUGRADE_TRUSTED_PROXY_CIDRS=.*$', 'EDUGRADE_TRUSTED_PROXY_CIDRS=172.30.24.0/24') 'must match the fixed nginx IPv4 address' 0
     Assert-Preflight ($sample -replace '(?m)^EDUGRADE_COMPOSE_SUBNET=.*$', 'EDUGRADE_COMPOSE_SUBNET=172.31.24.0/24') 'nginx IPv4 address must be inside' 0
     Assert-Preflight ($sample -replace '(?m)^EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY=.*$', 'EDUGRADE_MODEL_CREDENTIAL_MASTER_KEY=edugrade-local-model-credential-key-change-before-production') 'must be a unique secret' 0

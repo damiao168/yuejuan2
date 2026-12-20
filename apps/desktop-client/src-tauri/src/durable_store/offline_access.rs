@@ -96,7 +96,7 @@ pub(crate) fn authorize(
             }
             crate::desktop_accounts::open(&app)?.write_grant(&access)
         })?;
-        return Ok(access);
+        Ok(access)
     }
     #[cfg(not(windows))]
     {
@@ -111,12 +111,12 @@ pub(crate) fn unlock(
 ) -> Result<(String, OfflineAccess), String> {
     #[cfg(windows)]
     {
-        return bind_offline_scope(scope.key()?, || {
+        bind_offline_scope(scope.key()?, || {
             let access = crate::desktop_accounts::open(&app)?
                 .read_grant(&scope)?
                 .ok_or("所选账号没有有效本机离线授权，请先联网登录并启用。")?;
             Ok((access.validate_at(Utc::now())?, access))
-        });
+        })
     }
     #[cfg(not(windows))]
     {
@@ -133,7 +133,7 @@ pub(crate) fn revoke(
     #[cfg(windows)]
     {
         let delete = || crate::desktop_accounts::open(&app)?.delete_grant(&scope);
-        return match session_id {
+        match session_id {
             Some(id) => with_session(&id, || {
                 if active_scope_path_component()? != scope.key()? {
                     return Err("登录身份已变化，未撤销本机离线授权。".into());
@@ -141,7 +141,7 @@ pub(crate) fn revoke(
                 delete()
             }),
             None => with_operation(delete),
-        };
+        }
     }
     #[cfg(not(windows))]
     {

@@ -175,6 +175,25 @@ func maintenanceRLSFixturePool(t *testing.T, adminDB *sql.DB, dsn string) *sql.D
 
 func openRLSFixturePool(t *testing.T, adminDB *sql.DB, dsn string, open func(config.PostgresConfig, ...database.QueryObserver) (*sql.DB, func() error, error)) *sql.DB {
 	t.Helper()
+	dsn = restrictedRuntimeFixtureDSN(t, adminDB, dsn)
+	db, closeDB, err := open(config.PostgresConfig{
+		DSN: dsn, TenantRLSEnabled: true, MaxOpenConns: 1, MaxIdleConns: 1,
+		StatementTimeout: 30 * time.Second, LockTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal("open panel RLS test database")
+	}
+	t.Cleanup(func() {
+		if err := closeDB(); err != nil {
+			t.Errorf("close panel RLS test database: %v", err)
+		}
+	})
+	return db
+}
+
+// 连接到夹具实际创建的隔离库。网关和命令行必须使用同一类无绕过权限的登录角色。
+func restrictedRuntimeFixtureDSN(t *testing.T, adminDB *sql.DB, dsn string) string {
+	t.Helper()
 	roleName := "e2e_panel_rls_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quotedRole := pgx.Identifier{roleName}.Sanitize()
 	password := "Rls" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -198,17 +217,5 @@ func openRLSFixturePool(t *testing.T, adminDB *sql.DB, dsn string, open func(con
 		t.Fatal("parse panel RLS test database URL")
 	}
 	parsed.Path, parsed.User = "/"+databaseName, url.UserPassword(roleName, password)
-	db, closeDB, err := open(config.PostgresConfig{
-		DSN: parsed.String(), TenantRLSEnabled: true, MaxOpenConns: 1, MaxIdleConns: 1,
-		StatementTimeout: 30 * time.Second, LockTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal("open panel RLS test database")
-	}
-	t.Cleanup(func() {
-		if err := closeDB(); err != nil {
-			t.Errorf("close panel RLS test database: %v", err)
-		}
-	})
-	return db
+	return parsed.String()
 }

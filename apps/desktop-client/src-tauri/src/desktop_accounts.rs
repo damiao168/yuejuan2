@@ -90,12 +90,12 @@ pub(crate) fn save_desktop_credentials(
     {
         credentials.validate()?;
         let key = scope.key()?;
-        return crate::durable_store::paths::with_online_session(&session_id, || {
+        crate::durable_store::paths::with_online_session(&session_id, || {
             if key != crate::durable_store::paths::active_scope_path_component()? {
                 return Err("登录身份已变化，未保存系统凭据。".into());
             }
             windows::open(&app)?.save_login(&scope, &credentials, migrate_legacy)
-        });
+        })
     }
     #[cfg(not(windows))]
     {
@@ -114,7 +114,7 @@ pub(crate) fn delete_desktop_credentials(
     #[cfg(windows)]
     {
         use crate::durable_store::paths::{active_scope_path_component, with_online_session};
-        return match (session_id, verified_credentials) {
+        match (session_id, verified_credentials) {
             (Some(session_id), verified_credentials) => with_online_session(&session_id, || {
                 let AccountReference::Scoped(ref scope) = account else {
                     return Err("未提供当前登录账号的作用域。".into());
@@ -126,7 +126,7 @@ pub(crate) fn delete_desktop_credentials(
             }),
             (None, None) => windows::open(&app)?.delete_login(&account, None),
             (None, Some(_)) => Err("清除旧版凭据需要当前在线会话。".into()),
-        };
+        }
     }
     #[cfg(not(windows))]
     {

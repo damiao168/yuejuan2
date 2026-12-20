@@ -150,13 +150,7 @@ func e2eCreateRestartedPaperParseExecutor(t *testing.T, recovery paperParseRecov
 	// 构造新服务和执行器，模拟网关进程在 OCR 回调提交之后、解析开始之前重启。
 	// OCR 回执含原图。重启后解析器要在本次租约的租户下重新取得受管模型，测试配置只发送给本地 HTTP 桩。
 	restartedService := paper.NewDocumentImportService(store, fileStore, objectStore, parserURL, strings.Repeat("t", 32), time.Minute).
-		WithModelResolver(func(call context.Context, tenant string) (*paper.DocumentModelConfig, error) {
-			if scope, ok := dbpool.TenantFromContext(call); !ok || scope != tenantID || tenant != tenantID {
-				return nil, errors.New("restarted parser did not bind the claimed tenant")
-			}
-			return &paper.DocumentModelConfig{AdapterType: "openai_compatible", BaseURL: "https://ocr-recovery.invalid/v1",
-				APIKey: "synthetic-test-token", ModelName: recoveryVisionModel, ModelVersion: "v1"}, nil
-		})
+		WithModelResolver(recoveryVisionResolver(tenantID))
 	executor, executorErr := paper.NewParseTaskExecutor(restartedService, runtimeStore, time.Minute)
 	if executorErr != nil {
 		t.Fatalf("create restarted parse executor: %v", executorErr)
@@ -216,4 +210,15 @@ func e2eRollbackAndRecoverPaperParseCommit(t *testing.T, recovery paperParseReco
 		t.Fatalf("recovered parse did not persist one candidate: %#v err=%v", recovered, getErr)
 	}
 	return recovered
+}
+
+// 模拟学校受管视觉配置。执行器从维护池领取任务后必须先切换到该校。
+func recoveryVisionResolver(tenantID string) func(context.Context, string) (*paper.DocumentModelConfig, error) {
+	return func(call context.Context, tenant string) (*paper.DocumentModelConfig, error) {
+		if scope, ok := dbpool.TenantFromContext(call); !ok || scope != tenantID || tenant != tenantID {
+			return nil, errors.New("restarted parser did not bind the claimed tenant")
+		}
+		return &paper.DocumentModelConfig{AdapterType: "openai_compatible", BaseURL: "https://ocr-recovery.invalid/v1",
+			APIKey: "synthetic-test-token", ModelName: recoveryVisionModel, ModelVersion: "v1"}, nil
+	}
 }

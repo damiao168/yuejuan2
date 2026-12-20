@@ -2,7 +2,6 @@ package server
 
 import (
 	"io"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -10,35 +9,24 @@ import (
 	"edugrade-enterprise/services/api-gateway/internal/config"
 	"edugrade-enterprise/services/api-gateway/internal/db"
 	"edugrade-enterprise/services/api-gateway/internal/logger"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 func TestInfrastructureMaintenancePoolsPostgres(t *testing.T) {
-	admin := backendRemediationPostgres(t)
+	dsn := strings.TrimSpace(os.Getenv("EDUGRADE_E2E_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("EDUGRADE_E2E_DATABASE_URL is required")
+	}
+	// 仅在隔离库内把已提交的 E2E 迁移记录映射为启动预检所读的列，不预填期望版本。
+	admin := e2eOpenPostgresTestDB(t, dsn)
+	e2eApplyPostgresMigrations(t, admin)
+	if _, err := admin.ExecContext(t.Context(), `CREATE VIEW schema_migration AS SELECT name AS filename FROM edugrade_e2e_applied_migration;
+       GRANT SELECT ON schema_migration TO edugrade_tenant_runtime`); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
-	login := "maintenance_pool_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	role := pgx.Identifier{login}.Sanitize()
-	password := uuid.NewString()
-	// 以非超级用户装配正式连接池。每次只创建和清理本用例的登录角色。
-	if _, err := admin.ExecContext(ctx, `CREATE ROLE `+role+` LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '`+password+`'`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec(`DROP ROLE ` + role); err != nil {
-			t.Errorf("clean maintenance pool login: %v", err)
-		}
-	})
-	if _, err := admin.ExecContext(ctx, `GRANT edugrade_tenant_runtime TO `+role); err != nil {
-		t.Fatal(err)
-	}
-	dsn, err := url.Parse(strings.TrimSpace(os.Getenv("EDUGRADE_E2E_DATABASE_URL")))
-	if err != nil || dsn.Host == "" {
-		t.Fatal("maintenance pool fixture requires a PostgreSQL URL")
-	}
-	dsn.User = url.UserPassword(login, password)
+	runtimeDSN := restrictedRuntimeFixtureDSN(t, admin, dsn)
 	cfg := config.Config{
-		Postgres: config.PostgresConfig{DSN: dsn.String(), TenantRLSEnabled: true, MaxOpenConns: 10, MaxIdleConns: 5},
+		Postgres: config.PostgresConfig{DSN: runtimeDSN, TenantRLSEnabled: true, MaxOpenConns: 10, MaxIdleConns: 5},
 		Redis:    config.RedisConfig{Addr: "127.0.0.1:1"},
 		MinIO:    config.MinIOConfig{Endpoint: "127.0.0.1:1", AccessKey: "test-access", SecretKey: "test-secret"},
 		Files:    config.FileConfig{Bucket: "test-private-assets"},

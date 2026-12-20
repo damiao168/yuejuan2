@@ -36,7 +36,7 @@ func TestPostgresNativeSubjectiveQueueCompletesWithAudit(t *testing.T) {
 		// 三个覆盖值全由隔离测试生成，仅包含字母、数字、连接线和下划线。
 		dsn = fmt.Sprintf("%s dbname=%s user=%s password=%s", dsn, fixture.Database, fixture.User, fixture.Password)
 	}
-	runtimeDB, closeDB, err := db.OpenPostgres(config.PostgresConfig{
+	runtimeDB, closeDB, err := db.OpenMaintenancePostgres(config.PostgresConfig{
 		DSN: dsn, TenantRLSEnabled: true, MaxOpenConns: 2, StatementTimeout: 10 * time.Second, LockTimeout: 3 * time.Second,
 	})
 	if err != nil {

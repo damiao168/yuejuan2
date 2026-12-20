@@ -90,6 +90,14 @@ func TestPostgresOMRFailureCallbackRollsBackAllStatesOnDomainWriteError(t *testi
 				handler.SetProductionDependencies(runtime, nil)
 				scoped := workerruntime.TaskScope(runtime)(workerruntime.RequireTaskSource("omr_run", "runId")(http.HandlerFunc(handler.FailOMR)))
 				input := OMRFailureInput{TaskID: s.first.ID, LeaseToken: s.first.LeaseToken, Retryable: kind != "terminal", ErrorCode: "synthetic_omr_failure", ErrorDetail: map[string]any{"fixture": true}, DurationMS: 7}
+				// 可重试失败仍属于排队中。无变化的汇总不会写入，故在此模拟尚未更新的入队计数。
+				beforeQueued := 1
+				if failAt == "scoring_run" && kind == "retryable" {
+					beforeQueued = 0
+					if _, err := db.ExecContext(ctx, "UPDATE scoring_run SET queued_count=0 WHERE tenant_id=$1 AND id=$2", s.tenant, s.run); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if _, err := db.ExecContext(ctx, `CREATE FUNCTION reject_omr_domain_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic_omr_domain_write_failure'; END $$`); err != nil {
 					t.Fatal(err)
 				}
@@ -113,7 +121,7 @@ func TestPostgresOMRFailureCallbackRollsBackAllStatesOnDomainWriteError(t *testi
 				if _, err := db.ExecContext(ctx, `DROP TRIGGER reject_omr_domain_write ON `+failAt); err != nil {
 					t.Fatal(err)
 				}
-				atomic := current.Status == workerruntime.StatusLeased && current.Revision == s.first.Revision && current.ErrorCode == "" && len(current.Attempts) == 1 && current.Attempts[0].CompletedAt == nil && omrStatus == "processing" && scoringStatus == "processing" && queued == 1 && failed == 0
+				atomic := current.Status == workerruntime.StatusLeased && current.Revision == s.first.Revision && current.ErrorCode == "" && len(current.Attempts) == 1 && current.Attempts[0].CompletedAt == nil && omrStatus == "processing" && scoringStatus == "processing" && queued == beforeQueued && failed == 0
 				if !atomic {
 					// 红阶段先保留恢复路径事实，再让原子性断言失败；不把人工底层 requeue 隐瞒成“绝无恢复”。
 					workerReplay, humanReplay := httptest.NewRecorder(), httptest.NewRecorder()
@@ -209,7 +217,7 @@ func TestPostgresOMRScoringRetryRollsBackRuntimeAndSourceOnWriteError(t *testing
 				mustExec(`CREATE TRIGGER reject_runtime_requeue BEFORE UPDATE ON agent_worker_task FOR EACH ROW WHEN (NEW.status='queued') EXECUTE FUNCTION reject_omr_retry_write()`)
 				mustExec(`CREATE TRIGGER reject_retry_compensation BEFORE UPDATE ON omr_run FOR EACH ROW WHEN (OLD.status='queued' AND NEW.status='terminal_error') EXECUTE FUNCTION reject_omr_retry_write()`)
 			} else {
-				mustExec(`CREATE TRIGGER reject_retry_summary BEFORE UPDATE ON scoring_run FOR EACH ROW EXECUTE FUNCTION reject_omr_retry_write()`)
+				mustExec(`CREATE TRIGGER reject_retry_summary BEFORE UPDATE OF status ON scoring_run FOR EACH ROW EXECUTE FUNCTION reject_omr_retry_write()`)
 			}
 			retry := func() *httptest.ResponseRecorder {
 				r := httptest.NewRequest(http.MethodPost, "/api/v1/scoring-runs/"+s.run+"/retry-failed", nil)
@@ -219,13 +227,17 @@ func TestPostgresOMRScoringRetryRollsBackRuntimeAndSourceOnWriteError(t *testing
 				handler.RetryFailedScoringRun(response, r)
 				return response
 			}
-			response := retry()
-			wantCode := http.StatusOK
-			if failAt == "scoring_summary" {
-				wantCode = http.StatusInternalServerError
+			// 单项失败后批量接口仍会汇总其他任务。先验证数据库确实触发指定故障，再核对跳过数和回滚结果。
+			if _, err := store.RetryOMRTask(ctx, s.tenant, s.omr); err == nil || !strings.Contains(err.Error(), "synthetic_omr_retry_write_failure") {
+				t.Fatalf("retry did not reach the injected failure at %s: %v", failAt, err)
 			}
-			if response.Code != wantCode {
-				t.Fatalf("retry fault was not reached: %d %s", response.Code, response.Body.String())
+			response := retry()
+			var counts struct {
+				Requeued *int
+				Skipped  int
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &counts) != nil || counts.Requeued == nil || *counts.Requeued != 0 || counts.Skipped != 1 {
+				t.Fatalf("failed retry not reported as skipped: %d %s", response.Code, response.Body.String())
 			}
 			current, err := runtime.Get(ctx, s.tenant, s.first.ID)
 			if err != nil {
@@ -248,6 +260,13 @@ func TestPostgresOMRScoringRetryRollsBackRuntimeAndSourceOnWriteError(t *testing
 				mustExec(`DROP TRIGGER reject_runtime_requeue ON agent_worker_task`)
 				mustExec(`DROP TRIGGER reject_retry_compensation ON omr_run`)
 			} else {
+				// 再模拟最终汇总也需要写入的情况。这里必须整体报错，不能误报成仅跳过一个任务。
+				if _, err := db.ExecContext(ctx, "UPDATE scoring_run SET failed_count=0 WHERE tenant_id=$1 AND id=$2", s.tenant, s.run); err != nil {
+					t.Fatal(err)
+				}
+				if final := retry(); final.Code != http.StatusInternalServerError || !strings.Contains(final.Body.String(), "grading_operation_failed") {
+					t.Fatalf("final summary write failure was not surfaced: %d %s", final.Code, final.Body.String())
+				}
 				mustExec(`DROP TRIGGER reject_retry_summary ON scoring_run`)
 			}
 			response = retry()

@@ -509,7 +509,7 @@ jobs:
             command: python -m pytest -q lab/evals/math-recognition
           - name: infrastructure-and-tools
             package: ''
-            install: python -m pip install -r docs/architecture/tools/requirements.txt
+            install: python -m pip install PyYAML==6.0.3 -r docs/architecture/tools/requirements.txt
             command: python -m pytest -q tests/infra infra/docker-compose/scripts scripts/test_fujian_math_batch29.py docs/architecture/tools
           - name: ai-services
             package: ''

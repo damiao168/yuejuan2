@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"edugrade-enterprise/services/api-gateway/internal/auth"
 	"edugrade-enterprise/services/api-gateway/internal/exam"
+	"edugrade-enterprise/services/api-gateway/internal/org"
 	"edugrade-enterprise/services/api-gateway/internal/paper"
+	"encoding/json"
 	"github.com/google/uuid"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,15 +49,7 @@ func TestReliabilityMigrationFrom000122PostgresTestDatabase(t *testing.T) {
 		CommandID: examCommandID, Session: examSession, RequestHash: transportRequestHash}
 	e2eAssertUnverifiedMigrationHistory(t, scenario)
 
-	var databaseName string
-	if err := db.QueryRow(`SELECT current_database()`).Scan(&databaseName); err != nil {
-		t.Fatal(err)
-	}
-	databaseURL, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	databaseURL.Path = "/" + databaseName
+	databaseURL := restrictedRuntimeFixtureDSN(t, db, dsn)
 	repairBinary := filepath.Join(t.TempDir(), "reliability-repair.exe")
 	build := exec.Command("go", "build", "-o", repairBinary, "../../cmd/reliability-repair")
 	if output, buildErr := build.CombinedOutput(); buildErr != nil {
@@ -64,7 +57,7 @@ func TestReliabilityMigrationFrom000122PostgresTestDatabase(t *testing.T) {
 	}
 	runRepair := func(arguments ...string) string {
 		t.Helper()
-		base := []string{"--database-url", databaseURL.String(), "--tenant-id", tenantID}
+		base := []string{"--database-url", databaseURL, "--tenant-id", tenantID}
 		command := exec.Command(repairBinary, append(base, arguments...)...)
 		output, runErr := command.CombinedOutput()
 		if runErr != nil {
@@ -93,16 +86,38 @@ func e2eSeedMigrationReplayCommand(t *testing.T, db *sql.DB, tenantID, userID, s
 	}
 	examCommandID := "repair-command-" + uuid.NewString()
 	examStore := exam.NewPostgresStore(db)
-	examSession, err := examStore.CreateExamSession(context.Background(), auth.AccessScope{TenantID: tenantID, TenantWide: true}, userID, exam.CreateSessionInput{
+	// 自动补回执同时核对原始正文、业务指纹和操作者当前的本校权限，旧迁移本身不授予管理权限。
+	bookmarkExec(t, db, "UPDATE app_user SET school_id=$3 WHERE tenant_id=$1 AND id=$2", tenantID, userID, schoolID)
+	bookmarkExec(t, db, `INSERT INTO role(tenant_id,code,name,scope_type) VALUES($1,'school_admin','Migration admin','school') ON CONFLICT (tenant_id,code) DO NOTHING`, tenantID)
+	bookmarkExec(t, db, `INSERT INTO permission(tenant_id,code,name,resource,action) VALUES($1,'exam:manage','Manage exams','exam','manage') ON CONFLICT (tenant_id,code) DO NOTHING`, tenantID)
+	bookmarkExec(t, db, `INSERT INTO role_permission(tenant_id,role_id,permission_id)
+       SELECT r.tenant_id,r.id,p.id FROM role r JOIN permission p ON p.tenant_id=r.tenant_id
+       WHERE r.tenant_id=$1 AND r.code='school_admin' AND p.code='exam:manage' ON CONFLICT DO NOTHING`, tenantID)
+	bookmarkExec(t, db, `INSERT INTO user_role(tenant_id,user_id,role_id,data_scope)
+       SELECT tenant_id,$2,id,'{"scope":"school"}' FROM role WHERE tenant_id=$1 AND code='school_admin'`, tenantID, userID)
+	class, err := org.NewPostgresStore(db).CreateClass(t.Context(), tenantID, org.Class{SchoolID: schoolID, GradeID: gradeID, Name: "Migration class", Code: "repair"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := exam.CreateSessionInput{
+		ClassIDs: []string{class.ID},
 		SchoolID: schoolID, GradeID: gradeID, Name: "Repairable exam session", ExamType: "formal_exam",
 		GradingMode: "ai_assisted", PublishPolicy: "after_admin_approval", CommandID: examCommandID,
 		Subjects: []exam.SessionSubjectInput{{Subject: "math", TotalScore: 100, DurationMinutes: 90}},
-	})
+	}
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exam.ExamSessionCommandRequestHash(examCommandID, body); err != nil {
+		t.Fatalf("invalid migration command receipt: %v", err)
+	}
+	examSession, err := examStore.CreateExamSession(t.Context(), auth.AccessScope{TenantID: tenantID, TenantWide: true}, userID, input)
 	if err != nil {
 		t.Fatalf("seed durable exam command: %v", err)
 	}
 	transportRequestHash := "transport-" + uuid.NewString()
-	if _, err = db.Exec(`INSERT INTO idempotency_record(tenant_id,actor_id,method,route,idempotency_key,request_hash,state,expires_at) VALUES($1::uuid,$2::uuid,'POST','/api/v1/exam-sessions',$3,$4,'processing',now()+interval '1 day')`, tenantID, userID, examCommandID, transportRequestHash); err != nil {
+	if _, err = db.Exec(`INSERT INTO idempotency_record(tenant_id,actor_id,method,route,idempotency_key,request_hash,request_body,state,expires_at) VALUES($1::uuid,$2::uuid,'POST','/api/v1/exam-sessions',$3,$4,$5,'processing',now()+interval '1 day')`, tenantID, userID, examCommandID, transportRequestHash, body); err != nil {
 		t.Fatal(err)
 	}
 	return examCommandID, examSession, transportRequestHash

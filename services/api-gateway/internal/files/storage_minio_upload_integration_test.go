@@ -28,23 +28,7 @@ import (
 )
 
 func TestMinIOVerifiedUploadDisposableTLSServer(t *testing.T) {
-	endpoint := os.Getenv("EDUGRADE_TEST_MINIO_TLS_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("EDUGRADE_TEST_MINIO_TLS_ENDPOINT is not set")
-	}
-	// 此测试会创建和删除独立桶，只接受数字回环地址。CA 只交给本客户端，不导入系统证书库。
-	host, _, err := net.SplitHostPort(endpoint)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		t.Fatal("EDUGRADE_TEST_MINIO_TLS_ENDPOINT must be a loopback IP address and port")
-	}
-	cfg := config.MinIOConfig{
-		Endpoint: endpoint, UseSSL: true,
-		AccessKey: os.Getenv("EDUGRADE_TEST_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("EDUGRADE_TEST_MINIO_SECRET_KEY"),
-		TLSCAFile: os.Getenv("EDUGRADE_TEST_MINIO_TLS_CA_FILE"),
-	}
-	if cfg.AccessKey == "" || cfg.SecretKey == "" || cfg.TLSCAFile == "" {
-		t.Fatal("disposable MinIO credentials and a private TLS CA file are required")
-	}
+	cfg := disposableTLSMinIOConfig(t)
 	storage, err := NewMinIOObjectStorage(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -412,4 +396,26 @@ func (trace *nativeUploadTrace) assertObjectRequests(t *testing.T, bucket, key s
 	if checksum != "" && (lastHead.status != http.StatusOK || lastHead.checksum != checksum) {
 		t.Fatalf("native HEAD did not return the complete SHA256: %+v", lastHead)
 	}
+}
+
+func disposableTLSMinIOConfig(t *testing.T) config.MinIOConfig {
+	t.Helper()
+	endpoint := os.Getenv("EDUGRADE_TEST_MINIO_TLS_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("EDUGRADE_TEST_MINIO_TLS_ENDPOINT is not set")
+	}
+	// 此测试会创建和删除独立桶，只接受数字回环地址。CA 只交给本客户端，不导入系统证书库。
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		t.Fatal("EDUGRADE_TEST_MINIO_TLS_ENDPOINT must be a loopback IP address and port")
+	}
+	cfg := config.MinIOConfig{
+		Endpoint: endpoint, UseSSL: true,
+		AccessKey: os.Getenv("EDUGRADE_TEST_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("EDUGRADE_TEST_MINIO_SECRET_KEY"),
+		TLSCAFile: os.Getenv("EDUGRADE_TEST_MINIO_TLS_CA_FILE"),
+	}
+	if cfg.AccessKey == "" || cfg.SecretKey == "" || cfg.TLSCAFile == "" {
+		t.Fatal("disposable MinIO credentials and a private TLS CA file are required")
+	}
+	return cfg
 }

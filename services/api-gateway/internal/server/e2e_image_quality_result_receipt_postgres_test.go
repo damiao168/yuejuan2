@@ -22,7 +22,7 @@ func TestImageQualityResultReceiptWithPostgres(t *testing.T) {
 	e2eApplyPostgresMigrations(t, db)
 	e2eActivatePostgresDemoUsers(t, db, []string{"tenant_admin"})
 	// 保留管理员连接用于注入故障和读回事务。正式路由必须用受 RLS 限制的运行角色。
-	router := e2ePostgresRouter(panelRoleRLSPostgresDB(t, db, dsn))
+	router := e2ePostgresRLSRouter(panelRoleRLSPostgresDB(t, db, dsn), maintenanceRLSFixturePool(t, db, dsn))
 	admin := e2eLoginWithTenant(t, router, "demo", "tenant_admin", "ChangeMe123!")
 	fixture := e2eCreateStory056AcceptanceFixture(t, db, router, admin, "quality-result-receipt", 1)
 	worker := e2eImageQualityWorkerToken(t, db, router)

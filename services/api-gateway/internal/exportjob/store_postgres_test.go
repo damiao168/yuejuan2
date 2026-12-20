@@ -223,7 +223,8 @@ func exportPostgres(t *testing.T) (*sql.DB, *PostgresStore, *PostgresStore) {
 	}
 	location.User = url.UserPassword(role, password)
 	open := func() *PostgresStore {
-		runtime, closeRuntime, err := db.OpenPostgres(config.PostgresConfig{DSN: location.String(), TenantRLSEnabled: true, MaxOpenConns: 6})
+		// 两个实例都要像导出 Worker 一样跨学校领租约，业务查询仍须显式绑定所属学校。
+		runtime, closeRuntime, err := db.OpenMaintenancePostgres(config.PostgresConfig{DSN: location.String(), TenantRLSEnabled: true, MaxOpenConns: 6})
 		if err != nil {
 			t.Fatal("could not connect using the isolated export test role")
 		}

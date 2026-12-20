@@ -31,7 +31,7 @@ func TestWorkerDirectUploadIntentAndCommitWithPostgresAndMinIO(t *testing.T) {
 	e2eApplyPostgresMigrations(t, database)
 	e2eActivatePostgresDemoUsers(t, database, []string{"tenant_admin"})
 	objects, bucket := e2ePrivateExportObjectStorage(t)
-	router := e2ePostgresRouterWithFileConfig(panelRoleRLSPostgresDB(t, database, dsn), objects, config.FileConfig{
+	router := e2ePostgresRLSRouterWithFiles(panelRoleRLSPostgresDB(t, database, dsn), maintenanceRLSFixturePool(t, database, dsn), objects, config.FileConfig{
 		// 考试夹具先上传合成试卷，Worker 本轮再直传归一化 PNG。
 		Bucket: bucket, MaxUploadBytes: 1 << 20, AllowedExtensions: []string{".pdf", ".png"},
 	})

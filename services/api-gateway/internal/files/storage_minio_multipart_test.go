@@ -169,21 +169,28 @@ func TestMinIONativeMultipartRejectsInvalidManifestsBeforeStorage(t *testing.T) 
 }
 
 func TestMinIONativeMultipartDisposableServer(t *testing.T) {
-	endpoint := os.Getenv("EDUGRADE_TEST_MINIO_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("EDUGRADE_TEST_MINIO_ENDPOINT is not set")
+	// CI 复用同一台临时 TLS 实例，每个用例仍有独立桶。仅旧的本地夹具使用明文回环地址。
+	var cfg config.MinIOConfig
+	if os.Getenv("EDUGRADE_TEST_MINIO_TLS_ENDPOINT") != "" {
+		cfg = disposableTLSMinIOConfig(t)
+	} else {
+		endpoint := os.Getenv("EDUGRADE_TEST_MINIO_ENDPOINT")
+		if endpoint == "" {
+			t.Skip("EDUGRADE_TEST_MINIO_ENDPOINT is not set")
+		}
+		// 集成测试会创建和删除桶。仅允许临时实例的回环地址，并为每次运行生成独立桶名。
+		host, _, err := net.SplitHostPort(endpoint)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			t.Fatal("EDUGRADE_TEST_MINIO_ENDPOINT must be a loopback IP address and port")
+		}
+		accessKey := os.Getenv("EDUGRADE_TEST_MINIO_ACCESS_KEY")
+		secretKey := os.Getenv("EDUGRADE_TEST_MINIO_SECRET_KEY")
+		if accessKey == "" || secretKey == "" {
+			t.Fatal("disposable MinIO credentials are required")
+		}
+		cfg = config.MinIOConfig{Endpoint: endpoint, AccessKey: accessKey, SecretKey: secretKey}
 	}
-	// 集成测试会创建和删除桶。仅允许临时实例的回环地址，并为每次运行生成独立桶名。
-	host, _, err := net.SplitHostPort(endpoint)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		t.Fatal("EDUGRADE_TEST_MINIO_ENDPOINT must be a loopback IP address and port")
-	}
-	accessKey := os.Getenv("EDUGRADE_TEST_MINIO_ACCESS_KEY")
-	secretKey := os.Getenv("EDUGRADE_TEST_MINIO_SECRET_KEY")
-	if accessKey == "" || secretKey == "" {
-		t.Fatal("disposable MinIO credentials are required")
-	}
-	storage, err := NewMinIOObjectStorage(config.MinIOConfig{Endpoint: endpoint, AccessKey: accessKey, SecretKey: secretKey})
+	storage, err := NewMinIOObjectStorage(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

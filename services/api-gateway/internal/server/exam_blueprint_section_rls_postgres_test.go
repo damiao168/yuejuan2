@@ -164,7 +164,7 @@ FOR SELECT TO edugrade_tenant_runtime USING (current_setting('edugrade.tenant_id
 	}))
 	defer parser.Close()
 	workerStore := paper.NewPostgresStore(workerDB)
-	service := paper.NewDocumentImportService(workerStore, files.NewPostgresStore(workerDB), recovery.Objects, parser.URL, strings.Repeat("t", 32), time.Minute)
+	service := paper.NewDocumentImportService(workerStore, files.NewPostgresStore(workerDB), recovery.Objects, parser.URL, strings.Repeat("t", 32), time.Minute).WithModelResolver(recoveryVisionResolver(tenant))
 	executor, err := paper.NewParseTaskExecutor(service, workerruntime.NewPostgresStore(workerDB), time.Minute)
 	if err != nil {
 		t.Fatal(err)
