@@ -51,7 +51,7 @@ jobs:
           node-version: 24
           cache: npm
       # OpenAPI 覆盖生成器在网关模块中运行 Go 路由扫描器，只使用标准库。
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           cache: false
@@ -210,7 +210,7 @@ jobs:
         working-directory: services/api-gateway
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
@@ -246,7 +246,7 @@ jobs:
         working-directory: services/api-gateway
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
@@ -260,7 +260,7 @@ jobs:
         working-directory: services/api-gateway
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
       - name: Race-test concurrent state machines
@@ -295,7 +295,7 @@ jobs:
         with:
           node-version: 24
       - id: coverage-go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           architecture: x64
@@ -318,7 +318,7 @@ jobs:
         working-directory: services/api-gateway
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
@@ -363,7 +363,7 @@ jobs:
           cache: npm
       - run: npm ci
         working-directory: .
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
@@ -399,7 +399,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: services/api-gateway/go.mod
           cache-dependency-path: services/api-gateway/go.sum
